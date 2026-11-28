@@ -41,6 +41,15 @@ impl JobRegistry {
     pub fn is_empty(&self) -> bool {
         self.entries.lock().unwrap().is_empty()
     }
+    pub fn cancel_session(&self, session: &str) -> bool {
+        let entries = self.entries.lock().unwrap();
+        let mut found = false;
+        for entry in entries.values().filter(|entry| entry.session_id == session) {
+            found = true;
+            entry.token.cancel();
+        }
+        found
+    }
     /// 取消全部在跑任务（宿主停机/卸载时调用）。
     pub fn cancel_all(&self) {
         for entry in self.entries.lock().unwrap().values() {

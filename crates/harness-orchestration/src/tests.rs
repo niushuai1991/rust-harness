@@ -41,6 +41,242 @@ async fn setup() -> (tempfile::TempDir, Arc<Runtime>, ToolContext) {
     };
     (dir, runtime, ctx)
 }
+
+#[tokio::test]
+async fn permanently_delete_removes_session_and_its_children() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let child = r
+        .store
+        .create_session(&c.workspace_id, "子会话")
+        .await
+        .unwrap();
+    r.adopt_child(&c.session_id, &child.id).unwrap();
+    r.append(
+        &c.session_id,
+        "subagent.created",
+        json!({"sessionId":child.id}),
+    )
+    .await
+    .unwrap();
+    i.delete_session(&c.session_id).await.unwrap();
+    assert_eq!(
+        r.store.session(&c.session_id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        r.store.session(&child.id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+}
+
+struct WaitingModel(tokio::sync::Notify);
+#[async_trait::async_trait]
+impl ModelProvider for WaitingModel {
+    async fn complete(
+        &self,
+        _: Vec<ModelMessage>,
+        _: Vec<ToolDefinition>,
+        cancel: CancellationToken,
+        _: DeltaSink,
+    ) -> AppResult<ModelAnswer> {
+        self.0.notify_one();
+        cancel.cancelled().await;
+        Err(harness_runtime::model::cancelled())
+    }
+}
+
+#[tokio::test]
+async fn delete_stops_running_turn_before_removing_its_history() {
+    let (_d, r, _) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let session = r.store.create_session("", "运行中").await.unwrap();
+    let model = Arc::new(WaitingModel(tokio::sync::Notify::new()));
+    let run = tokio::spawn(r.clone().run_session(
+        session.id.clone(),
+        "hello".into(),
+        model.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+        .await
+        .unwrap();
+    i.delete_session(&session.id).await.unwrap();
+    assert_eq!(run.await.unwrap().unwrap_err().code, "CANCELLED");
+    assert_eq!(
+        r.store.session(&session.id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+    assert!(r.store.events(&session.id, 0).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn delete_stops_manual_compaction_before_removing_session() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let model = Arc::new(WaitingModel(tokio::sync::Notify::new()));
+    let task = tokio::spawn({
+        let runtime = r.clone();
+        let id = c.session_id.clone();
+        let model = model.clone();
+        async move { compact_session(runtime, &id, model, CancellationToken::new()).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), i.delete_session(&c.session_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.await.unwrap().unwrap_err().code, "CANCELLED");
+    assert_eq!(
+        r.store.session(&c.session_id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+}
+
+#[tokio::test]
+async fn delete_waits_for_background_job_and_preserves_session_on_timeout() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let token = CancellationToken::new();
+    r.jobs
+        .register("stuck".into(), c.session_id.clone(), token.clone());
+    assert_eq!(
+        i.delete_session(&c.session_id).await.unwrap_err().code,
+        "DELETE_TIMEOUT"
+    );
+    assert!(token.is_cancelled());
+    assert!(r.store.session(&c.session_id).await.is_ok());
+    assert!(!r.is_deleting(&c.session_id));
+    r.jobs.remove("stuck");
+}
+
+#[tokio::test]
+async fn deletion_rejects_new_messages_until_background_job_exits() {
+    let (_d, r, c) = setup().await;
+    let i = Arc::new(install(r.clone()).unwrap());
+    r.jobs
+        .register("job".into(), c.session_id.clone(), CancellationToken::new());
+    let deleting = tokio::spawn({
+        let i = i.clone();
+        let id = c.session_id.clone();
+        async move { i.delete_session(&id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !r.is_deleting(&c.session_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        r.enqueue_message(&c.session_id, "新消息".into(), vec![], vec![])
+            .await
+            .unwrap_err()
+            .code,
+        "BUSY"
+    );
+    r.jobs.remove("job");
+    deleting.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn deletion_settles_messages_already_queued_when_delete_times_out() {
+    let (_d, r, c) = setup().await;
+    let message = r
+        .enqueue_message(&c.session_id, "排队消息".into(), vec![], vec![])
+        .await
+        .unwrap();
+    r.reserve_deletion(std::slice::from_ref(&c.session_id))
+        .unwrap();
+    let result = r
+        .clone()
+        .execute_message(c.session_id.clone(), message.clone(), c.provider.clone())
+        .await;
+    assert_eq!(result.unwrap_err().code, "BUSY");
+    r.release_deletion(std::slice::from_ref(&c.session_id));
+    assert!(
+        r.store
+            .events(&c.session_id, 0)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "inbox.cancelled" && e.data["id"] == message)
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn delete_cancels_a_real_background_process() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let job = call(
+        &i,
+        &c,
+        "background_run",
+        json!({"command":"Start-Sleep -Seconds 30"}),
+    )
+    .await
+    .unwrap();
+    let job_id = job["id"].as_str().unwrap().to_owned();
+    i.delete_session(&c.session_id).await.unwrap();
+    assert!(!r.jobs.contains(&job_id));
+    assert_eq!(
+        r.store.session(&c.session_id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+}
+
+#[tokio::test]
+async fn delete_cleans_schedules_and_pauses_bound_automation() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    call(
+        &i,
+        &c,
+        "schedule_write",
+        json!({"at":"2099-01-01T00:00:00Z","task":"以后执行","modelId":"missing"}),
+    )
+    .await
+    .unwrap();
+    let mut params = automation_params(&c.workspace_id, AutomationKind::Daily);
+    params.session_id = Some(c.session_id.clone());
+    let automation = i.automation_create(params).await.unwrap();
+    i.delete_session(&c.session_id).await.unwrap();
+    assert!(i.session_schedules(&c.session_id).await.unwrap().is_empty());
+    let all = i.automation_list(&c.workspace_id, None).await.unwrap();
+    let saved = all.iter().find(|a| a.id == automation.id).unwrap();
+    assert!(!saved.enabled);
+    assert_eq!(saved.status, "paused");
+    assert_eq!(saved.session_id, None);
+}
+
+#[tokio::test]
+async fn stale_automation_run_does_not_block_session_deletion() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let mut params = automation_params(&c.workspace_id, AutomationKind::Daily);
+    params.session_id = Some(c.session_id.clone());
+    let mut a = i.automation_create(params).await.unwrap();
+    a.runs.push(AutomationRun {
+        id: "old".into(),
+        scheduled_at: None,
+        triggered_at: now(),
+        trigger: "manual".into(),
+        status: "running".into(),
+        session_id: c.session_id.clone(),
+        error: None,
+    });
+    r.store.set(AUTOMATION_KEY, &json!([a])).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), i.delete_session(&c.session_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        r.store.session(&c.session_id).await.unwrap_err().code,
+        "NOT_FOUND"
+    );
+}
 async fn call(i: &Installed, c: &ToolContext, name: &str, args: Value) -> AppResult<Value> {
     let t = Tool {
         state: i.state.clone(),

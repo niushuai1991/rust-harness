@@ -289,6 +289,11 @@ export default function App() {
   const [sessionContextMenu, setSessionContextMenu] = useState<SessionContextMenu | null>(null),
     [sessionRename, setSessionRename] = useState<SessionRenameDraft | null>(null),
     [sessionRenameError, setSessionRenameError] = useState("");
+  const [sessionDelete, setSessionDelete] = useState<SessionInfo | null>(null);
+  const [sessionDeleteBusy, setSessionDeleteBusy] = useState(false);
+  const [sessionDeleteError, setSessionDeleteError] = useState("");
+  const sessionDeleteInFlight = useRef(false);
+  const deletedSessionIds = useRef(new Set<string>());
   // 项目组头右键菜单与移除确认（移除只是隐藏入口，记录与会话原样保留）。
   const [wsContextMenu, setWsContextMenu] = useState<{
     workspaceId: string;
@@ -512,6 +517,7 @@ export default function App() {
       if (!id) return;
       command<SessionInfo>("session_get", { sessionId: id })
         .then((s) => {
+          if (disposed || deletedSessionIds.current.has(s.id)) return;
           setAllSessions((old) => upsertSession(old, s));
           setSessions((old) =>
             old.some((item) => item.id === s.id)
@@ -1076,12 +1082,15 @@ export default function App() {
     });
   }
   function preserveSessionTitleOverrides(items: SessionInfo[]) {
-    return items.map((item) => {
-      const title = sessionTitleOverrides.current.get(item.id);
-      return title === undefined || title === item.title ? item : { ...item, title };
-    });
+    return items
+      .filter((item) => !deletedSessionIds.current.has(item.id))
+      .map((item) => {
+        const title = sessionTitleOverrides.current.get(item.id);
+        return title === undefined || title === item.title ? item : { ...item, title };
+      });
   }
   function updateSessionInfo(updated: SessionInfo, manual = false) {
+    if (deletedSessionIds.current.has(updated.id)) return;
     if (manual) {
       manualSessionTitles.current.add(updated.id);
       sessionTitleOverrides.current.set(updated.id, updated.title);
@@ -1114,7 +1123,7 @@ export default function App() {
     setSessionContextMenu({
       sessionId: item.id,
       x: Math.max(4, Math.min(event.clientX, window.innerWidth - 164)),
-      y: Math.max(4, Math.min(event.clientY, window.innerHeight - 176)),
+      y: Math.max(4, Math.min(event.clientY, window.innerHeight - 220)),
     });
   }
   function startSessionTitleGeneration(
@@ -1742,6 +1751,8 @@ export default function App() {
       const side = await command<SessionInfo>("session_fork", { sessionId, asSide: true });
       // session_fork 返回值不带 parentId：补齐后再入列表，避免侧聊被当成主会话显示在侧栏。
       const sideInfo = { ...side, parentId: side.parentId ?? sessionId };
+      if (deletedSessionIds.current.has(sideInfo.id) || deletedSessionIds.current.has(sessionId))
+        return;
       setSessions((old) => (old.some((s) => s.id === sideInfo.id) ? old : [sideInfo, ...old]));
       setAllSessions((old) => upsertSession(old, sideInfo));
       useSidePanel.getState().openChat(sideInfo.id, sessionId, firstText);
@@ -1836,6 +1847,7 @@ export default function App() {
         );
       }
       if (!target) return;
+      if (deletedSessionIds.current.has(target.id)) return;
       if (target.workspaceId !== workspaceId) throw new Error("子会话不属于当前工作区。");
       setSessions((old) => (old.some((s) => s.id === target!.id) ? old : [target!, ...old]));
       setSessionId(target.id);
@@ -1951,6 +1963,7 @@ export default function App() {
     dismissSessionPop();
     try {
       const updated = await command<SessionInfo>("session_archive", { sessionId: item.id });
+      if (deletedSessionIds.current.has(item.id)) return;
       setAllSessions((old) => old.filter((s) => s.id !== item.id));
       setSessions((old) => old.filter((s) => s.id !== item.id));
       setArchivedSessions((old) => [updated, ...old.filter((s) => s.id !== item.id)]);
@@ -1969,10 +1982,64 @@ export default function App() {
       setError(errorText(e));
     }
   }
+  async function deleteSession(item: SessionInfo) {
+    if (sessionDeleteInFlight.current) return;
+    sessionDeleteInFlight.current = true;
+    setSessionDeleteBusy(true);
+    setSessionDeleteError("");
+    try {
+      const ids = await command<string[]>("session_delete", { sessionId: item.id });
+      const deleted = new Set(ids);
+      for (const id of ids) deletedSessionIds.current.add(id);
+      dismissSessionPop();
+      setAllSessions((old) => old.filter((s) => !deleted.has(s.id)));
+      setSessions((old) => old.filter((s) => !deleted.has(s.id)));
+      setArchivedSessions((old) => old.filter((s) => !deleted.has(s.id)));
+      useChat.setState((old) => ({
+        events: Object.fromEntries(Object.entries(old.events).filter(([id]) => !deleted.has(id))),
+        timelines: Object.fromEntries(
+          Object.entries(old.timelines).filter(([id]) => !deleted.has(id)),
+        ),
+        streams: Object.fromEntries(Object.entries(old.streams).filter(([id]) => !deleted.has(id))),
+        statuses: Object.fromEntries(
+          Object.entries(old.statuses).filter(([id]) => !deleted.has(id)),
+        ),
+        timelineLru: old.timelineLru.filter((id) => !deleted.has(id)),
+        pinnedTimelineIds: old.pinnedTimelineIds.filter((id) => !deleted.has(id)),
+      }));
+      const side = useSidePanel.getState();
+      if (
+        (side.chatSessionId && deleted.has(side.chatSessionId)) ||
+        (side.chatParentSessionId && deleted.has(side.chatParentSessionId))
+      )
+        side.closeChat();
+      useSidePanel.setState((old) => ({
+        chatDrafts: Object.fromEntries(
+          Object.entries(old.chatDrafts).filter(([id]) => !deleted.has(id)),
+        ),
+      }));
+      if (deleted.has(activeSessionId.current)) {
+        setSessionId("");
+        setText("");
+        setDrafting(true);
+        setDraftWorkspaceId(activeWorkspaceId.current || null);
+        setDraftExecOverride(null);
+        setDraftPlan(false);
+      }
+      setSessionDelete(null);
+      setNotice(`已永久删除会话「${item.title}」。`);
+    } catch (e) {
+      setSessionDeleteError(errorText(e));
+    } finally {
+      sessionDeleteInFlight.current = false;
+      setSessionDeleteBusy(false);
+    }
+  }
   // 从设置页「存档管理」恢复会话：后端落库后插回列表（按更新时间排序）。
   async function restoreSession(id: string) {
     try {
       const updated = await command<SessionInfo>("session_restore", { sessionId: id });
+      if (deletedSessionIds.current.has(id)) return;
 
       setArchivedSessions((old) => old.filter((s) => s.id !== id));
       const upsert = (items: SessionInfo[]) =>
@@ -2006,7 +2073,7 @@ export default function App() {
     setSettingsSection(section ?? null);
     setSettingsOpen(true);
     command<SessionInfo[]>("session_list", { workspaceId, allWorkspaces: true, archived: true })
-      .then((list) => setArchivedSessions(list))
+      .then((list) => setArchivedSessions(list.filter((s) => !deletedSessionIds.current.has(s.id))))
       .catch(() => {});
   }
   // 模型/供应商保存后刷新目录并做默认选中回退（模型设置保存后由设置页回调）。
@@ -2962,6 +3029,41 @@ export default function App() {
           </div>
         </Modal>
       )}
+      {sessionDelete && (
+        <Modal
+          title={`永久删除会话「${sessionDelete.title}」`}
+          onClose={() => {
+            if (!sessionDeleteBusy) setSessionDelete(null);
+          }}
+        >
+          <p>会话、子代理及其消息将被永久删除，无法恢复。共享附件文件和项目文件会保留。</p>
+          <p>
+            将停止正在运行的会话、子代理和后台任务；会话的定时任务会删除，绑定的自动化任务会暂停并解除绑定。
+          </p>
+          {sessionDeleteError && (
+            <p role="alert" className="inline-error">
+              {sessionDeleteError}
+            </p>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              disabled={sessionDeleteBusy}
+              onClick={() => setSessionDelete(null)}
+            >
+              取消
+            </button>
+            <button
+              className="danger"
+              type="button"
+              disabled={sessionDeleteBusy}
+              onClick={() => void deleteSession(sessionDelete)}
+            >
+              {sessionDeleteBusy ? "正在停止并删除…" : "永久删除"}
+            </button>
+          </div>
+        </Modal>
+      )}
       {sessionContextMenu && (
         <div
           className="session-context-menu"
@@ -3008,6 +3110,23 @@ export default function App() {
           >
             <Download size={14} />
             导出会话
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const item = allSessions.find(
+                (candidate) => candidate.id === sessionContextMenu.sessionId,
+              );
+              if (item) {
+                setSessionDeleteError("");
+                setSessionDelete(item);
+              }
+              setSessionContextMenu(null);
+            }}
+          >
+            <Trash2 size={14} />
+            永久删除
           </button>
           <button
             type="button"
