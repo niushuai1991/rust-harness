@@ -6035,6 +6035,115 @@ describe("会话存档", () => {
     await waitFor(() => expect(screen.queryByText("会话 A")).not.toBeInTheDocument());
     expect(screen.getByText("已存档会话「会话 A」。")).toBeInTheDocument();
   });
+  it("右键永久删除会话需确认，成功后移除当前会话", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list")
+        return args.archived ? [] : [session("a", "会话 A"), session("b", "会话 B")];
+      if (name === "session_delete") return ["a"];
+      return original(name, args);
+    });
+    await renderOpenA();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    expect(mocks.command).not.toHaveBeenCalledWith("session_delete", expect.anything());
+    const dialog = screen.getByRole("dialog", { name: /永久删除/ });
+    expect(within(dialog).getByText(/停止.*运行/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_delete", { sessionId: "a" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /会话 A/ })).not.toBeInTheDocument(),
+    );
+    expect(
+      await screen.findByRole("heading", { name: /你想在 project 中构建什么/ }),
+    ).toBeInTheDocument();
+  });
+  it("删除父会话时关闭已删除的侧聊并清除其草稿", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) =>
+      name === "session_delete" ? ["a", "child"] : original(name, args),
+    );
+    await renderOpenA();
+    act(() => {
+      useSidePanel.getState().openChat("child", "a");
+      useSidePanel.getState().setChatDraft("child", "草稿");
+    });
+    fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: /永久删除/ })).getByRole("button", {
+        name: "永久删除",
+      }),
+    );
+    await waitFor(() => expect(useSidePanel.getState().chatSessionId).toBeNull());
+    expect(useSidePanel.getState().chatDrafts.child).toBeUndefined();
+  });
+  it("取消删除不调用后端，删除失败时保留会话", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_delete") throw new Error("未能停止会话中的所有任务，会话未删除");
+      return original(name, args);
+    });
+    await renderOpenA();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }));
+    expect(mocks.command).not.toHaveBeenCalledWith("session_delete", expect.anything());
+    fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "永久删除" }));
+    expect(await screen.findByText(/未能停止会话中的所有任务/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /会话 A/ })).toBeInTheDocument();
+  });
+  it("删除期间切换到其他会话，完成后不打断新打开的会话", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    let finish!: (ids: string[]) => void;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_delete")
+        return new Promise<string[]>((resolve) => {
+          finish = resolve;
+        });
+      return original(name, args);
+    });
+    await renderOpenA();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "永久删除" }));
+    // The modal remains open while stopping, but the active selection can change independently.
+    fireEvent.click(screen.getByRole("button", { name: /会话 B/, hidden: true }));
+    await act(async () => finish(["a"]));
+    expect(await screen.findByText("内容 b")).toBeInTheDocument();
+  });
+  it("删除后迟到的自动化会话读取不能恢复已删除会话", async () => {
+    vi.stubGlobal("isTauri", true);
+    try {
+      const original = mocks.command.getMockImplementation()!;
+      let finish!: (value: ReturnType<typeof session>) => void;
+      mocks.command.mockImplementation(async (name, args) => {
+        if (name === "session_get")
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        if (name === "session_delete") return ["a"];
+        return original(name, args);
+      });
+      await renderOpenA();
+      await waitFor(() => expect(mocks.listeners.has("automation-session-created")).toBe(true));
+      await emitTauriEvent("automation-session-created", "a");
+      fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "永久删除" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /会话 A/ })).not.toBeInTheDocument(),
+      );
+      await act(async () => finish(session("a", "会话 A")));
+      expect(screen.queryByRole("button", { name: /会话 A/ })).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("存档当前会话后统一回到新会话草稿态，不自动打开同项目其他会话", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {

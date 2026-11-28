@@ -657,6 +657,12 @@ pub async fn session_archive(state: Backend<'_>, session_id: String) -> AppResul
     session.parent_id = state.parent_of(&session_id);
     Ok(session)
 }
+/// 停止会话相关任务并永久删除会话及子代理历史。
+#[tauri::command]
+#[specta::specta]
+pub async fn session_delete(orch: Orchestration<'_>, session_id: String) -> AppResult<Vec<String>> {
+    orch.delete_session(&session_id).await
+}
 /// 恢复归档会话：回到任务列表，返回更新后的会话信息。
 #[tauri::command]
 #[specta::specta]
@@ -710,6 +716,8 @@ pub async fn session_title_generate(
         "首条消息：\n{text}\n\n附件文件名：\n{}",
         attachment_names.join("\n")
     );
+    let cancel = CancellationToken::new();
+    let _operation = state.start_session_operation(&session_id, cancel.clone())?;
     let model_result = async {
         let provider = state.models.build_model_with(&model_id, effort).await?;
         let mut timing = RequestTiming::start(&session_id, "session_title");
@@ -723,7 +731,7 @@ pub async fn session_title_generate(
                     ModelMessage::user(request),
                 ],
                 Vec::new(),
-                CancellationToken::new(),
+                cancel,
                 sink,
             ))
             .await;
@@ -1816,6 +1824,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         session_plan_set,
         session_rename,
         session_archive,
+        session_delete,
         session_restore,
         session_title_generate,
         session_events,

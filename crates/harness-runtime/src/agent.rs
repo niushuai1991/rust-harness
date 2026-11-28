@@ -200,6 +200,8 @@ pub struct Runtime {
     cancelled_messages: Mutex<HashSet<(String, String)>>,
     children: Mutex<HashMap<String, Vec<String>>>,
     pending_children: Mutex<HashSet<String>>,
+    deleting_sessions: Mutex<HashSet<String>>,
+    session_operations: Mutex<HashMap<String, HashMap<String, CancellationToken>>>,
     parents: Mutex<HashMap<String, String>>,
     custom: crate::registry::Tools,
     _host_lock: std::fs::File,
@@ -208,6 +210,23 @@ pub struct Runtime {
 #[derive(Default)]
 struct SteeringState {
     run_id: Option<String>,
+}
+
+pub struct SessionOperation<'a> {
+    runtime: &'a Runtime,
+    session: String,
+    id: String,
+}
+impl Drop for SessionOperation<'_> {
+    fn drop(&mut self) {
+        let mut operations = self.runtime.session_operations.lock().unwrap();
+        if let Some(entries) = operations.get_mut(&self.session) {
+            entries.remove(&self.id);
+            if entries.is_empty() {
+                operations.remove(&self.session);
+            }
+        }
+    }
 }
 
 struct McpStartupGuard<'a> {
@@ -361,6 +380,8 @@ impl Runtime {
             cancelled_messages: Mutex::new(HashSet::new()),
             children: Mutex::new(children),
             pending_children: Mutex::new(HashSet::new()),
+            deleting_sessions: Mutex::new(HashSet::new()),
+            session_operations: Mutex::new(HashMap::new()),
             parents: Mutex::new(parents),
             custom: Arc::new(Mutex::new(Default::default())),
             _host_lock: host_lock,
@@ -420,6 +441,71 @@ impl Runtime {
             .get(session)
             .cloned()
             .unwrap_or_default()
+    }
+    /// Reserve sessions against new turns while a permanent deletion is in progress.
+    pub fn reserve_deletion(&self, ids: &[String]) -> AppResult<()> {
+        let mut deleting = self.deleting_sessions.lock().unwrap();
+        if ids.iter().any(|id| deleting.contains(id)) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
+        deleting.extend(ids.iter().cloned());
+        Ok(())
+    }
+    pub fn release_deletion(&self, ids: &[String]) {
+        let mut deleting = self.deleting_sessions.lock().unwrap();
+        for id in ids {
+            deleting.remove(id);
+        }
+    }
+    pub fn is_deleting(&self, id: &str) -> bool {
+        self.deleting_sessions.lock().unwrap().contains(id)
+    }
+    pub fn start_session_operation(
+        &self,
+        session: &str,
+        cancel: CancellationToken,
+    ) -> AppResult<SessionOperation<'_>> {
+        let deleting = self.deleting_sessions.lock().unwrap();
+        if deleting.contains(session) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
+        let id = new_id();
+        self.session_operations
+            .lock()
+            .unwrap()
+            .entry(session.to_owned())
+            .or_default()
+            .insert(id.clone(), cancel);
+        drop(deleting);
+        Ok(SessionOperation {
+            runtime: self,
+            session: session.to_owned(),
+            id,
+        })
+    }
+    pub fn has_pending_child(&self, id: &str) -> bool {
+        self.pending_children.lock().unwrap().contains(id)
+    }
+    pub fn has_session_operations(&self, id: &str) -> bool {
+        self.session_operations
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|ops| !ops.is_empty())
+    }
+    pub fn forget_deleted_sessions(&self, ids: &[String]) {
+        let mut children = self.children.lock().unwrap();
+        children.retain(|id, _| !ids.contains(id));
+        for descendants in children.values_mut() {
+            descendants.retain(|id| !ids.contains(id));
+        }
+        self.parents
+            .lock()
+            .unwrap()
+            .retain(|id, parent| !ids.contains(id) && !ids.contains(parent));
+    }
+    pub fn try_session_boundary(&self, id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.session_queue(id).try_lock_owned().ok()
     }
     /// 子代理归属的父会话；非子代理返回 None。
     pub fn parent_of(&self, session: &str) -> Option<String> {
@@ -630,10 +716,20 @@ impl Runtime {
         if let Some(token) = self.active.lock().unwrap().get(id) {
             token.cancel();
         }
+        if let Some(operations) = self.session_operations.lock().unwrap().get(id) {
+            for token in operations.values() {
+                token.cancel();
+            }
+        }
     }
     pub fn cancel_all(&self) {
         for token in self.active.lock().unwrap().values() {
             token.cancel();
+        }
+        for operations in self.session_operations.lock().unwrap().values() {
+            for token in operations.values() {
+                token.cancel();
+            }
         }
     }
     /// This entrypoint is exposed only to explicit human configuration commands, never model tools.
@@ -1704,6 +1800,9 @@ impl Runtime {
             None
         };
         let session = self.store.session(&session_id).await?;
+        if self.is_deleting(&session_id) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
         let events = self.store.events(&session_id, 0).await?;
         events
             .iter()
@@ -2117,6 +2216,9 @@ impl Runtime {
             .map(|q| q.trim().to_owned())
             .filter(|q| !q.is_empty())
             .collect();
+        if self.is_deleting(session_id) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
         self.store.session(session_id).await?;
         let mut attached = Vec::new();
         for hash in attachments {
@@ -2254,6 +2356,9 @@ impl Runtime {
         attachments: Vec<String>,
         quotes: Vec<String>,
     ) -> AppResult<String> {
+        if self.is_deleting(session_id) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
         if (text.trim().is_empty()
             && attachments.is_empty()
             && quotes.iter().all(|q| q.trim().is_empty()))
@@ -2329,6 +2434,12 @@ impl Runtime {
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone();
         let _serial = queue.lock().await;
+        if self.is_deleting(&session_id) {
+            self.append(&session_id, "inbox.cancelled", json!({"id":message_id}))
+                .await?;
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
+        self.store.session(&session_id).await?;
         if self
             .cancelled_messages
             .lock()

@@ -269,6 +269,46 @@ impl Store {
             .map(|state| state == "default")
             .ok_or_else(|| AppError::new("NOT_FOUND", "会话不存在"))
     }
+    /// 永久删除会话、事件和全文索引，其他会话不受影响。
+    pub async fn delete_session(&self, id: &str) -> AppResult<()> {
+        self.delete_sessions(&[id.to_owned()]).await
+    }
+    pub async fn delete_sessions(&self, ids: &[String]) -> AppResult<()> {
+        self.delete_sessions_with_settings(ids, &[]).await
+    }
+    pub async fn delete_sessions_with_settings(
+        &self,
+        ids: &[String],
+        settings: &[(&str, Value)],
+    ) -> AppResult<()> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        for id in ids {
+            // 旧数据库可能没有外键约束，显式删除事件以兼容迁移数据。
+            sqlx::query("DELETE FROM events WHERE session_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            let result = sqlx::query("DELETE FROM sessions WHERE id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if result.rows_affected() == 0 {
+                return Err(AppError::new("NOT_FOUND", "会话不存在"));
+            }
+            sqlx::query("DELETE FROM message_search WHERE session_id=?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        }
+        for (key, value) in settings {
+            sqlx::query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+                .bind(key).bind(value.to_string()).execute(&mut *tx).await.map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)
+    }
     /// 归档会话：默认列表隐藏并记录归档时刻；重复归档保持原状态（幂等）。
     pub async fn archive_session(&self, id: &str) -> AppResult<SessionInfo> {
         let result =
@@ -968,9 +1008,10 @@ async fn append_tx(
     let id = new_id();
     let created = now();
     // Allocation and insertion are a single write statement, so concurrent appenders cannot reuse a cursor.
-    let seq: i64 = sqlx::query_scalar("INSERT INTO events(session_id,seq,id,kind,data,created_at) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM events WHERE session_id=? RETURNING seq")
+    let seq: i64 = sqlx::query_scalar("INSERT INTO events(session_id,seq,id,kind,data,created_at) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM events WHERE session_id=? HAVING EXISTS(SELECT 1 FROM sessions WHERE id=?) RETURNING seq")
             .bind(session).bind(&id).bind(kind).bind(data.to_string()).bind(&created).bind(session)
-            .fetch_one(&mut **tx).await.map_err(db_error)?;
+            .bind(session).fetch_optional(&mut **tx).await.map_err(db_error)?
+            .ok_or_else(|| AppError::new("NOT_FOUND", "会话不存在"))?;
     sqlx::query("UPDATE sessions SET updated_at=? WHERE id=?")
         .bind(&created)
         .bind(session)

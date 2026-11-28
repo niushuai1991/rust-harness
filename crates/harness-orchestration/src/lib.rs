@@ -119,7 +119,181 @@ pub struct Installed {
     _registrations: Vec<Registration>,
     state: Arc<State>,
 }
+struct DeletionReservation {
+    runtime: Arc<Runtime>,
+    ids: Vec<String>,
+}
+impl Drop for DeletionReservation {
+    fn drop(&mut self) {
+        self.runtime.release_deletion(&self.ids);
+    }
+}
 impl Installed {
+    /// Stop all work owned by a session tree before atomically deleting its history.
+    pub async fn delete_session(&self, session: &str) -> AppResult<Vec<String>> {
+        let r = self.runtime()?;
+        r.store.session(session).await?;
+        r.reserve_deletion(&[session.to_owned()])?;
+        let mut reservation = DeletionReservation {
+            runtime: r.clone(),
+            ids: vec![session.to_owned()],
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut discovered = Vec::new();
+            for id in &reservation.ids {
+                for child in r.children_of(id) {
+                    if !reservation.ids.contains(&child) && !discovered.contains(&child) {
+                        discovered.push(child);
+                    }
+                }
+            }
+            if !discovered.is_empty() {
+                r.reserve_deletion(&discovered)?;
+                reservation.ids.extend(discovered);
+                continue;
+            }
+            for id in &reservation.ids {
+                r.cancel(id);
+                r.jobs.cancel_session(id);
+            }
+            let terminals: Vec<_> = self
+                .state
+                .terminals
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, entry)| reservation.ids.contains(&entry.session_id))
+                .map(|(id, entry)| (id.clone(), entry.clone()))
+                .collect();
+            let mut terminal_running = false;
+            for (id, entry) in terminals {
+                entry.token.cancel();
+                let exit = match entry.session.try_lock() {
+                    Ok(mut terminal) => {
+                        terminal.terminate();
+                        terminal.try_exit_code()
+                    }
+                    Err(_) => None,
+                };
+                if let Some(code) = exit {
+                    tokio::time::timeout_at(
+                        deadline,
+                        self.state.settle_terminal(
+                            &r,
+                            &entry.session_id,
+                            &id,
+                            Some(code),
+                            "terminated",
+                        ),
+                    )
+                    .await
+                    .map_err(|_| {
+                        AppError::new("DELETE_TIMEOUT", "未能停止会话中的所有任务，会话未删除")
+                    })??;
+                } else {
+                    terminal_running = true;
+                }
+            }
+            let mut guards = Vec::new();
+            for id in &reservation.ids {
+                if let Some(guard) = r.try_session_boundary(id) {
+                    guards.push(guard);
+                }
+            }
+            let busy = terminal_running
+                || guards.len() != reservation.ids.len()
+                || reservation.ids.iter().any(|id| {
+                    r.is_active(id)
+                        || r.has_pending_child(id)
+                        || r.has_session_operations(id)
+                        || r.jobs.cancel_session(id)
+                })
+                || reservation.ids.iter().any(|id| {
+                    r.children_of(id)
+                        .iter()
+                        .any(|child| !reservation.ids.contains(child))
+                })
+                || self
+                    .state
+                    .agents
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .any(|id| reservation.ids.contains(id));
+            if !busy {
+                let lock = tokio::time::timeout_at(deadline, self.state.schedules_lock.lock())
+                    .await
+                    .map_err(|_| {
+                        AppError::new("DELETE_TIMEOUT", "未能停止会话中的所有任务，会话未删除")
+                    })?;
+                // A scheduler may have registered work while we were acquiring its lock.
+                if self
+                    .state
+                    .agents
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .any(|id| reservation.ids.contains(id))
+                {
+                    drop(lock);
+                    drop(guards);
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(AppError::new(
+                            "DELETE_TIMEOUT",
+                            "未能停止会话中的所有任务，会话未删除",
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    continue;
+                }
+                let mut schedules = self.state.schedules().await?;
+                let mut automations = self.state.automations().await?;
+                {
+                    schedules.retain(|s| !reservation.ids.contains(&s.session_id));
+                    for a in &mut automations {
+                        for run in &mut a.runs {
+                            if reservation.ids.contains(&run.session_id) && run.status == "running"
+                            {
+                                run.status = "interrupted".into();
+                                run.error = Some("应用中断，运行结果未知".into());
+                            }
+                        }
+                        if a.session_id
+                            .as_ref()
+                            .is_some_and(|id| reservation.ids.contains(id))
+                        {
+                            a.session_id = None;
+                            a.enabled = false;
+                            a.status = "paused".into();
+                            a.next_run_at = None;
+                            a.updated_at = now();
+                        }
+                    }
+                    r.store
+                        .delete_sessions_with_settings(
+                            &reservation.ids,
+                            &[
+                                (SCHEDULE_KEY, json!(schedules)),
+                                (AUTOMATION_KEY, json!(automations)),
+                            ],
+                        )
+                        .await?;
+                    r.forget_deleted_sessions(&reservation.ids);
+                    drop(lock);
+                    return Ok(reservation.ids.clone());
+                }
+            }
+            drop(guards);
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AppError::new(
+                    "DELETE_TIMEOUT",
+                    "未能停止会话中的所有任务，会话未删除",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
     pub fn has_activity(&self) -> bool {
         let jobs = self
             .state
@@ -319,6 +493,13 @@ impl Installed {
         a.last_run_at = Some(now());
         let updated = a.clone();
         self.state.save_automations(&all).await?;
+        *self
+            .state
+            .agents
+            .lock()
+            .unwrap()
+            .entry(session_id.clone())
+            .or_insert(0) += 1;
         drop(_lock);
         let automation_id = updated.id.clone();
         let run_id = run.id.clone();
@@ -326,9 +507,12 @@ impl Installed {
         let rt = r.clone();
         let stop = self.state.stop.child_token();
         tokio::spawn(async move {
+            let tracked_session = session_id.clone();
             state
+                .clone()
                 .dispatch_automation(rt, automation_id, run_id, session_id, provider, stop)
                 .await;
+            state.finish_agent(&tracked_session);
         });
         Ok(updated)
     }
@@ -897,6 +1081,9 @@ impl ExternalTool for Tool {
                     return Err(AppError::new("SCHEDULE_TIME", "执行时间必须在未来"));
                 }
                 let _lock = self.state.schedules_lock.lock().await;
+                if r.is_deleting(&context.session_id) {
+                    return Err(AppError::new("BUSY", "会话正在删除"));
+                }
                 let mut schedules = self.state.schedules().await?;
                 if schedules.len() >= 1000 {
                     return Err(AppError::new("SCHEDULE_LIMIT", "定时任务最多1000项"));
@@ -1061,6 +1248,15 @@ impl ExternalTool for Tool {
     }
 }
 impl State {
+    fn finish_agent(&self, session: &str) {
+        let mut agents = self.agents.lock().unwrap();
+        if let Some(count) = agents.get_mut(session) {
+            *count -= 1;
+            if *count == 0 {
+                agents.remove(session);
+            }
+        }
+    }
     /// Resolve a terminal owned by the calling session.
     fn terminal_entry(&self, id: &str, session: &str) -> AppResult<Arc<TerminalEntry>> {
         self.terminals
@@ -1272,6 +1468,9 @@ impl State {
     async fn automation_session(&self, r: &Runtime, a: &Automation) -> AppResult<String> {
         match a.session_id.as_deref() {
             Some(sid) => {
+                if r.is_deleting(sid) {
+                    return Err(AppError::new("BUSY", "会话正在删除"));
+                }
                 r.store.session(sid).await?;
                 Ok(sid.to_owned())
             }
@@ -1295,6 +1494,9 @@ impl State {
         let Some(sid) = session_id else {
             return Ok(());
         };
+        if r.is_deleting(sid) {
+            return Err(AppError::new("BUSY", "会话正在删除"));
+        }
         let s = r.store.session(sid).await?;
         if s.workspace_id != workspace {
             return Err(AppError::new(
@@ -1382,6 +1584,9 @@ impl State {
         let mut all = self.automations().await?;
         let mut dispatch = Vec::new();
         for a in &mut all {
+            if a.session_id.as_deref().is_some_and(|id| r.is_deleting(id)) {
+                continue;
+            }
             if recover && a.status == "running" {
                 a.status = "interrupted".into();
                 if let Some(sid) = &a.session_id {
@@ -1495,10 +1700,19 @@ impl State {
             let state = self.clone();
             let rt = r.clone();
             let stop = self.stop.child_token();
+            *self
+                .agents
+                .lock()
+                .unwrap()
+                .entry(session_id.clone())
+                .or_insert(0) += 1;
             tokio::spawn(async move {
+                let tracked_session = session_id.clone();
                 state
+                    .clone()
                     .dispatch_automation(rt, automation_id, run_id, session_id, provider, stop)
                     .await;
+                state.finish_agent(&tracked_session);
             });
         }
         Ok(())
@@ -1511,6 +1725,9 @@ impl State {
         let mut schedules = self.schedules().await?;
         let mut dispatch = Vec::new();
         for s in &mut schedules {
+            if r.is_deleting(&s.session_id) {
+                continue;
+            }
             if recover && s.status == "running" {
                 s.status = "interrupted".into();
                 self.save_single_event(&r, s).await?;
@@ -1640,6 +1857,7 @@ pub async fn compact_session(
     cancel: CancellationToken,
 ) -> AppResult<()> {
     let _boundary = runtime.session_boundary(session).await;
+    let _operation = runtime.start_session_operation(session, cancel.clone())?;
     runtime.store.session(session).await?;
     runtime
         .compact_projection(
