@@ -1978,7 +1978,12 @@ impl Runtime {
             )
             .await?;
         if !self.session_plan_get(&session_id).await? {
-            crate::hooks::validate_settings(self.workspaces.data_dir())?;
+            crate::hooks::validate_settings(
+                &self.store,
+                self.workspaces.data_dir(),
+                (!session.workspace_id.is_empty()).then_some(exec.root.as_path()),
+            )
+            .await?;
             if !session.workspace_id.is_empty() {
                 crate::hook_trust::HookTrustService::new(self.store.clone())
                     .require_trust(&exec.root)
@@ -2524,7 +2529,7 @@ impl Runtime {
                 .await?;
             drop(state);
             if !self.session_plan_get(&session_id).await? {
-                crate::hooks::validate_settings(self.workspaces.data_dir())?;
+                crate::hooks::validate_settings(&self.store, self.workspaces.data_dir(), (!session.workspace_id.is_empty()).then_some(exec.root.as_path())).await?;
                 if !session.workspace_id.is_empty() {
                     self.wait_project_hook_trust(&session_id, &exec.root, &cancel, interactive_hook_review).await?;
                 }
@@ -2632,7 +2637,8 @@ impl Runtime {
         } else {
             "startup"
         };
-        let runs = crate::hooks::run_event(
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let result = crate::hooks::run_event_with_progress(
             &self.store,
             &self.plugins,
             self.workspaces.data_dir(),
@@ -2643,8 +2649,24 @@ impl Runtime {
             "SessionStart",
             json!({"source":source}),
             cancel,
+            Some(&started),
         )
-        .await?;
+        .await;
+        if let Err(error) = &result
+            && started.load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.hook_started_sessions
+                .lock()
+                .unwrap()
+                .insert(session.to_owned());
+            self.append(
+                session,
+                "hook.completed",
+                json!({"event":"SessionStart", "status":"error", "error":error, "partial":true}),
+            )
+            .await?;
+        }
+        let runs = result?;
         for run in runs {
             self.append(
                 session,
@@ -3460,6 +3482,26 @@ impl Runtime {
         crate::hook_trust::HookTrustService::new(self.store.clone())
             .review(&root)
             .await
+    }
+
+    pub async fn hook_compatibility_mode(&self) -> AppResult<String> {
+        Ok(crate::hooks::HookMode::load(&self.store)
+            .await?
+            .as_str()
+            .to_owned())
+    }
+
+    pub async fn set_hook_compatibility_mode(&self, mode: &str) -> AppResult<()> {
+        crate::hooks::set_mode(&self.store, mode).await?;
+        self.hook_trust_changed.notify_waiters();
+        Ok(())
+    }
+
+    pub async fn add_project_hook(&self, session_id: &str, request: Value) -> AppResult<()> {
+        let root = self.project_hook_root(session_id).await?;
+        crate::hooks::add_project_hook(&root, &self.store, request).await?;
+        self.hook_trust_changed.notify_waiters();
+        Ok(())
     }
 
     pub async fn trust_project_hook(&self, session_id: &str, digest: &str) -> AppResult<()> {
@@ -4503,15 +4545,7 @@ impl Runtime {
             result.is_error = true;
         }
         let mut contexts = Vec::new();
-        if executed
-            && !cancel.is_cancelled()
-            && !self.session_plan_get(session).await?
-            && (workspace.is_empty()
-                || crate::hook_trust::HookTrustService::new(self.store.clone())
-                    .require_trust(&exec.root)
-                    .await
-                    .is_ok())
-        {
+        if executed && !cancel.is_cancelled() && !self.session_plan_get(session).await? {
             let event = if result.is_error {
                 "PostToolUseFailure"
             } else {

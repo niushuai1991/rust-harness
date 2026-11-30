@@ -1,7 +1,18 @@
 # Agent Hooks 设计草稿
 
-- 日期：2026-11-27；修订：2026-11-27（补充项目审核、撤销及插件命令授权的实现状态；补充项目目录变量展开与环境变量注入约定）
+- 日期：2026-11-27；修订：2026-11-30（实现兼容模式、管理界面及部分 Claude Code 命令兼容）；2026-11-27（补充项目审核、撤销及插件命令授权的实现状态；补充项目目录变量展开与环境变量注入约定）
 - 状态：设计草稿；命令 Hook 和项目、插件准入有阶段性实现，完整能力尚未实现或验收。
+
+## 兼容模式和项目管理界面
+
+- 在桌面 Hook 设置中提供全局兼容模式：`Claude Code`（默认）、`Rust Harness`、`两者都支持`。模式保存在 Rust Harness 数据库，不写入 Claude Code 设置；切换模式不迁移或删除已有配置。无显式设置的现有用户同样使用 Claude Code 默认模式，界面明确提示旧 Rust Harness 配置需切换模式才会执行。
+- Claude Code 模式发现 `~/.claude/settings.json` 和当前执行根的 `.claude/settings.json`、`.claude/settings.local.json`；Rust Harness 模式发现数据目录的 `settings.json` 和当前执行根的 `.rh/.settings.json`、`.rh/.settings-local.json`；两者都支持时按用户级、项目共享、项目本地的层次依次加载两个来源，重复声明分别执行并显示来源。现有获授权的 Rust Harness 插件 Hook 继续独立于此模式执行。
+- 扩展当前项目 Hook 审核页面，在选择项目会话后提供新增命令 Hook 的表单，填写事件、匹配器、命令、可选参数和超时，显示目标文件。Claude Code 模式默认写 `.claude/settings.json`；Rust Harness 模式及两者都支持模式默认写 `.rh/.settings.json`。写入时保留文件中的其他设置，遇到无效 JSON、检测到文件变化或权限错误时明确提示；写入前检测内容变化，但不保证与外部进程的写入完全原子互斥；新增后按现有流程审核，不自动信任。
+- 针对 Claude Code 来源使用其命令 Hook 格式：支持常用事件、精确及正则匹配、JSON 输入输出、直接参数执行，以及 Windows 上的 Bash/PowerShell 命令执行。内置工具 `read`、`write`、`edit`、`shell` 分别映射为 `Read`、`Write`、`Edit`、`PowerShell`；文件参数映射 `path` / `file_path`，编辑参数还映射 `oldText` / `old_string`、`newText` / `new_string`，改写后的参数转换回 Rust Harness 格式后重新校验和审批；无法安全映射的工具保留原名，不伪造 transcript 文件。支持范围和差异在界面与文档中说明；暂不支持的配置事件、处理器或字段产生错误诊断，不能静默伪装为已兼容。
+- Claude Code 来源的 `disableAllHooks: true` 关闭 Claude Code 用户和项目 Hook，但不影响 Rust Harness 及其插件。项目级关闭声明必须通过单独审核并可撤销；事件派发期间声明或兼容模式发生变化时停止当前派发，重新审核或重试。项目级 Claude Code 配置复用逐条信任、脚本变更检查、受限执行和撤销机制；两种来源的身份与摘要区分，切换模式不会继承或绕过另一来源的信任。用户级配置、项目级配置和插件仍使用既有权限边界；计划模式不运行命令 Hook。
+- 使用 Rust 正则语法而非 JavaScript 正则；无法编译的模式会报错。尚不支持 `transcript_path`、全部 Claude 事件和参数、HTTP、MCP、prompt、agent、异步及 `onFailure` 等处理器能力；输出也只消费现有实现支持的字段，不能宣称完整兼容。无 `args` 的 Claude 来源命令在 Windows 上优先使用 Git Bash，找不到时使用 PowerShell；可显式指定 `shell`，而有 `args` 的命令直接执行。Bash 命令中的项目目录变量由子进程环境展开；Claude 来源的 PowerShell 命令若包含 `${CLAUDE_PROJECT_DIR}` 或 `${RH_PROJECT_DIR}` 模板会报错，请改用 `$env:CLAUDE_PROJECT_DIR` 或直接执行参数，避免目录名被解释为 shell 语法。
+- 后置事件遇到新增的待审核配置时，记录未派发的错误并保留工具结果，不自动重试已执行工具或后置命令。`SessionStart` 部分执行后遇到错误时，当前运行进程内不重放已经开始的启动 Hook，并记录部分执行状态。
+- 验证默认模式时须为测试进程指定独立的用户目录，避免读取或运行本机真实 Claude Code Hook；模式设置与项目写入共享同步边界，界面提交时核对当前模式，变化则提示刷新而不写入。
 
 ## 目标与范围
 
@@ -31,9 +42,11 @@
 
 | 来源 | 路径 | 作用范围 |
 |---|---|---|
-| 用户设置 | `<数据目录>/settings.json`，默认 `~/.RustHarness/settings.json` | 使用该数据目录的会话 |
+| Rust Harness 用户设置 | `<数据目录>/settings.json`，默认 `~/.RustHarness/settings.json` | Rust Harness 或两者模式 |
+| Claude Code 用户设置 | `~/.claude/settings.json` | Claude Code 或两者模式 |
 | 项目共享设置 | `<项目根>/.rh/.settings.json` | 当前项目，可由团队共享 |
 | 项目本地设置 | `<项目根>/.rh/.settings-local.json` | 当前项目的本地设置，是否纳入版本控制由项目决定 |
+| Claude Code 项目设置 | `<项目根>/.claude/settings.json`、`<项目根>/.claude/settings.local.json` | Claude Code 或两者模式的当前项目 |
 | 插件 | `<插件根>/hooks/hooks.json` | 对应插件启用时 |
 
 用户设置跟随现有数据目录解析规则：显式参数优先，其次 `RUST_HARNESS_DATA_DIR`，最后默认目录。无项目会话没有项目配置来源。项目源目录与副本、worktree 执行根之间的发现和信任身份映射需在实施设计中明确；不能因切换执行根绕过信任。
@@ -46,11 +59,11 @@
 
 ### 当前阶段及后续工作
 
-- 用户、项目及授权插件的配置已接入九类事件的部分同步命令处理路径；事件和输出字段只实现了子集，不承诺完整 Claude Code 兼容。现有实现每次事件读取配置，尚未实现会话配置快照；工具 matcher 只支持精确名称列表，尚不支持正则；`onFailure` 和异步处理尚未实现。
+- 用户、项目及授权插件的配置已接入九类事件的部分同步命令处理路径；事件和输出字段只实现了子集，不承诺完整 Claude Code 兼容。现有实现每次事件读取配置，尚未实现会话配置快照；matcher 支持精确列表与 Rust 正则；`onFailure` 和异步处理尚未实现。
 - 项目配置按实际执行根逐条审核；桌面交互任务在开始或主要执行边界遇到未信任配置时暂停并提示审核，全部信任后继续，取消审核会取消任务；无人值守入口返回 `HOOK_TRUST_REQUIRED`。运行中其他竞争边界若配置变化，可能以待审核错误结束，需重新审核后继续。直接模式、副本及 worktree 使用各自执行根身份，不自动继承信任。
 - 桌面设置的“项目 Hook 审核”提供查看、信任和撤销入口；命令行使用 `harness hooks review --session <会话ID>` 查看摘要，再用 `harness hooks trust --session <会话ID> --digest <摘要>` 信任，或用 `harness hooks revoke --session <会话ID> --digest <摘要>` 撤销。摘要覆盖声明和可识别的入口脚本，无法保证间接依赖和网络内容。
 - 插件的 `hooks/hooks.json` 需要清单声明 `hooks.command`，安装时显式授予同名权限并启用插件；派发前检查工作区策略、授权、启用状态及安装包内容摘要。`${RH_PLUGIN_ROOT}` 在命令和参数中替换为插件版本目录。
-- 已实现：所有来源的命令及参数中的 `${RH_PROJECT_DIR}` 与 `${CLAUDE_PROJECT_DIR}` 在执行前展开为当前工作区（hook 执行根，worktree 模式下即 worktree 路径），并以同名环境变量注入 hook 子进程。两个变量同值；`CLAUDE_PROJECT_DIR` 是为兼容 Claude Code hook 脚本而设的别名，目的是这类脚本不经修改即可在本项目运行（脚本内 `$CLAUDE_PROJECT_DIR` 依赖环境变量注入）。变量是运行时值，不参与信任摘要；含变量的命令暂不做入口脚本内容绑定，按声明级信任处理，派发前仍复核声明摘要。
+- 已实现：`${RH_PROJECT_DIR}` 与 `${CLAUDE_PROJECT_DIR}` 指向当前执行根（worktree 模式下即 worktree 路径），并以同名环境变量注入子进程。直接执行的命令及参数中的模板在启动前展开；Bash 命令通过环境变量展开，Claude 来源的 PowerShell shell 命令须按上文使用环境变量而非模板。变量是运行时值，不参与信任摘要；可识别的入口脚本路径在展开项目目录变量后绑定内容摘要；无法识别的间接调用仍按声明级信任，派发前复核摘要。
 - 会话快照、本文其他验收事项及所有竞争边界的交互恢复仍需完善，当前 Hook 不应作为完整安全策略。
 
 ### 配置示例
@@ -100,13 +113,13 @@
 
 插件根目录的 `plugin.toml` 须声明 `permissions = ["hooks.command"]`。导入插件时还须在授权列表中显式填写 `hooks.command`，再启用插件；单独授予 WASM 的 `hooks` 权限不会授权本地命令。
 
-这两个示例借鉴 Claude Code 的配置形状，而非声称脚本、工具名或所有字段完全兼容。首期只声明同步 `command` 处理器：无 `args` 时按所指定的 shell 执行 `command`；有 `args` 时直接启动可执行文件，不经 shell。项目目录变量的展开与注入已有实现及测试契约（见「当前阶段及后续工作」）；Windows shell 的选择、默认值与其余转义规则仍需形成明确的实现及测试契约。HTTP、MCP、prompt、agent 和后台异步处理器暂不支持，遇到不支持的类型或字段须诊断，不能悄悄执行成其他含义。
+这两个示例借鉴 Claude Code 的配置形状，而非声称脚本、工具名或所有字段完全兼容。首期只声明同步 `command` 处理器：无 `args` 时按所指定的 shell 执行 `command`；有 `args` 时直接启动可执行文件，不经 shell。项目目录变量的展开与注入已有实现及测试契约（见「当前阶段及后续工作」）；Claude 来源无 `args` 时默认选择 Git Bash（缺失时 PowerShell），Rust Harness 来源默认 PowerShell；可使用 `shell` 指定。HTTP、MCP、prompt、agent 和后台异步处理器暂不支持，遇到不支持的类型或字段须诊断，不能悄悄执行成其他含义。
 
 ### 来源合并、匹配与更新
 
 - 建议按用户、项目共享、项目本地、已启用插件的顺序合并；来源内按配置顺序执行，插件之间按稳定的插件标识排序。相同声明不自动去重，分别记录来源。禁止以单一来源的局部禁用意外关闭其他来源；全局停用的作用范围另行明确定义。
 - 建议沿用 zcode 的每会话配置快照，修改只保证新会话生效；信任撤销、插件禁用及脚本内容变化必须在每次实际派发前重新校验，不能因旧快照继续获得执行权。快照产生的确切时间、已存在会话如何重新加载，需与桌面草稿会话及恢复流程一同验收。
-- `matcher` 参考 Claude Code：空值、缺省或 `*` 匹配全部；简单名称列表按精确名称匹配，其他模式按文档规定的正则规则处理，非法模式报诊断并跳过该匹配组。工具事件匹配本项目实际工具名，`SessionStart` 匹配来源，`Notification` 匹配通知类型；无匹配对象的事件不凭空套用工具名。是否引入 Claude 工具别名必须明确列出，不能默认视为完全兼容。
+- `matcher` 参考 Claude Code：空值、缺省或 `*` 匹配全部；简单名称列表按精确名称匹配，其他模式使用 Rust 正则语法，非法模式使配置校验报错。Rust Harness 来源匹配本项目工具名；Claude Code 来源按上文列出的工具名映射后匹配。`SessionStart` 匹配来源，`Notification` 匹配通知类型；无匹配对象的事件不凭空套用工具名。
 - 脚本标准输入为单个 JSON 对象及换行；输出通过 stdout、stderr 和退出码结算。公共字段参考 `session_id`、`cwd`、`permission_mode`、`hook_event_name`，工具事件另提供 `tool_name`、`tool_input` 和 `tool_use_id`。事件专用字段参考 Claude 文档并按实际可用性定义；本项目使用 SQLite 事件，不应伪造 Claude JSONL 路径或声称支持其完整 transcript。
 
 ### 项目信任和插件授权

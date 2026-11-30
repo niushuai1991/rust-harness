@@ -1431,6 +1431,26 @@ pub async fn plugin_remove(state: Backend<'_>, id: String) -> AppResult<()> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn hooks_compatibility_get(state: Backend<'_>) -> AppResult<String> {
+    state.hook_compatibility_mode().await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_compatibility_set(state: Backend<'_>, mode: String) -> AppResult<()> {
+    state.set_hook_compatibility_mode(&mode).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_project_add(
+    state: Backend<'_>,
+    session_id: String,
+    request: JsonPayload,
+) -> AppResult<()> {
+    state.add_project_hook(&session_id, request.0).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn hooks_project_review(
     state: Backend<'_>,
     session_id: String,
@@ -1900,6 +1920,9 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         plugin_install,
         plugin_enable,
         plugin_remove,
+        hooks_compatibility_get,
+        hooks_compatibility_set,
+        hooks_project_add,
         hooks_project_review,
         hooks_project_trust,
         hooks_project_revoke,

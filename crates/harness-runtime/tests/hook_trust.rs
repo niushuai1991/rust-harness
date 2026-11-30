@@ -15,6 +15,10 @@ async fn project_hook_trust_is_exact_and_script_changes_require_review() {
     )
     .unwrap();
     let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    runtime
+        .set_hook_compatibility_mode("rust_harness")
+        .await
+        .unwrap();
     let service = HookTrustService::new(runtime.store.clone());
     let before = service.review(&root).await.unwrap();
     assert_eq!(before.len(), 1);
@@ -56,6 +60,10 @@ async fn local_settings_trust_persists_but_does_not_transfer_to_another_project(
         .unwrap();
     }
     let runtime = Runtime::open(host.clone()).await.unwrap();
+    runtime
+        .set_hook_compatibility_mode("rust_harness")
+        .await
+        .unwrap();
     let service = HookTrustService::new(runtime.store.clone());
     let digest = service.review(&first).await.unwrap()[0].digest.clone();
     assert_ne!(digest, service.review(&second).await.unwrap()[0].digest);

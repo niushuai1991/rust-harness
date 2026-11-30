@@ -13,6 +13,9 @@ mod artifacts;
 pub mod hook_trust;
 mod hooks;
 
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod hook_test_profile;
 pub mod jobs;
 pub mod mcp_config;
 pub mod plugin_ui;

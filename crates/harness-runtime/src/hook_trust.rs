@@ -22,6 +22,7 @@ pub struct HookReview {
     pub matcher: Option<String>,
     pub command: String,
     pub args: Option<Vec<String>>,
+    pub execution_mode: String,
     pub script_path: Option<String>,
     pub script_bound: bool,
     pub trusted: bool,
@@ -46,7 +47,7 @@ impl HookTrustService {
 
     pub async fn review(&self, root: &Path) -> AppResult<Vec<HookReview>> {
         let identity = identity(root)?;
-        let mut declarations = discover(root)?;
+        let mut declarations = discover(root, crate::hooks::HookMode::load(&self.store).await?)?;
         if declarations.is_empty() {
             return Ok(declarations);
         }
@@ -61,9 +62,10 @@ impl HookTrustService {
     }
 
     pub async fn trust(&self, root: &Path, expected_digest: &str) -> AppResult<()> {
+        let _dispatch = crate::hooks::DISPATCH_GATE.lock().await;
         let _guard = GATE.lock().await;
         let identity = identity(root)?;
-        if !discover(root)?
+        if !discover(root, crate::hooks::HookMode::load(&self.store).await?)?
             .iter()
             .any(|entry| entry.digest == expected_digest)
         {
@@ -78,6 +80,7 @@ impl HookTrustService {
     }
 
     pub async fn revoke(&self, root: &Path, digest: &str) -> AppResult<()> {
+        let _dispatch = crate::hooks::DISPATCH_GATE.lock().await;
         let _guard = GATE.lock().await;
         let identity = identity(root)?;
         let mut records = self.read().await?;
@@ -103,7 +106,7 @@ fn identity(root: &Path) -> AppResult<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn ensure_unlinked(path: &Path) -> AppResult<()> {
+pub(crate) fn ensure_unlinked(path: &Path) -> AppResult<()> {
     let meta = std::fs::symlink_metadata(path).map_err(error)?;
     #[cfg(windows)]
     let linked = {
@@ -120,6 +123,10 @@ fn ensure_unlinked(path: &Path) -> AppResult<()> {
 
 fn read_bounded(path: &Path, limit: u64) -> AppResult<Vec<u8>> {
     let file = std::fs::File::open(path).map_err(error)?;
+    read_bounded_file(file, limit)
+}
+
+pub(crate) fn read_bounded_file(file: std::fs::File, limit: u64) -> AppResult<Vec<u8>> {
     if file.metadata().map_err(error)?.len() > limit {
         return Err(error("Hook 文件超过大小限制"));
     }
@@ -131,17 +138,27 @@ fn read_bounded(path: &Path, limit: u64) -> AppResult<Vec<u8>> {
     Ok(data)
 }
 
-fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
-    let directory = root.join(".rh");
-    match std::fs::symlink_metadata(&directory) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(self::error(error)),
-        Ok(_) => {}
-    }
-    ensure_unlinked(&directory)?;
+fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookReview>> {
     let workspace_identity = identity(root)?;
     let mut result = Vec::new();
-    for name in [".settings.json", ".settings-local.json"] {
+    let claude_enabled = mode.claude() && !crate::hooks::claude_disabled(Some(root))?;
+    let sources = [
+        (".rh", ".settings.json", mode.native()),
+        (".claude", "settings.json", mode.claude()),
+        (".rh", ".settings-local.json", mode.native()),
+        (".claude", "settings.local.json", mode.claude()),
+    ];
+    for (directory_name, name, enabled) in sources {
+        if !enabled {
+            continue;
+        }
+        let directory = root.join(directory_name);
+        match std::fs::symlink_metadata(&directory) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(self::error(error)),
+            Ok(_) => {}
+        }
+        ensure_unlinked(&directory)?;
         let path = directory.join(name);
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -151,6 +168,31 @@ fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
         ensure_unlinked(&path)?;
         let bytes = read_bounded(&path, 1024 * 1024)?;
         let settings: Value = serde_json::from_slice(&bytes).map_err(error)?;
+        if directory_name == ".claude"
+            && settings.get("disableAllHooks") == Some(&Value::Bool(true))
+        {
+            let canonical = json!({"version":3,"workspace":workspace_identity,"source":format!("{directory_name}/{name}"),"disableAllHooks":true});
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&canonical).map_err(error)?)
+            );
+            result.push(HookReview {
+                digest,
+                source: path.to_string_lossy().into_owned(),
+                event: "DisableClaudeHooks".to_owned(),
+                matcher: None,
+                command: "disableAllHooks: true".to_owned(),
+                args: None,
+                execution_mode: "setting".to_owned(),
+                script_path: None,
+                script_bound: false,
+                trusted: false,
+                handler: Value::Null,
+            });
+        }
+        if directory_name == ".claude" && !claude_enabled {
+            continue;
+        }
         crate::hooks::validate_value(&settings)?;
         let Some(events) = settings.get("hooks").and_then(Value::as_object) else {
             continue;
@@ -170,6 +212,17 @@ fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
                             .map(str::to_owned)
                             .collect::<Vec<_>>()
                     });
+                    let execution_mode = if args.is_some() {
+                        "direct"
+                    } else if let Some(shell) = handler.get("shell").and_then(Value::as_str) {
+                        shell
+                    } else if directory_name == ".claude" && crate::hooks::git_bash(root).is_some()
+                    {
+                        "bash"
+                    } else {
+                        "powershell"
+                    }
+                    .to_owned();
                     let script = entry_script(root, command, args.as_deref())?;
                     let script_digest = match &script {
                         Some(path) => {
@@ -181,7 +234,12 @@ fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
                         }
                         None => None,
                     };
-                    let canonical = json!({"version":2,"workspace":workspace_identity,"source":name,"event":event,"group":group_index,"index":hook_index,"matcher":group.get("matcher"),"handler":handler,"script":script.as_ref().map(|p| p.to_string_lossy().into_owned()),"scriptDigest":script_digest});
+                    let source = if directory_name == ".rh" {
+                        name.to_owned()
+                    } else {
+                        format!("{directory_name}/{name}")
+                    };
+                    let canonical = json!({"version":2,"workspace":workspace_identity,"source":source,"event":event,"group":group_index,"index":hook_index,"matcher":group.get("matcher"),"handler":handler,"script":script.as_ref().map(|p| p.to_string_lossy().into_owned()),"scriptDigest":script_digest});
                     let digest = format!(
                         "{:x}",
                         Sha256::digest(serde_json::to_vec(&canonical).map_err(error)?)
@@ -193,6 +251,7 @@ fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
                         matcher: group["matcher"].as_str().map(str::to_owned),
                         command: command.to_owned(),
                         args,
+                        execution_mode,
                         script_path: script.as_ref().map(|p| p.to_string_lossy().into_owned()),
                         script_bound: script.is_some(),
                         trusted: false,
@@ -206,6 +265,7 @@ fn discover(root: &Path) -> AppResult<Vec<HookReview>> {
 }
 
 fn entry_script(root: &Path, command: &str, args: Option<&[String]>) -> AppResult<Option<PathBuf>> {
+    let shell_form = args.is_none();
     let args = args.unwrap_or_default();
     let candidate = args
         .iter()
@@ -213,6 +273,15 @@ fn entry_script(root: &Path, command: &str, args: Option<&[String]>) -> AppResul
         .and_then(|index| args.get(index + 1))
         .map(String::as_str)
         .or_else(|| {
+            // 无 args 时 command 是 shell 表达式，不能把包含参数或运算符的
+            // 整行当成脚本路径；这类入口只能按声明审核。
+            if shell_form
+                && command
+                    .chars()
+                    .any(|c| c.is_whitespace() || "|&;<>`\"'".contains(c))
+            {
+                return None;
+            }
             let name = command.to_ascii_lowercase();
             if [".ps1", ".cmd", ".bat", ".sh", ".py", ".js", ".mjs"]
                 .iter()
@@ -226,7 +295,11 @@ fn entry_script(root: &Path, command: &str, args: Option<&[String]>) -> AppResul
     let Some(candidate) = candidate else {
         return Ok(None);
     };
-    let path = Path::new(candidate);
+    let candidate = crate::hooks::expand_project_variables(candidate, root);
+    if candidate.contains("${") {
+        return Ok(None);
+    }
+    let path = Path::new(&candidate);
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {

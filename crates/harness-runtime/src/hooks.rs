@@ -1,8 +1,160 @@
 //! Agent Hook configuration validation.
 use harness_contracts::{AppError, AppResult};
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
+
+static WRITE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static DISPATCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) const MODE_KEY: &str = "hooks.compatibility_mode.v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HookMode {
+    Claude,
+    RustHarness,
+    Both,
+}
+
+impl HookMode {
+    pub(crate) async fn load(store: &harness_storage::Store) -> AppResult<Self> {
+        match store.get(MODE_KEY).await? {
+            None => Ok(Self::Claude),
+            Some(Value::String(value)) => match value.as_str() {
+                "claude_code" => Ok(Self::Claude),
+                "rust_harness" => Ok(Self::RustHarness),
+                "both" => Ok(Self::Both),
+                _ => Err(invalid("Hook 兼容模式无效")),
+            },
+            Some(_) => Err(invalid("Hook 兼容模式无效")),
+        }
+    }
+
+    pub(crate) fn native(self) -> bool {
+        matches!(self, Self::RustHarness | Self::Both)
+    }
+
+    pub(crate) fn claude(self) -> bool {
+        matches!(self, Self::Claude | Self::Both)
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude_code",
+            Self::RustHarness => "rust_harness",
+            Self::Both => "both",
+        }
+    }
+}
+
+pub(crate) async fn set_mode(store: &harness_storage::Store, mode: &str) -> AppResult<()> {
+    if !matches!(mode, "claude_code" | "rust_harness" | "both") {
+        return Err(invalid("Hook 兼容模式无效"));
+    }
+    let _dispatch = DISPATCH_GATE.lock().await;
+    let _guard = WRITE_GATE.lock().await;
+    store.set(MODE_KEY, &json!(mode)).await
+}
+
+pub(crate) async fn add_project_hook(
+    root: &Path,
+    store: &harness_storage::Store,
+    request: Value,
+) -> AppResult<()> {
+    let _dispatch = DISPATCH_GATE.lock().await;
+    let _guard = WRITE_GATE.lock().await;
+    let mode = HookMode::load(store).await?;
+    if request["expectedMode"].as_str() != Some(mode.as_str()) {
+        return Err(invalid("Hook 兼容模式已变化，请刷新后重试"));
+    }
+    let event = request["event"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid("请选择 Hook 事件"))?;
+    let command = request["command"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| invalid("Hook command 不能为空"))?;
+    let mut handler = json!({"type":"command", "command":command});
+    for key in ["args", "timeout", "shell"] {
+        if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
+            handler[key] = value.clone();
+        }
+    }
+    let mut group = json!({"hooks":[handler]});
+    if let Some(matcher) = request.get("matcher").filter(|value| !value.is_null()) {
+        group["matcher"] = matcher.clone();
+    }
+    validate_value(&json!({"hooks":{event:[group.clone()]}}))?;
+    let (directory, name) = if mode == HookMode::Claude {
+        (".claude", "settings.json")
+    } else {
+        (".rh", ".settings.json")
+    };
+    let directory = root.join(directory);
+    std::fs::create_dir_all(&directory).map_err(|error| invalid(error.to_string()))?;
+    crate::hook_trust::ensure_unlinked(&directory)?;
+    let path = directory.join(name);
+    let original = match std::fs::symlink_metadata(&path) {
+        Ok(_) => {
+            crate::hook_trust::ensure_unlinked(&path)?;
+            let file = std::fs::File::open(&path).map_err(|error| invalid(error.to_string()))?;
+            let bytes = crate::hook_trust::read_bounded_file(file, 1024 * 1024)
+                .map_err(|error| invalid(error.message))?;
+            Some(bytes)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(invalid(error.to_string())),
+    };
+    let mut settings: Value = match &original {
+        Some(bytes) => serde_json::from_slice(bytes)
+            .map_err(|error| invalid(format!("设置文件不是有效 JSON：{error}")))?,
+        None => json!({}),
+    };
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| invalid("设置文件必须是对象"))?;
+    let hooks = object
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| invalid("hooks 必须是对象"))?;
+    hooks
+        .entry(event)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| invalid("Hook 事件必须是数组"))?
+        .push(group);
+    validate_value(&settings)?;
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| invalid(error.to_string()))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(invalid("Hook 配置超过 1 MiB"));
+    }
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(&directory).map_err(|error| invalid(error.to_string()))?;
+    temporary
+        .write_all(&bytes)
+        .map_err(|error| invalid(error.to_string()))?;
+    let current = match std::fs::File::open(&path) {
+        Ok(file) => Some(
+            crate::hook_trust::read_bounded_file(file, 1024 * 1024)
+                .map_err(|error| invalid(error.message))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(invalid(error.to_string())),
+    };
+    if current != original {
+        return Err(invalid("设置文件已变化，请重新加载后重试"));
+    }
+    if original.is_some() {
+        crate::hook_trust::ensure_unlinked(&path)?;
+    }
+    temporary
+        .persist(&path)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(())
+}
 
 pub(crate) struct HookRun {
     pub status: &'static str,
@@ -14,7 +166,43 @@ pub(crate) struct HookRun {
 }
 
 type PluginSnapshot = (String, std::path::PathBuf, Vec<u8>);
-type HookGroup = (Value, Option<String>, Option<PluginSnapshot>);
+type HookGroup = (Value, Option<String>, Option<PluginSnapshot>, bool);
+
+async fn verify_dispatch_state(
+    store: &harness_storage::Store,
+    trust: &crate::hook_trust::HookTrustService,
+    root: &Path,
+    project: bool,
+    mode: HookMode,
+    disabled: bool,
+    digest: Option<&str>,
+) -> AppResult<()> {
+    if HookMode::load(store).await? != mode {
+        return Err(invalid("Hook 兼容模式已变化，请重新开始当前操作"));
+    }
+    let project_root = project.then_some(root);
+    let before = mode.claude() && claude_disabled(project_root)?;
+    if project {
+        let current = trust.review(root).await?;
+        if current.iter().any(|entry| !entry.trusted)
+            || digest.is_some_and(|digest| {
+                !current
+                    .iter()
+                    .any(|entry| entry.digest == digest && entry.trusted)
+            })
+        {
+            return Err(AppError::new(
+                "HOOK_TRUST_REQUIRED",
+                "项目 Hook 已更改或信任已撤销，请重新审核",
+            ));
+        }
+    }
+    let after = mode.claude() && claude_disabled(project_root)?;
+    if before != disabled || after != disabled {
+        return Err(invalid("Hook 停用状态已变化，请重新开始当前操作"));
+    }
+    Ok(())
+}
 
 fn invalid(message: impl Into<String>) -> AppError {
     AppError::new("HOOK_CONFIG", message)
@@ -22,7 +210,7 @@ fn invalid(message: impl Into<String>) -> AppError {
 
 /// 项目目录模板变量：`${RH_PROJECT_DIR}` 与 Claude Code 兼容别名 `${CLAUDE_PROJECT_DIR}`，
 /// 均展开为当前工作区（hook 执行根）。变量是运行时值，不参与信任摘要。
-fn expand_project_variables(value: &str, root: &Path) -> String {
+pub(crate) fn expand_project_variables(value: &str, root: &Path) -> String {
     let project_dir = root.to_string_lossy();
     value
         .replace("${RH_PROJECT_DIR}", &project_dir)
@@ -30,23 +218,94 @@ fn expand_project_variables(value: &str, root: &Path) -> String {
 }
 
 /// Validate only the hooks section, preserving unrelated settings.
-pub(crate) fn validate_settings(data_dir: &Path) -> AppResult<()> {
-    let Some(value) = read_settings(data_dir)? else {
-        return Ok(());
-    };
-    validate_value(&value)
+pub(crate) async fn validate_settings(
+    store: &harness_storage::Store,
+    data_dir: &Path,
+    root: Option<&Path>,
+) -> AppResult<()> {
+    let mode = HookMode::load(store).await?;
+    let disabled = mode.claude() && claude_disabled(root)?;
+    for (value, _) in user_settings(data_dir, mode, disabled)? {
+        validate_value(&value)?;
+    }
+    Ok(())
 }
 
-fn read_settings(data_dir: &Path) -> AppResult<Option<Value>> {
-    let path = data_dir.join("settings.json");
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
+fn read_settings(path: &Path) -> AppResult<Option<Value>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(invalid(format!("无法读取 {}：{error}", path.display()))),
     };
+    let bytes = crate::hook_trust::read_bounded_file(file, 1024 * 1024)
+        .map_err(|error| invalid(format!("{}：{}", path.display(), error.message)))?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("{} 不是有效 JSON：{error}", path.display())))?;
     Ok(Some(value))
+}
+
+fn user_settings(
+    data_dir: &Path,
+    mode: HookMode,
+    claude_disabled: bool,
+) -> AppResult<Vec<(Value, bool)>> {
+    let mut values = Vec::new();
+    if mode.native()
+        && let Some(value) = read_settings(&data_dir.join("settings.json"))?
+    {
+        values.push((value, false));
+    }
+    if mode.claude()
+        && !claude_disabled
+        && let Some(home) = harness_platform::home_dir()
+        && let Some(value) = read_settings(&home.join(".claude").join("settings.json"))?
+    {
+        values.push((value, true));
+    }
+    Ok(values)
+}
+
+pub(crate) fn claude_disabled(root: Option<&Path>) -> AppResult<bool> {
+    let mut paths = Vec::new();
+    if let Some(home) = harness_platform::home_dir() {
+        paths.push(home.join(".claude").join("settings.json"));
+    }
+    if let Some(root) = root {
+        let directory = root.join(".claude");
+        match std::fs::symlink_metadata(&directory) {
+            Ok(_) => {
+                crate::hook_trust::ensure_unlinked(&directory)?;
+                for name in ["settings.json", "settings.local.json"] {
+                    let path = directory.join(name);
+                    match std::fs::symlink_metadata(&path) {
+                        Ok(_) => crate::hook_trust::ensure_unlinked(&path)?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(invalid(error.to_string())),
+                    }
+                    paths.push(path);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(invalid(error.to_string())),
+        }
+    }
+    for path in paths {
+        if let Some(value) = read_settings(&path)?
+            && let Some(disabled) = value.get("disableAllHooks")
+        {
+            match disabled.as_bool() {
+                Some(true) => return Ok(true),
+                Some(false) => {}
+                None => {
+                    return Err(invalid(format!(
+                        "{} 的 disableAllHooks 必须是布尔值",
+                        path.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
@@ -79,28 +338,17 @@ pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
             let group = group
                 .as_object()
                 .ok_or_else(|| invalid("Hook 匹配组必须是对象"))?;
+            if group
+                .keys()
+                .any(|key| !matches!(key.as_str(), "matcher" | "hooks"))
+            {
+                return Err(invalid("Hook 匹配组含暂不支持的字段"));
+            }
             if group.get("matcher").is_some_and(|v| !v.is_string()) {
                 return Err(invalid("matcher 必须是字符串"));
             }
-            if event == "SessionStart"
-                && let Some(matcher) = group.get("matcher").and_then(Value::as_str)
-                && matcher != "*"
-                && !matcher
-                    .split('|')
-                    .all(|part| matches!(part.trim(), "" | "startup" | "resume"))
-            {
-                return Err(invalid("暂仅支持 SessionStart 的 startup 和 resume 匹配"));
-            }
-            if matches!(
-                event.as_str(),
-                "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
-            ) && let Some(matcher) = group.get("matcher").and_then(Value::as_str)
-                && matcher != "*"
-                && !matcher
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '|' | ',' | ' '))
-            {
-                return Err(invalid("PreToolUse 正则 matcher 暂不支持"));
+            if let Some(matcher) = group.get("matcher").and_then(Value::as_str) {
+                matcher_matches(matcher, "")?;
             }
             let handlers = group
                 .get("hooks")
@@ -153,9 +401,9 @@ pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
                     return Err(invalid("Hook timeout 须为 1 至 600 秒"));
                 }
                 if let Some(shell) = handler.get("shell")
-                    && shell.as_str() != Some("powershell")
+                    && !matches!(shell.as_str(), Some("powershell" | "bash"))
                 {
-                    return Err(invalid("暂仅支持 powershell shell"));
+                    return Err(invalid("Hook shell 必须是 powershell 或 bash"));
                 }
             }
         }
@@ -169,6 +417,21 @@ pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
     Ok(())
 }
 
+fn matcher_matches(matcher: &str, value: &str) -> AppResult<bool> {
+    if matcher.is_empty() || matcher == "*" {
+        return Ok(true);
+    }
+    if matcher
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '|' | ',' | ' '))
+    {
+        return Ok(matcher.split(['|', ',']).any(|part| part.trim() == value));
+    }
+    regex::Regex::new(matcher)
+        .map(|pattern| pattern.is_match(value))
+        .map_err(|e| invalid(format!("Hook matcher 正则无效：{e}")))
+}
+
 /// Executes a supported event after validating the same configuration snapshot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_event(
@@ -180,31 +443,64 @@ pub(crate) async fn run_event(
     sandboxed: bool,
     session_id: &str,
     event: &str,
-    mut payload: Value,
+    payload: Value,
     cancel: CancellationToken,
 ) -> AppResult<Vec<HookRun>> {
+    run_event_with_progress(
+        store,
+        plugins,
+        data_dir,
+        root,
+        capability_id,
+        sandboxed,
+        session_id,
+        event,
+        payload,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_event_with_progress(
+    store: &harness_storage::Store,
+    plugins: &harness_extensions::PluginManager,
+    data_dir: &Path,
+    root: &Path,
+    capability_id: &str,
+    sandboxed: bool,
+    session_id: &str,
+    event: &str,
+    mut payload: Value,
+    cancel: CancellationToken,
+    started: Option<&std::sync::atomic::AtomicBool>,
+) -> AppResult<Vec<HookRun>> {
     let mut groups: Vec<HookGroup> = Vec::new();
-    if let Some(settings) = read_settings(data_dir)? {
+    let mode = HookMode::load(store).await?;
+    let workspace_id = store.session(session_id).await?.workspace_id;
+    let project_root = (!workspace_id.is_empty()).then_some(root);
+    let disabled = mode.claude() && claude_disabled(project_root)?;
+    for (settings, claude) in user_settings(data_dir, mode, disabled)? {
         validate_value(&settings)?;
         if let Some(global) = settings["hooks"][event].as_array() {
-            groups.extend(global.iter().cloned().map(|group| (group, None, None)));
+            groups.extend(
+                global
+                    .iter()
+                    .cloned()
+                    .map(|group| (group, None, None, claude)),
+            );
         }
     }
-    if groups.is_empty()
-        && matches!(std::fs::symlink_metadata(root.join(".rh")), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        && !plugins.has_command_hook_grant()
-    {
-        return Ok(Vec::new());
-    }
     let trust = crate::hook_trust::HookTrustService::new(store.clone());
-    let workspace_id = store.session(session_id).await?.workspace_id;
     if !workspace_id.is_empty() {
         let reviews = trust.review(root).await?;
         if reviews.iter().any(|entry| !entry.trusted) {
             return Err(AppError::new("HOOK_TRUST_REQUIRED", "项目 Hook 需要审核"));
         }
         groups.extend(reviews.into_iter().filter(|entry| entry.event == event).map(|entry| {
-            (json!({"matcher":entry.matcher.unwrap_or_default(), "hooks":[entry.handler]}), Some(entry.digest), None)
+            let claude = Path::new(&entry.source).parent().and_then(Path::file_name).is_some_and(|name| name == ".claude");
+            (json!({"matcher":entry.matcher.unwrap_or_default(), "hooks":[entry.handler]}), Some(entry.digest), None, claude)
         }));
     }
     for (id, path) in plugins.command_hook_sources(&workspace_id)? {
@@ -236,67 +532,52 @@ pub(crate) async fn run_event(
                         }
                     }
                 }
-                groups.push((group, None, Some((id.clone(), path.clone(), bytes.clone()))));
+                groups.push((
+                    group,
+                    None,
+                    Some((id.clone(), path.clone(), bytes.clone())),
+                    false,
+                ));
             }
         }
     }
     let mut results = Vec::new();
-    for (group, digest, plugin) in &groups {
+    for (group, digest, plugin, claude) in &groups {
         let matcher = group["matcher"].as_str().unwrap_or("");
         let source = payload["source"].as_str().unwrap_or("");
-        if event == "SessionStart"
-            && !matcher.is_empty()
-            && matcher != "*"
-            && !matcher.split('|').any(|part| part.trim() == source)
-        {
+        if event == "SessionStart" && !matcher_matches(matcher, source)? {
             continue;
         }
-        let tool_name = payload["tool_name"].as_str().unwrap_or("");
+        let native_tool_name = payload["tool_name"].as_str().unwrap_or("").to_owned();
+        let tool_name = if *claude {
+            claude_tool_name(&native_tool_name)
+        } else {
+            &native_tool_name
+        };
         if event == "Notification"
-            && !matcher.is_empty()
-            && matcher != "*"
-            && !matcher
-                .split(['|', ','])
-                .any(|part| part.trim() == payload["notification_type"].as_str().unwrap_or(""))
+            && !matcher_matches(matcher, payload["notification_type"].as_str().unwrap_or(""))?
         {
             continue;
         }
         if matches!(
             event,
             "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
-        ) && !matcher.is_empty()
-            && matcher != "*"
-            && !matcher
-                .split(['|', ','])
-                .any(|part| part.trim() == tool_name)
+        ) && !matcher_matches(matcher, tool_name)?
         {
             continue;
         }
         for handler in group["hooks"].as_array().into_iter().flatten() {
-            if !workspace_id.is_empty() {
-                let current = trust.review(root).await?;
-                if current.iter().any(|entry| !entry.trusted)
-                    || digest.as_ref().is_some_and(|digest| {
-                        !current
-                            .iter()
-                            .any(|entry| entry.digest == *digest && entry.trusted)
-                    })
-                {
-                    return Err(AppError::new(
-                        "HOOK_TRUST_REQUIRED",
-                        "项目 Hook 已更改或信任已撤销，请重新审核",
-                    ));
-                }
-            }
-            if let Some((id, path, bytes)) = plugin
-                && (!plugins
-                    .command_hook_sources(&workspace_id)?
-                    .iter()
-                    .any(|source| &source.0 == id && &source.1 == path)
-                    || std::fs::read(path).map_err(|e| invalid(e.to_string()))? != *bytes)
-            {
-                return Err(invalid("插件 Hook 授权或配置已变化"));
-            }
+            let dispatch_guard = DISPATCH_GATE.lock().await;
+            verify_dispatch_state(
+                store,
+                &trust,
+                root,
+                !workspace_id.is_empty(),
+                mode,
+                disabled,
+                digest.as_deref(),
+            )
+            .await?;
             let command = handler["command"]
                 .as_str()
                 .ok_or_else(|| invalid("缺少 command"))?;
@@ -314,27 +595,67 @@ pub(crate) async fn run_event(
                         .collect::<AppResult<Vec<_>>>()?,
                 )
             } else {
-                (
-                    "powershell.exe".to_owned(),
-                    vec![
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        command.to_owned(),
-                    ],
-                )
+                let bash =
+                    if handler["shell"] == "bash" || (*claude && handler.get("shell").is_none()) {
+                        git_bash(root)
+                    } else {
+                        None
+                    };
+                if let Some(bash) = bash {
+                    (
+                        bash.to_string_lossy().into_owned(),
+                        vec!["-c".into(), command.to_owned()],
+                    )
+                } else if handler["shell"] == "bash" {
+                    return Err(invalid("未找到 Git Bash，无法执行 bash Hook"));
+                } else {
+                    (
+                        "powershell.exe".to_owned(),
+                        vec![
+                            "-NoProfile".into(),
+                            "-NonInteractive".into(),
+                            "-Command".into(),
+                            command.to_owned(),
+                        ],
+                    )
+                }
             };
+            if *claude
+                && handler.get("args").is_none()
+                && args.first().is_some_and(|arg| arg == "-NoProfile")
+                && (command.contains("${CLAUDE_PROJECT_DIR}")
+                    || command.contains("${RH_PROJECT_DIR}"))
+            {
+                return Err(invalid(
+                    "PowerShell 命令请使用 $env:CLAUDE_PROJECT_DIR 或直接执行参数，不能在 shell 命令中使用项目目录模板",
+                ));
+            }
             let mut input = json!({"session_id":session_id,"cwd":root,"hook_event_name":event});
             if let (Some(target), Some(extra)) = (input.as_object_mut(), payload.as_object()) {
                 target.extend(extra.clone());
+            }
+            if *claude && !native_tool_name.is_empty() {
+                input["tool_name"] = json!(tool_name);
+                if let Some(arguments) = input.get_mut("tool_input") {
+                    *arguments = translate_tool_input(&native_tool_name, arguments.clone(), true);
+                }
             }
             let mut input =
                 serde_json::to_vec(&input).map_err(|error| invalid(error.to_string()))?;
             input.push(b'\n');
             let program = expand_project_variables(&program, root);
+            let bash_shell =
+                handler.get("args").is_none() && args.first().is_some_and(|arg| arg == "-c");
             let args = args
                 .iter()
-                .map(|arg| expand_project_variables(arg, root))
+                .enumerate()
+                .map(|(index, arg)| {
+                    if bash_shell && index == 1 {
+                        arg.clone()
+                    } else {
+                        expand_project_variables(arg, root)
+                    }
+                })
                 .collect::<Vec<_>>();
             let project_dir = root.to_string_lossy().into_owned();
             let env = std::collections::BTreeMap::from([
@@ -342,7 +663,29 @@ pub(crate) async fn run_event(
                 ("CLAUDE_PROJECT_DIR".to_owned(), project_dir),
             ]);
             let timeout = handler["timeout"].as_u64().unwrap_or(60);
-            match harness_platform::ShellService::run_hook_in(
+            verify_dispatch_state(
+                store,
+                &trust,
+                root,
+                !workspace_id.is_empty(),
+                mode,
+                disabled,
+                digest.as_deref(),
+            )
+            .await?;
+            if let Some((id, path, bytes)) = plugin
+                && (!plugins
+                    .command_hook_sources(&workspace_id)?
+                    .iter()
+                    .any(|source| &source.0 == id && &source.1 == path)
+                    || std::fs::read(path).map_err(|e| invalid(e.to_string()))? != *bytes)
+            {
+                return Err(invalid("插件 Hook 授权或配置已变化"));
+            }
+            if let Some(started) = started {
+                started.store(true, std::sync::atomic::Ordering::Release);
+            }
+            match harness_platform::ShellService::run_hook_in_with_spawn_callback(
                 root,
                 capability_id,
                 &program,
@@ -352,6 +695,7 @@ pub(crate) async fn run_event(
                 cancel.clone(),
                 sandboxed,
                 std::time::Duration::from_secs(timeout),
+                move || drop(dispatch_guard),
             )
             .await
             {
@@ -407,6 +751,13 @@ pub(crate) async fn run_event(
                             .as_ref()
                             .and_then(|value| value["hookSpecificOutput"].get("updatedInput"))
                             .cloned()
+                            .map(|value| {
+                                if *claude {
+                                    translate_tool_input(&native_tool_name, value, false)
+                                } else {
+                                    value
+                                }
+                            })
                     } else {
                         None
                     };
@@ -464,12 +815,224 @@ pub(crate) async fn run_event(
             }
         }
     }
+    verify_dispatch_state(
+        store,
+        &trust,
+        root,
+        !workspace_id.is_empty(),
+        mode,
+        disabled,
+        None,
+    )
+    .await?;
     Ok(results)
+}
+
+fn claude_tool_name(name: &str) -> &str {
+    match name {
+        "read" => "Read",
+        "write" => "Write",
+        "edit" => "Edit",
+        "shell" => "PowerShell",
+        _ => name,
+    }
+}
+
+fn translate_tool_input(name: &str, mut input: Value, to_claude: bool) -> Value {
+    let Some(object) = input.as_object_mut() else {
+        return input;
+    };
+    let pairs: &[(&str, &str)] = match name {
+        "read" | "write" => &[("path", "file_path")],
+        "edit" => &[
+            ("path", "file_path"),
+            ("oldText", "old_string"),
+            ("newText", "new_string"),
+        ],
+        _ => &[],
+    };
+    for &(native, claude) in pairs {
+        let (from, to) = if to_claude {
+            (native, claude)
+        } else {
+            (claude, native)
+        };
+        if let Some(value) = object.remove(from) {
+            object.insert(to.to_owned(), value);
+        }
+    }
+    input
+}
+
+pub(crate) fn git_bash(project_root: &Path) -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file())
+    {
+        return Some(path);
+    }
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    let candidates: Vec<_> = std::env::var_os("PATH")
+        .map(|value| {
+            std::env::split_paths(&value)
+                .filter(|path| path.is_absolute())
+                .filter(|path| std::fs::canonicalize(path).ok().as_ref() != cwd.as_ref())
+                .collect()
+        })
+        .unwrap_or_default();
+    git_bash_from_path(&candidates, &[project_root.to_path_buf()])
+}
+
+fn git_bash_from_path(
+    candidates: &[std::path::PathBuf],
+    blocked_roots: &[std::path::PathBuf],
+) -> Option<std::path::PathBuf> {
+    fn contained(path: &Path, root: &Path) -> bool {
+        let Ok(path) = std::fs::canonicalize(path) else {
+            return true;
+        };
+        let Ok(root) = std::fs::canonicalize(root) else {
+            return true;
+        };
+        #[cfg(windows)]
+        {
+            Path::new(&path.to_string_lossy().to_lowercase())
+                .starts_with(Path::new(&root.to_string_lossy().to_lowercase()))
+        }
+        #[cfg(not(windows))]
+        {
+            path.starts_with(root)
+        }
+    }
+    candidates
+        .iter()
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| {
+            let git = dir.join("git.exe");
+            if !git.is_file() || blocked_roots.iter().any(|root| contained(&git, root)) {
+                return None;
+            }
+            let root = dir.parent()?;
+            [root.join("bin/bash.exe"), root.join("usr/bin/bash.exe")]
+                .into_iter()
+                .find(|bash| {
+                    bash.is_file() && !blocked_roots.iter().any(|root| contained(bash, root))
+                })
+        })
 }
 
 #[cfg(test)]
 mod expand_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mode_changes_wait_until_dispatch_spawn_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = crate::Runtime::open(temp.path().join("host"))
+            .await
+            .unwrap();
+        let guard = DISPATCH_GATE.lock().await;
+        let worker = tokio::spawn({
+            let runtime = runtime.clone();
+            async move { runtime.set_hook_compatibility_mode("both").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!worker.is_finished());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(2), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(runtime.hook_compatibility_mode().await.unwrap(), "both");
+    }
+
+    #[test]
+    fn git_bash_discovery_ignores_git_installations_inside_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let trusted = temp.path().join("installed");
+        for root in [&project, &trusted] {
+            std::fs::create_dir_all(root.join("cmd")).unwrap();
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            std::fs::write(root.join("cmd/git.exe"), "").unwrap();
+            std::fs::write(root.join("bin/bash.exe"), "").unwrap();
+        }
+        let candidates = vec![project.join("cmd"), trusted.join("cmd")];
+        assert_eq!(
+            git_bash_from_path(&candidates, &[project]),
+            Some(trusted.join("bin/bash.exe"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn new_project_disable_during_dispatch_requires_trust_before_skipping() {
+        if crate::hook_test_profile::run_in_isolated_profile(
+            "hooks::expand_tests::new_project_disable_during_dispatch_requires_trust_before_skipping",
+        ) {
+            return;
+        }
+        use harness_contracts::ExecutionMode;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let script =
+            r#"[IO.File]::WriteAllText('.claude/settings.local.json', '{"disableAllHooks":true}')"#;
+        let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[
+            {"type":"command","command":"powershell.exe","args":["-NoProfile","-Command",script]},
+            {"type":"command","command":"powershell.exe","args":["-NoProfile","-Command","exit 0"]}
+        ]}]}});
+        std::fs::write(
+            root.join(".claude/settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let runtime = crate::Runtime::open(temp.path().join("host"))
+            .await
+            .unwrap();
+        let workspace = runtime
+            .workspaces
+            .create(&root, None, ExecutionMode::Direct)
+            .unwrap();
+        let session = runtime
+            .store
+            .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+            .await
+            .unwrap();
+        let trust = crate::hook_trust::HookTrustService::new(runtime.store.clone());
+        for entry in trust.review(&root).await.unwrap() {
+            trust.trust(&root, &entry.digest).await.unwrap();
+        }
+        let error = match run_event(
+            &runtime.store,
+            &runtime.plugins,
+            temp.path().join("host").as_path(),
+            &root,
+            "",
+            false,
+            &session.id,
+            "UserPromptSubmit",
+            json!({"prompt":"test"}),
+            CancellationToken::new(),
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("未审核的关闭声明不得跳过剩余 Hook"),
+        };
+        assert_eq!(error.code, "HOOK_TRUST_REQUIRED");
+    }
+
+    #[test]
+    fn claude_regex_and_bash_command_are_accepted_but_invalid_regex_is_rejected() {
+        let settings = json!({"hooks":{"PreToolUse":[{"matcher":"^(Edit|Write)$","hooks":[{"type":"command","command":"echo ok","shell":"bash"}]}]}});
+        assert!(validate_value(&settings).is_ok());
+        let invalid = json!({"hooks":{"PreToolUse":[{"matcher":"[","hooks":[{"type":"command","command":"echo ok"}]}]}});
+        assert!(validate_value(&invalid).is_err());
+    }
 
     #[test]
     fn expands_both_aliases_to_the_workspace_root() {

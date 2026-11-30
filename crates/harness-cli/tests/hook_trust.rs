@@ -14,6 +14,10 @@ async fn project_hooks_can_be_reviewed_trusted_and_revoked_over_rpc() {
     )
     .unwrap();
     let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    runtime
+        .set_hook_compatibility_mode("rust_harness")
+        .await
+        .unwrap();
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
