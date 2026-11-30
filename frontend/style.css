@@ -3949,6 +3949,139 @@ button.run-session:hover {
 }
 
 /* 全屏设置页：独立页面与固定分类侧栏。 */
+.hook-settings {
+  margin-top: 30px;
+}
+.hook-settings-mode {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  background: #fff;
+  border: 1px solid #e5eae4;
+  border-radius: 10px;
+  padding: 18px 20px;
+}
+.hook-settings-mode p,
+.hook-settings-help {
+  color: #7d887e;
+  line-height: 1.7;
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+.hook-settings-mode select {
+  min-width: 150px;
+}
+.hook-settings-help {
+  margin-top: 12px;
+}
+.hook-settings-group {
+  margin-top: 34px;
+}
+.hook-settings-group h3 {
+  font-size: 13px;
+  color: #47534a;
+  border-bottom: 1px solid #e4e9e3;
+  padding-bottom: 13px;
+  margin: 0;
+}
+.hook-settings-source {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  padding: 18px 10px;
+  color: #46564a;
+}
+.hook-settings-source:hover {
+  background: #edf2ec;
+}
+.hook-settings-source small {
+  display: block;
+  color: #89958a;
+  margin-top: 5px;
+}
+.hook-settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+  background: #202b2560;
+}
+.hook-settings-modal {
+  width: min(680px, 100%);
+  max-height: min(760px, 90vh);
+  background: #fff;
+  border: 1px solid #e5eae4;
+  border-radius: 14px;
+  box-shadow: 0 20px 70px #202b2533;
+  display: flex;
+  flex-direction: column;
+}
+.hook-settings-modal > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 26px;
+  border-bottom: 1px solid #e8ece7;
+}
+.hook-settings-modal h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.hook-settings-modal > header button {
+  border: 0;
+  background: transparent;
+  font-size: 23px;
+  color: #78867a;
+  padding: 2px 8px;
+}
+.hook-settings-body {
+  overflow: auto;
+  padding: 18px 26px 26px;
+  line-height: 1.7;
+  font-size: 12px;
+}
+.hook-settings-entry {
+  padding: 17px 0;
+  border-bottom: 1px solid #e9eee8;
+  overflow-wrap: anywhere;
+}
+.hook-settings-entry p {
+  margin: 6px 0;
+}
+.hook-settings-entry-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hook-settings-entry-head strong {
+  font-size: 14px;
+}
+.hook-settings-entry-head span {
+  color: #6b826f;
+}
+.hook-settings-add {
+  margin: 18px 0;
+}
+.hook-settings-add summary {
+  cursor: pointer;
+  color: #4d6f54;
+}
+@media (max-width: 700px) {
+  .hook-settings-mode {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
 .settings-screen {
   position: fixed;
   inset: 0;

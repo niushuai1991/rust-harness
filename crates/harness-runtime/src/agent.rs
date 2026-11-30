@@ -3484,6 +3484,20 @@ impl Runtime {
             .await
     }
 
+    pub async fn list_user_hooks(&self) -> AppResult<Vec<Value>> {
+        crate::hooks::list_user_hooks(&self.store, self.workspaces.data_dir()).await
+    }
+
+    pub async fn list_project_hooks(
+        &self,
+        session_id: &str,
+    ) -> AppResult<Vec<crate::hook_trust::HookReview>> {
+        let root = self.project_hook_root(session_id).await?;
+        crate::hook_trust::HookTrustService::new(self.store.clone())
+            .list(&root)
+            .await
+    }
+
     pub async fn hook_compatibility_mode(&self) -> AppResult<String> {
         Ok(crate::hooks::HookMode::load(&self.store)
             .await?

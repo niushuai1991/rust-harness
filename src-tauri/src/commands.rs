@@ -1451,6 +1451,29 @@ pub async fn hooks_project_add(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn hooks_user_list(state: Backend<'_>) -> AppResult<Vec<JsonPayload>> {
+    Ok(state
+        .list_user_hooks()
+        .await?
+        .into_iter()
+        .map(JsonPayload)
+        .collect())
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_project_list(
+    state: Backend<'_>,
+    session_id: String,
+) -> AppResult<Vec<JsonPayload>> {
+    state
+        .list_project_hooks(&session_id)
+        .await?
+        .into_iter()
+        .map(|entry| serde_json::to_value(entry).map(JsonPayload).map_err(error))
+        .collect()
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn hooks_project_review(
     state: Backend<'_>,
     session_id: String,
@@ -1923,6 +1946,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         hooks_compatibility_get,
         hooks_compatibility_set,
         hooks_project_add,
+        hooks_user_list,
+        hooks_project_list,
         hooks_project_review,
         hooks_project_trust,
         hooks_project_revoke,
