@@ -3348,6 +3348,13 @@ export default function App() {
           <SettingsPage
             workspaceId={workspaceId}
             sessionId={sessionId}
+            sessionMode={
+              session?.executionMode ??
+              (session && workspace?.worktrees?.[session.id]
+                ? "worktree"
+                : workspace?.executionMode)
+            }
+            workspaces={workspaces}
             key={settingsSection ?? "overview"}
             onClose={() => setSettingsOpen(false)}
             initialSection={settingsSection ?? undefined}

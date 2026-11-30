@@ -1474,6 +1474,46 @@ pub async fn hooks_project_list(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn hooks_workspace_list(
+    state: Backend<'_>,
+    workspace_id: String,
+) -> AppResult<Vec<JsonPayload>> {
+    state
+        .list_workspace_hooks(&workspace_id)
+        .await?
+        .into_iter()
+        .map(|entry| serde_json::to_value(entry).map(JsonPayload).map_err(error))
+        .collect()
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_workspace_add(
+    state: Backend<'_>,
+    workspace_id: String,
+    request: JsonPayload,
+) -> AppResult<()> {
+    state.add_workspace_hook(&workspace_id, request.0).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_workspace_trust(
+    state: Backend<'_>,
+    workspace_id: String,
+    digest: String,
+) -> AppResult<()> {
+    state.trust_workspace_hook(&workspace_id, &digest).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn hooks_workspace_revoke(
+    state: Backend<'_>,
+    workspace_id: String,
+    digest: String,
+) -> AppResult<()> {
+    state.revoke_workspace_hook(&workspace_id, &digest).await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn hooks_project_review(
     state: Backend<'_>,
     session_id: String,
@@ -1948,6 +1988,10 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         hooks_project_add,
         hooks_user_list,
         hooks_project_list,
+        hooks_workspace_list,
+        hooks_workspace_add,
+        hooks_workspace_trust,
+        hooks_workspace_revoke,
         hooks_project_review,
         hooks_project_trust,
         hooks_project_revoke,

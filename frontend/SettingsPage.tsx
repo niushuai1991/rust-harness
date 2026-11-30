@@ -20,7 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { relativeLabel } from "./sessionList";
-import type { SessionInfo, ModelConfig } from "./types";
+import type { SessionInfo, ModelConfig, WorkspaceInfo, ExecutionMode } from "./types";
 import { PerformancePanel } from "./PerformancePanel";
 import { ModelPanel } from "./ModelPanel";
 import { AboutPanel } from "./AboutPanel";
@@ -150,6 +150,8 @@ export function SettingsPage({
   initialSection,
   workspaceId,
   sessionId,
+  sessionMode,
+  workspaces,
 }: {
   onClose: () => void;
   onOpenPanel: (panel: SettingsPanelId) => void;
@@ -161,6 +163,8 @@ export function SettingsPage({
   initialSection?: SettingsCategoryId;
   workspaceId: string;
   sessionId: string;
+  sessionMode?: ExecutionMode;
+  workspaces: WorkspaceInfo[];
 }) {
   const [active, setActive] = useState<SettingsSectionId>(initialSection ?? "overview");
   const dialogRef = useRef<HTMLDivElement>(null),
@@ -305,6 +309,8 @@ export function SettingsPage({
             <SettingsCategory
               workspaceId={workspaceId}
               sessionId={sessionId}
+              sessionMode={sessionMode}
+              workspaces={workspaces}
               item={selected}
               onOpenPanel={openPanel}
               archivedSessions={archivedSessions}
@@ -373,6 +379,8 @@ function SettingsOverview({ onSelect }: { onSelect: (section: SettingsSectionId)
 function SettingsCategory({
   workspaceId,
   sessionId,
+  sessionMode,
+  workspaces,
   item,
   onOpenPanel,
   archivedSessions,
@@ -384,6 +392,8 @@ function SettingsCategory({
   item: SettingsItem;
   workspaceId: string;
   sessionId: string;
+  sessionMode?: ExecutionMode;
+  workspaces: WorkspaceInfo[];
   onOpenPanel: (panel: SettingsPanelId) => void;
   archivedSessions: SessionInfo[];
   projectName: (id: string) => string;
@@ -428,8 +438,9 @@ function SettingsCategory({
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
       {item.id === "hooks" && (
         <HookSettingsPanel
+          workspaces={workspaces}
           sessionId={workspaceId ? sessionId : ""}
-          projectName={workspaceId ? projectName(workspaceId) : ""}
+          sessionMode={sessionMode}
         />
       )}
       {item.id === "models" && <ModelPanel models={models} onSaved={onModelsSaved} />}

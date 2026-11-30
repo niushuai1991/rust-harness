@@ -3498,6 +3498,48 @@ impl Runtime {
             .await
     }
 
+    fn workspace_hook_root(&self, workspace_id: &str) -> AppResult<std::path::PathBuf> {
+        let workspace = self.workspaces.get(workspace_id)?;
+        let root = std::path::PathBuf::from(workspace.source_path);
+        if !root.is_dir() {
+            return Err(AppError::new("HOOK_CONFIG", "项目源目录不存在或不可访问"));
+        }
+        Ok(root)
+    }
+
+    pub async fn list_workspace_hooks(
+        &self,
+        workspace_id: &str,
+    ) -> AppResult<Vec<crate::hook_trust::HookReview>> {
+        let root = self.workspace_hook_root(workspace_id)?;
+        crate::hook_trust::HookTrustService::new(self.store.clone())
+            .list(&root)
+            .await
+    }
+
+    pub async fn add_workspace_hook(&self, workspace_id: &str, request: Value) -> AppResult<()> {
+        let root = self.workspace_hook_root(workspace_id)?;
+        crate::hooks::add_project_hook(&root, &self.store, request).await?;
+        self.hook_trust_changed.notify_waiters();
+        Ok(())
+    }
+
+    pub async fn trust_workspace_hook(&self, workspace_id: &str, digest: &str) -> AppResult<()> {
+        let root = self.workspace_hook_root(workspace_id)?;
+        crate::hook_trust::HookTrustService::new(self.store.clone())
+            .trust(&root, digest)
+            .await?;
+        self.hook_trust_changed.notify_waiters();
+        Ok(())
+    }
+
+    pub async fn revoke_workspace_hook(&self, workspace_id: &str, digest: &str) -> AppResult<()> {
+        let root = self.workspace_hook_root(workspace_id)?;
+        crate::hook_trust::HookTrustService::new(self.store.clone())
+            .revoke(&root, digest)
+            .await
+    }
+
     pub async fn hook_compatibility_mode(&self) -> AppResult<String> {
         Ok(crate::hooks::HookMode::load(&self.store)
             .await?
