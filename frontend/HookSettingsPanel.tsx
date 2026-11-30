@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { command, errorText } from "./api";
+import { HookTrustPanel } from "./HookTrustPanel";
+import type { ExecutionMode, WorkspaceInfo } from "./types";
 
 type Hook = {
   source: string;
@@ -17,6 +19,7 @@ type Hook = {
   scriptPath?: string | null;
 };
 const sourceRank = (item: Hook) => (item.sourceKind === "claude_code" ? 1 : 0);
+const isHook = (item: Hook) => !item.diagnostic && item.event !== "DisableClaudeHooks";
 
 function HookModal({
   title,
@@ -83,30 +86,44 @@ function HookModal({
   );
 }
 
+type ProjectResult = { items: Hook[]; loading: boolean; error: string };
+
 export function HookSettingsPanel({
-  sessionId,
-  projectName,
+  workspaces,
+  sessionId = "",
+  sessionMode,
 }: {
-  sessionId: string;
-  projectName: string;
+  workspaces: WorkspaceInfo[];
+  sessionId?: string;
+  sessionMode?: ExecutionMode;
 }) {
   const [mode, setMode] = useState("");
-  const [users, setUsers] = useState<Hook[]>([]),
-    [projects, setProjects] = useState<Hook[]>([]);
-  const [error, setError] = useState(""),
-    [projectError, setProjectError] = useState("");
+  const [users, setUsers] = useState<Hook[]>([]);
+  const [projectResults, setProjectResults] = useState<Record<string, ProjectResult>>({});
+  const [error, setError] = useState("");
   const [operationError, setOperationError] = useState("");
-  const [usersLoading, setUsersLoading] = useState(true),
-    [projectsLoading, setProjectsLoading] = useState(true);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [selectedId, setSelectedId] = useState("");
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"user" | "project" | null>(null);
+    [modal, setModal] = useState<"user" | "project" | "choose-project" | "session" | null>(null);
   const [event, setEvent] = useState("PreToolUse"),
     [matcher, setMatcher] = useState(""),
     [hookCommand, setHookCommand] = useState("");
   const [args, setArgs] = useState(""),
     [timeout, setTimeout] = useState(""),
     [shell, setShell] = useState("");
+  function selectProject(workspaceId: string) {
+    setSelectedId(workspaceId);
+    setOperationError("");
+    setEvent("PreToolUse");
+    setMatcher("");
+    setHookCommand("");
+    setArgs("");
+    setTimeout("");
+    setShell("");
+    setModal("project");
+  }
   useEffect(() => {
     void command<string>("hooks_compatibility_get")
       .then(setMode)
@@ -116,12 +133,15 @@ export function HookSettingsPanel({
     if (!mode) return;
     let active = true;
     setUsers([]);
-    setProjects([]);
     setError("");
-    setProjectError("");
     setOperationError("");
     setUsersLoading(true);
-    setProjectsLoading(true);
+    const visible = workspaces.filter((workspace) => !workspace.hidden);
+    setProjectResults(
+      Object.fromEntries(
+        visible.map((workspace) => [workspace.id, { items: [], loading: true, error: "" }]),
+      ),
+    );
     void command<Hook[]>("hooks_user_list")
       .then((items) => {
         if (active) setUsers(items);
@@ -132,21 +152,27 @@ export function HookSettingsPanel({
       .finally(() => {
         if (active) setUsersLoading(false);
       });
-    if (sessionId)
-      void command<Hook[]>("hooks_project_list", { sessionId })
+    for (const workspace of visible) {
+      void command<Hook[]>("hooks_workspace_list", { workspaceId: workspace.id })
         .then((items) => {
-          if (active) setProjects(items);
+          if (active)
+            setProjectResults((old) => ({
+              ...old,
+              [workspace.id]: { items, loading: false, error: "" },
+            }));
         })
         .catch((e) => {
-          if (active) setProjectError(errorText(e));
-        })
-        .finally(() => {
-          if (active) setProjectsLoading(false);
+          if (active)
+            setProjectResults((old) => ({
+              ...old,
+              [workspace.id]: { items: [], loading: false, error: errorText(e) },
+            }));
         });
+    }
     return () => {
       active = false;
     };
-  }, [mode, sessionId, revision]);
+  }, [mode, workspaces, revision]);
   async function changeMode(next: string) {
     setBusy(true);
     setError("");
@@ -171,23 +197,27 @@ export function HookSettingsPanel({
       setBusy(false);
     }
   }
-  async function refreshProjects() {
+  async function refreshProjects(workspaceId: string) {
     try {
-      setProjects(await command<Hook[]>("hooks_project_list", { sessionId }));
-      setProjectError("");
+      const items = await command<Hook[]>("hooks_workspace_list", { workspaceId });
+      setProjectResults((old) => ({ ...old, [workspaceId]: { items, loading: false, error: "" } }));
     } catch (e) {
-      setProjectError(errorText(e));
+      setProjectResults((old) => ({
+        ...old,
+        [workspaceId]: { items: [], loading: false, error: errorText(e) },
+      }));
     }
   }
   async function changeTrust(item: Hook) {
+    const workspaceId = selectedId;
     setBusy(true);
     setOperationError("");
     try {
-      await command(item.trusted ? "hooks_project_revoke" : "hooks_project_trust", {
-        sessionId,
+      await command(item.trusted ? "hooks_workspace_revoke" : "hooks_workspace_trust", {
+        workspaceId,
         digest: item.digest,
       });
-      await refreshProjects();
+      await refreshProjects(workspaceId);
     } catch (e) {
       setOperationError(errorText(e));
     } finally {
@@ -195,6 +225,7 @@ export function HookSettingsPanel({
     }
   }
   async function addHook() {
+    const workspaceId = selectedId;
     setBusy(true);
     setOperationError("");
     try {
@@ -211,8 +242,8 @@ export function HookSettingsPanel({
         (!Number.isInteger(parsedTimeout) || parsedTimeout < 1 || parsedTimeout > 600)
       )
         throw new Error("超时必须是 1 至 600 秒的整数");
-      await command("hooks_project_add", {
-        sessionId,
+      await command("hooks_workspace_add", {
+        workspaceId,
         request: {
           event,
           matcher,
@@ -223,7 +254,7 @@ export function HookSettingsPanel({
           shell: shell || undefined,
         },
       });
-      await refreshProjects();
+      await refreshProjects(workspaceId);
       setHookCommand("");
     } catch (e) {
       setOperationError(errorText(e));
@@ -231,7 +262,27 @@ export function HookSettingsPanel({
       setBusy(false);
     }
   }
-  const pending = projects.filter((entry) => !entry.disabled && !entry.trusted).length;
+  const selectedProject = workspaces.find(
+    (workspace) => workspace.id === selectedId && !workspace.hidden,
+  );
+  const selectedResult = projectResults[selectedId];
+  const projects = selectedResult?.items ?? [];
+  const projectError = selectedResult?.error ?? "";
+  const projectsLoading = selectedResult?.loading ?? true;
+  const visibleProjects = workspaces.filter((workspace) => !workspace.hidden);
+  const hasDuplicateName = (workspace: WorkspaceInfo) =>
+    visibleProjects.some((other) => other.id !== workspace.id && other.name === workspace.name);
+  const anyProjectLoading = visibleProjects.some(
+    (workspace) => !projectResults[workspace.id] || projectResults[workspace.id].loading,
+  );
+  const displayProjects = visibleProjects.filter((workspace) => {
+    const result = projectResults[workspace.id];
+    return (
+      !!result &&
+      !result.loading &&
+      (!!result.error || result.items.some((item) => item.diagnostic || isHook(item)))
+    );
+  });
   function list(items: Hook[], project: boolean) {
     return [...items]
       .sort((a, b) => sourceRank(a) - sourceRank(b) || a.source.localeCompare(b.source))
@@ -346,38 +397,72 @@ export function HookSettingsPanel({
       </div>
       <div className="hook-settings-group">
         <h3>项目配置</h3>
-        {sessionId ? (
-          <>
-            <button
-              className="hook-settings-source"
-              type="button"
-              onClick={() => setModal("project")}
-            >
-              <span>
-                <strong>{projectName || "当前项目"}</strong>
-                <small>
-                  <span>
-                    {projectError
-                      ? "读取失败"
-                      : projectsLoading
-                        ? "正在加载…"
-                        : `${projects.filter((item) => !item.diagnostic).length} 个 Hooks`}
-                  </span>
-                  {!projectError &&
-                    !projectsLoading &&
-                    projects.some((item) => item.diagnostic) && (
-                      <span> · {projects.filter((item) => item.diagnostic).length} 项配置有误</span>
-                    )}
-                </small>
-              </span>
-              <span>{!projectError && pending > 0 ? `${pending} 项待审核　` : ""}›</span>
-            </button>
-            {projectError && modal !== "project" && <p role="alert">{projectError}</p>}
-          </>
-        ) : (
-          <p>请选择项目会话后查看项目配置。</p>
+        {visibleProjects.length > 0 && (
+          <button type="button" disabled={busy} onClick={() => setModal("choose-project")}>
+            添加项目 Hook
+          </button>
         )}
+        {anyProjectLoading && <p>正在加载项目 Hook…</p>}
+        {!anyProjectLoading && displayProjects.length === 0 && <p>没有配置 Hook 的项目。</p>}
+        {displayProjects.map((workspace) => {
+          const result = projectResults[workspace.id];
+          const entries = result?.items ?? [];
+          const loading = result?.loading ?? true;
+          const projectError = result?.error ?? "";
+          const pending = entries.filter((entry) => !entry.disabled && !entry.trusted).length;
+          return (
+            <div key={workspace.id}>
+              <button
+                className="hook-settings-source"
+                type="button"
+                disabled={busy}
+                onClick={() => selectProject(workspace.id)}
+              >
+                <span>
+                  <strong>{workspace.name}</strong>
+                  {hasDuplicateName(workspace) && <small>{workspace.sourcePath}</small>}
+                  <small>
+                    <span>
+                      {projectError
+                        ? "读取失败"
+                        : loading
+                          ? "正在加载…"
+                          : `${entries.filter(isHook).length} 个 Hooks`}
+                    </span>
+                    {!projectError && !loading && entries.some((item) => item.diagnostic) && (
+                      <span> · {entries.filter((item) => item.diagnostic).length} 项配置有误</span>
+                    )}
+                  </small>
+                </span>
+                <span>{!projectError && pending > 0 ? `${pending} 项待审核　` : ""}›</span>
+              </button>
+              {projectError && !(modal === "project" && selectedId === workspace.id) && (
+                <p role="alert">{projectError}</p>
+              )}
+            </div>
+          );
+        })}
       </div>
+      {sessionId && sessionMode !== "direct" && (
+        <div className="hook-settings-group">
+          <h3>当前会话执行目录</h3>
+          <p>隔离副本或 worktree 的 Hook 单独审核，不继承项目源目录的信任。</p>
+          <button type="button" onClick={() => setModal("session")}>
+            管理当前会话执行目录 Hook
+          </button>
+        </div>
+      )}
+      {modal === "session" && sessionId && (
+        <HookModal
+          title="当前会话执行目录"
+          close={() => {
+            setModal(null);
+            void refresh();
+          }}
+        >
+          <HookTrustPanel sessionId={sessionId} manage />
+        </HookModal>
+      )}
       {modal === "user" && (
         <HookModal title="用户配置" close={() => setModal(null)}>
           <p>用户级 Hooks 按配置文件列出。</p>
@@ -387,8 +472,30 @@ export function HookSettingsPanel({
           {list(users, false)}
         </HookModal>
       )}
-      {modal === "project" && (
-        <HookModal title={projectName || "当前项目"} close={() => setModal(null)}>
+      {modal === "choose-project" && (
+        <HookModal title="选择项目" close={() => setModal(null)}>
+          <p>选择要添加 Hook 的项目，配置将写入项目源目录。</p>
+          {visibleProjects.map((workspace) => (
+            <button
+              className="hook-settings-source"
+              type="button"
+              key={workspace.id}
+              onClick={() => selectProject(workspace.id)}
+            >
+              <span>
+                <strong>{workspace.name}</strong>
+                {hasDuplicateName(workspace) && <small>{workspace.sourcePath}</small>}
+              </span>
+            </button>
+          ))}
+        </HookModal>
+      )}
+      {modal === "project" && selectedProject && (
+        <HookModal title={selectedProject.name} close={() => setModal(null)}>
+          <p>
+            项目源目录：<code>{selectedProject.sourcePath}</code>。副本和 worktree
+            按各自执行目录单独审核。
+          </p>
           <p>
             直接执行模式下命令以当前用户权限运行。入口脚本加载的其他文件和网络内容不包含在信任摘要中，请审核后再授权。
           </p>
@@ -462,7 +569,7 @@ export function HookSettingsPanel({
               </label>
               <button
                 type="button"
-                disabled={busy || !hookCommand.trim()}
+                disabled={busy || projectsLoading || !hookCommand.trim()}
                 onClick={() => void addHook()}
               >
                 添加 Hook
@@ -473,9 +580,7 @@ export function HookSettingsPanel({
           {projectError && <p role="alert">{projectError}</p>}
           {operationError && <p role="alert">{operationError}</p>}
           {projectsLoading && !projectError && <p>正在加载…</p>}
-          {!projectsLoading && !projectError && projects.length === 0 && (
-            <p>当前会话没有项目 Hook。</p>
-          )}
+          {!projectsLoading && !projectError && projects.length === 0 && <p>该项目没有 Hook。</p>}
           {list(projects, true)}
         </HookModal>
       )}
