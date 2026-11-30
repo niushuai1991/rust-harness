@@ -216,22 +216,33 @@ async fn sandboxed_stdio_uses_scratch_capability_and_root() {
 }
 #[cfg(windows)]
 #[tokio::test]
-async fn direct_stdio_does_not_inherit_unrequested_environment() {
+async fn direct_stdio_inherits_common_user_environment() {
     use harness_platform::ShellService;
     use tokio::io::AsyncReadExt;
     use tokio_util::sync::CancellationToken;
 
     let root = tempfile::tempdir().unwrap();
-    assert!(std::env::var_os("USERPROFILE").is_some());
+    let names = [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERNAME",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROGRAMFILES",
+    ];
+    let probe = format!(
+        "'{}'.Split(',') | Where-Object {{ Test-Path Env:$_ }}",
+        names.join(",")
+    );
     let mut child = ShellService::spawn_stdio_in(
         root.path(),
         "",
         "powershell.exe",
-        &[
-            "-NoProfile".into(),
-            "-Command".into(),
-            "[bool](Test-Path Env:USERPROFILE)".into(),
-        ],
+        &["-NoProfile".into(), "-Command".into(), probe],
         CancellationToken::new(),
         false,
     )
@@ -245,7 +256,11 @@ async fn direct_stdio_does_not_inherit_unrequested_environment() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(output.trim(), "False");
+    let expected: Vec<_> = names
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
+    assert_eq!(output.lines().map(str::trim).collect::<Vec<_>>(), expected);
 }
 #[cfg(windows)]
 #[tokio::test]
@@ -256,6 +271,8 @@ async fn direct_stdio_passes_explicit_environment_values() {
     let root = tempfile::tempdir().unwrap();
     let mut values = std::collections::BTreeMap::new();
     values.insert("MCP_FIXTURE_VALUE".to_owned(), "expected".to_owned());
+    values.insert("userprofile".to_owned(), "override".to_owned());
+    values.insert("TEMP".to_owned(), "unisolated".to_owned());
     let mut child = ShellService::spawn_stdio_with_env(
         root.path(),
         "",
@@ -263,7 +280,7 @@ async fn direct_stdio_passes_explicit_environment_values() {
         &[
             "-NoProfile".into(),
             "-Command".into(),
-            "$env:MCP_FIXTURE_VALUE".into(),
+            "$isolated = ($env:TEMP -ne 'unisolated') -and ($env:TMP -eq $env:TEMP) -and ($env:TMPDIR -eq $env:TEMP); $env:MCP_FIXTURE_VALUE + ':' + $env:USERPROFILE + ':' + $isolated".into(),
         ],
         CancellationToken::new(),
         false,
@@ -279,7 +296,7 @@ async fn direct_stdio_passes_explicit_environment_values() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(output.trim(), "expected");
+    assert_eq!(output.trim(), "expected:override:True");
 }
 #[cfg(windows)]
 #[tokio::test]

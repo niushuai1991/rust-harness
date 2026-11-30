@@ -195,7 +195,7 @@ async fn session_connections_are_not_shared_with_other_sessions() {
         .connect_session_mcp(
             &first.id,
             ServerConfig::StreamableHttp {
-                id: "shared".into(),
+                id: "Shared__Server".into(),
                 url,
             },
         )
@@ -229,13 +229,13 @@ async fn session_connections_are_not_shared_with_other_sessions() {
     );
     assert!(
         runtime
-            .disconnect_session_mcp(&second.id, "shared")
+            .disconnect_session_mcp(&second.id, "Shared__Server")
             .await
             .is_err()
     );
     assert_eq!(runtime.session_mcp_tools(&first.id).await.unwrap().len(), 1);
     runtime
-        .disconnect_session_mcp(&first.id, "shared")
+        .disconnect_session_mcp(&first.id, "Shared__Server")
         .await
         .unwrap();
     assert!(
@@ -409,6 +409,201 @@ async fn saved_http_server_resolves_configured_header_reference() {
         .unwrap();
     server.abort();
 }
+
+#[tokio::test]
+async fn legacy_reserved_workspace_name_remains_connectable() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("project");
+    std::fs::create_dir_all(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "session")
+        .await
+        .unwrap();
+    let (url, server) = server("legacy").await;
+    #[cfg(not(windows))]
+    let headers = json!({});
+    #[cfg(windows)]
+    let (headers, credential) = {
+        let key = format!("mcp-legacy-test-{}", uuid::Uuid::new_v4());
+        harness_platform::set_secret(&key, "legacy-test-value").unwrap();
+        (
+            json!({"X-Legacy": {"source":"credential", "name":key}}),
+            key,
+        )
+    };
+    let document = json!({
+        "global": {"workspace": {"id": "workspace", "transport": {
+            "type": "streamableHttp", "url": url, "headers": headers
+        }}},
+        "projects": {}
+    });
+    runtime.store.set("mcp.config.v1", &document).await.unwrap();
+    drop(runtime);
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let connected = runtime
+        .connect_saved_session_mcp(&session.id, "workspace")
+        .await;
+    #[cfg(windows)]
+    harness_platform::delete_secret(&credential).unwrap();
+    connected.unwrap();
+    assert_eq!(
+        runtime.session_mcp_tools(&session.id).await.unwrap().len(),
+        1
+    );
+    runtime
+        .disconnect_session_mcp(&session.id, "workspace")
+        .await
+        .unwrap();
+    server.abort();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn project_dynamic_http_target_connects_only_after_preview_confirmation() {
+    use harness_runtime::mcp_config::{McpScope, McpServerConfig, trust_preview};
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("project");
+    std::fs::create_dir_all(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "session")
+        .await
+        .unwrap();
+    let (url, server) = server("dynamic").await;
+    const KEY: &str = "RH_MCP_TRUST_TARGET_9527";
+    // Changing this test-specific variable is safe on Windows.
+    unsafe { std::env::set_var(KEY, &url) };
+    let config: McpServerConfig = serde_json::from_value(json!({"id":"project",
+        "transport":{"type":"streamableHttp", "url":"${RH_MCP_TRUST_TARGET_9527}"}}))
+    .unwrap();
+    let scope = McpScope::Project(workspace.id.clone());
+    runtime
+        .mcp_config
+        .save(scope.clone(), config.clone())
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .connect_saved_session_mcp(&session.id, "project")
+            .await
+            .is_err()
+    );
+    let preview = trust_preview(&config);
+    runtime
+        .mcp_config
+        .trust_with_preview(scope.clone(), &config, Some(&preview.digest))
+        .await
+        .unwrap();
+    runtime
+        .connect_saved_session_mcp(&session.id, "project")
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime.session_mcp_tools(&session.id).await.unwrap().len(),
+        1
+    );
+    unsafe { std::env::set_var(KEY, format!("{url}?new")) };
+    let next = trust_preview(&config);
+    runtime
+        .mcp_config
+        .trust_with_preview(scope, &config, Some(&next.digest))
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .session_mcp_tools(&session.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    unsafe { std::env::remove_var(KEY) };
+    runtime
+        .disconnect_session_mcp(&session.id, "project")
+        .await
+        .unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn common_http_templates_are_expanded_and_missing_names_reported() {
+    use harness_runtime::mcp_config::{McpScope, McpServerConfig};
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("runtime.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("harness_runtime=info")
+        .with_writer(std::fs::File::create(&log).unwrap())
+        .finish();
+    let _trace = tracing::subscriber::set_default(subscriber);
+    let source = temp.path().join("project");
+    std::fs::create_dir_all(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "session")
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let received = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        String::from_utf8(head).unwrap()
+    });
+    let config: McpServerConfig = serde_json::from_value(json!({
+        "id":"Http_Server","transport":{"type":"streamableHttp",
+            "url":format!("${{MCP_TEST_ABSENT_URL:-http://{address}}}/mcp"),
+            "headers":{"x-test":"prefix-${MCP_TEST_ABSENT_VALUE:-expanded}", "x-missing":"${MCP_TEST_ABSENT_VALUE}", "x-protected":"prefix-${NPM_TOKEN:-must-not-be-used}"}}
+    })).unwrap();
+    runtime
+        .mcp_config
+        .save(McpScope::Global, config)
+        .await
+        .unwrap();
+    let error = runtime
+        .connect_saved_session_mcp(&session.id, "Http_Server")
+        .await
+        .unwrap_err();
+    assert!(!error.message.contains("prefix-expanded"));
+    let headers = received.await.unwrap().to_ascii_lowercase();
+    assert!(headers.contains("x-test: prefix-expanded"));
+    assert!(headers.contains("x-missing: ${mcp_test_absent_value}"));
+    assert!(headers.contains("x-protected: prefix-\r\n"));
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let warning = events
+        .iter()
+        .find(|event| event.kind == "mcp.config.warning")
+        .unwrap();
+    assert!(warning.data.to_string().contains("MCP_TEST_ABSENT_VALUE"));
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.data.to_string().contains("prefix-expanded"))
+    );
+    assert!(
+        !std::fs::read_to_string(log)
+            .unwrap()
+            .contains("prefix-expanded")
+    );
+}
 #[tokio::test]
 async fn changed_config_during_handshake_must_not_publish_old_connection() {
     use harness_runtime::mcp_config::{McpScope, McpServerConfig};
@@ -573,7 +768,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}
     elif method == "tools/call":
-        result = {"content":[{"type":"text","text":os.getcwd() + "|" + os.environ.get("MCP_VALUE","missing")}]}
+        result = {"content":[{"type":"text","text":os.getcwd() + "|" + os.environ.get("MCP_VALUE","missing") + "|" + sys.argv[1]}]}
     else: continue
     print(json.dumps({"jsonrpc":"2.0","id":req["id"],"result":result}),flush=True)
 "#).unwrap();
@@ -588,8 +783,8 @@ for line in sys.stdin:
         .await
         .unwrap();
     let config: McpServerConfig = serde_json::from_value(json!({
-        "id":"local","transport":{"type":"stdio","command":"python.exe","args":[script.to_string_lossy()],
-            "cwd":"sub","env":{"MCP_VALUE":{"source":"environment","name":"USERPROFILE"}}}
+        "id":"My__Server","transport":{"type":"stdio","command":"${MCP_TEST_MISSING_COMMAND:-python.exe}","args":[script.to_string_lossy(), "${MCP_TEST_MISSING_ARG:-argument}"],
+            "cwd":"sub","env":{"MCP_VALUE":"profile=${USERPROFILE}"}}
     })).unwrap();
     runtime
         .mcp_config
@@ -597,7 +792,7 @@ for line in sys.stdin:
         .await
         .unwrap();
     runtime
-        .connect_saved_session_mcp(&session.id, "local")
+        .connect_saved_session_mcp(&session.id, "My__Server")
         .await
         .unwrap();
     let tools = runtime.session_mcp_tools(&session.id).await.unwrap();
@@ -617,8 +812,9 @@ for line in sys.stdin:
             .unwrap()
             .contains(&std::env::var("USERPROFILE").unwrap())
     );
+    assert!(result.content.contains("argument"));
     runtime
-        .disconnect_session_mcp(&session.id, "local")
+        .disconnect_session_mcp(&session.id, "My__Server")
         .await
         .unwrap();
 }

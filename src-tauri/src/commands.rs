@@ -1526,10 +1526,32 @@ pub async fn mcp_config_trust(
     state: Backend<'_>,
     scope: JsonPayload,
     config: JsonPayload,
+    preview_digest: Option<String>,
 ) -> AppResult<()> {
     let scope = serde_json::from_value(scope.0).map_err(error)?;
     let config = serde_json::from_value(config.0).map_err(error)?;
-    state.mcp_config.trust_exact(scope, &config).await
+    state
+        .mcp_config
+        .trust_with_preview(scope, &config, preview_digest.as_deref())
+        .await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn mcp_config_trust_preview(
+    state: Backend<'_>,
+    scope: JsonPayload,
+    config: JsonPayload,
+) -> AppResult<JsonPayload> {
+    let scope = serde_json::from_value(scope.0).map_err(error)?;
+    let config = serde_json::from_value(config.0).map_err(error)?;
+    serde_json::to_value(
+        state
+            .mcp_config
+            .project_trust_preview(scope, &config)
+            .await?,
+    )
+    .map(JsonPayload)
+    .map_err(error)
 }
 #[tauri::command]
 #[specta::specta]
@@ -1887,6 +1909,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         mcp_config_create,
         mcp_config_remove,
         mcp_config_trust,
+        mcp_config_trust_preview,
         mcp_config_connect,
         mcp_session_disconnect,
         mcp_list,

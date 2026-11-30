@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { desktop, errorText } from "./api";
 
-type Ref = { source: "environment" | "credential"; name: string };
+type Ref = string | { source: "environment" | "credential"; name: string };
+type Row = { key: string; source: "literal" | "environment" | "credential"; name: string };
+const refRow = ([key, ref]: [string, Ref]): Row =>
+  typeof ref === "string" ? { key, source: "literal", name: ref } : { key, ...ref };
 type Transport =
   | {
       type: "stdio";
@@ -40,18 +43,11 @@ function keys(value: Record<string, unknown>, allowed: string[]) {
 }
 function refs(value: unknown): Record<string, Ref> {
   if (value === undefined) return {};
-  if (!object(value)) throw new Error("环境变量或请求头必须是引用对象。");
+  if (!object(value)) throw new Error("环境变量或请求头必须是对象。");
   const result: Record<string, Ref> = Object.create(null);
   for (const [key, v] of Object.entries(value)) {
-    if (
-      !object(v) ||
-      !["environment", "credential"].includes(String(v.source)) ||
-      typeof v.name !== "string" ||
-      !v.name
-    )
-      throw new Error(`环境变量或请求头 ${key} 必须使用环境变量或凭据引用，不能使用明文值。`);
-    keys(v, ["source", "name"]);
-    result[key] = { source: v.source as Ref["source"], name: v.name };
+    if (typeof v !== "string") throw new Error(`环境变量或请求头 ${key} 必须是字符串。`);
+    result[key] = v;
   }
   return result;
 }
@@ -60,73 +56,44 @@ function stringArray(v: unknown, name: string): string[] {
     throw new Error(`${name}必须是字符串数组。`);
   return v;
 }
-function parseServer(value: unknown, id?: string): ServerConfig {
+function parseServer(value: unknown, id: string): ServerConfig {
   if (!object(value)) throw new Error("服务器配置必须是 JSON 对象。");
-  const native = "transport" in value;
-  keys(
-    value,
-    native
-      ? [
-          "id",
-          "enabled",
-          "transport",
-          "startupTimeoutSecs",
-          "toolTimeoutSecs",
-          "enabledTools",
-          "disabledTools",
-        ]
-      : ["command", "args", "cwd", "env", "url", "headers", "type"],
-  );
-  const t = native ? value.transport : value;
-  if (!object(t)) throw new Error("传输配置无效。");
-  const type = native ? t.type : (t.type ?? ("command" in t ? "stdio" : "streamableHttp"));
-  if (type !== "stdio" && type !== "streamableHttp" && type !== "http")
+  const type = value.type === undefined ? ("command" in value ? "stdio" : "http") : value.type;
+  if (type !== "stdio" && type !== "streamable-http" && type !== "http")
     throw new Error("不支持的传输方式。");
   keys(
-    t,
+    value,
     type === "stdio" ? ["type", "command", "args", "cwd", "env"] : ["type", "url", "headers"],
   );
-  if (type === "stdio" && typeof t.command !== "string")
-    throw new Error("可执行程序必须是字符串。");
-  if (type !== "stdio" && typeof t.url !== "string") throw new Error("服务器地址必须是字符串。");
-  const serverId = native ? value.id : id;
-  if (typeof serverId !== "string") throw new Error("缺少服务器标识。");
-  const transport: Transport =
-    type === "stdio"
-      ? {
-          type: "stdio",
-          command: typeof t.command === "string" ? t.command : "",
-          args: t.args === undefined ? [] : stringArray(t.args, "启动参数"),
-          cwd:
-            t.cwd == null
-              ? null
-              : typeof t.cwd === "string"
-                ? t.cwd
-                : (() => {
-                    throw new Error("工作目录必须是字符串。");
-                  })(),
-          env: refs(t.env),
-        }
-      : {
-          type: "streamableHttp",
-          url: typeof t.url === "string" ? t.url : "",
-          headers: refs(t.headers),
-        };
-  if (value.enabled !== undefined && typeof value.enabled !== "boolean")
-    throw new Error("启用状态无效。");
-  for (const k of ["startupTimeoutSecs", "toolTimeoutSecs"])
-    if (value[k] !== undefined && (typeof value[k] !== "number" || !Number.isInteger(value[k])))
-      throw new Error(`${k} 必须是整数。`);
-  return {
-    id: serverId,
-    enabled: value.enabled !== false,
-    transport,
-    startupTimeoutSecs: (value.startupTimeoutSecs as number | undefined) ?? 30,
-    toolTimeoutSecs: (value.toolTimeoutSecs as number | undefined) ?? 60,
-    enabledTools: value.enabledTools == null ? null : stringArray(value.enabledTools, "允许工具"),
-    disabledTools:
-      value.disabledTools === undefined ? [] : stringArray(value.disabledTools, "禁止工具"),
-  };
+  let transport: Transport;
+  if (type === "stdio") {
+    if (typeof value.command !== "string" || !value.command.trim())
+      throw new Error("可执行程序必须是字符串且不能为空。");
+    if (value.cwd !== undefined && typeof value.cwd !== "string")
+      throw new Error("工作目录必须是字符串。");
+    transport = {
+      type: "stdio",
+      command: value.command,
+      args: value.args === undefined ? [] : stringArray(value.args, "启动参数"),
+      cwd: value.cwd as string | null | undefined,
+      env: refs(value.env),
+    };
+  } else {
+    if (typeof value.url !== "string" || !value.url.trim())
+      throw new Error("服务器地址必须是非空字符串。");
+    if (!value.url.includes("${")) {
+      let url: URL;
+      try {
+        url = new URL(value.url);
+      } catch {
+        throw new Error("服务器地址无效。");
+      }
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
+        throw new Error("服务器地址必须使用 HTTP 或 HTTPS，且不能包含登录凭据。");
+    }
+    transport = { type: "streamableHttp", url: value.url, headers: refs(value.headers) };
+  }
+  return { ...blank(), id, transport };
 }
 function parseImport(raw: string): Record<string, ServerConfig> {
   const value: unknown = JSON.parse(raw);
@@ -136,11 +103,39 @@ function parseImport(raw: string): Record<string, ServerConfig> {
     if (!object(value.mcpServers) || !Object.keys(value.mcpServers).length)
       throw new Error("mcpServers 必须包含服务器。");
     return Object.fromEntries(
-      Object.entries(value.mcpServers).map(([id, v]) => [id, parseServer(v, id)]),
+      Object.entries(value.mcpServers).map(([id, v]) => {
+        if (
+          !/^[A-Za-z0-9_-]{1,100}$/.test(id) ||
+          [
+            "__proto__",
+            "__defineGetter__",
+            "__defineSetter__",
+            "__lookupGetter__",
+            "__lookupSetter__",
+          ].includes(id) ||
+          [
+            "webagent",
+            "claude-code-remote",
+            "hearthbot",
+            "remote-devices",
+            "claude_ai",
+            "ccr-email",
+            "workspace",
+            "computer-use",
+            "claude-device",
+            "claude-in-chrome",
+            "Claude_in_Chrome",
+            "Claude_Preview",
+            "Claude_Browser",
+          ].includes(id.split("__", 1)[0])
+        )
+          throw new Error("服务器标识无效。");
+        if (object(v) && "transport" in v) throw new Error("不支持本系统 JSON 格式。");
+        return [id, parseServer(v, id)];
+      }),
     );
   }
-  const config = parseServer(value);
-  return { [config.id]: config };
+  throw new Error("配置必须包含 mcpServers 对象。");
 }
 
 export function McpEditor({
@@ -172,7 +167,7 @@ export function McpEditor({
       config.transport.type === "stdio"
         ? (config.transport.env ?? {})
         : (config.transport.headers ?? {}),
-    ).map(([key, ref]) => ({ key, ...ref })),
+    ).map(refRow),
   );
   function load(c: ServerConfig) {
     setConfig(c);
@@ -182,7 +177,7 @@ export function McpEditor({
     setRows(
       Object.entries(
         c.transport.type === "stdio" ? (c.transport.env ?? {}) : (c.transport.headers ?? {}),
-      ).map(([key, ref]) => ({ key, ...ref })),
+      ).map(refRow),
     );
   }
   async function submit(e: FormEvent) {
@@ -193,9 +188,13 @@ export function McpEditor({
         denied: unknown = JSON.parse(deny);
       const map: Record<string, Ref> = Object.create(null);
       for (const row of rows) {
-        if (!row.key.trim() || !row.name.trim() || Object.hasOwn(map, row.key))
+        if (
+          !row.key.trim() ||
+          (row.source !== "literal" && !row.name.trim()) ||
+          Object.hasOwn(map, row.key)
+        )
           throw new Error("引用名称不能为空或重复。");
-        map[row.key] = { source: row.source, name: row.name };
+        map[row.key] = row.source === "literal" ? row.name : { source: row.source, name: row.name };
       }
       const transport: Transport =
         config.transport.type === "stdio"
@@ -239,7 +238,8 @@ export function McpEditor({
                 setError("");
               } catch (e) {
                 setImports({});
-                setError(errorText(e));
+                setSelected("");
+                setError(e instanceof SyntaxError ? "JSON 语法无效。" : errorText(e));
               }
             }}
           >
@@ -299,7 +299,7 @@ export function McpEditor({
           value={config.id}
           disabled={busy || !!entry}
           onChange={(e) => setConfig({ ...config, id: e.target.value })}
-          placeholder="小写字母、数字或连字符"
+          placeholder="字母、数字、连字符或下划线"
         />
       </label>
       <label>
@@ -363,7 +363,7 @@ export function McpEditor({
           配置服务器地址
           <input
             required
-            type="url"
+            type="text"
             value={config.transport.url}
             onChange={(e) =>
               setConfig({
@@ -378,8 +378,8 @@ export function McpEditor({
         </label>
       )}
       <fieldset>
-        <legend>{config.transport.type === "stdio" ? "环境变量引用" : "请求头引用"}</legend>
-        <p className="muted">仅填写环境变量名或系统凭据引用，不输入明文密钥。</p>
+        <legend>{config.transport.type === "stdio" ? "环境变量" : "请求头"}</legend>
+        <p className="muted">可以填写字符串、环境变量模板或系统凭据引用；明文会保存在本机。</p>
         {rows.map((row, index) => (
           <div key={index}>
             <label>
@@ -398,17 +398,18 @@ export function McpEditor({
                 onChange={(e) =>
                   setRows(
                     rows.map((r, i) =>
-                      i === index ? { ...r, source: e.target.value as Ref["source"] } : r,
+                      i === index ? { ...r, source: e.target.value as Row["source"] } : r,
                     ),
                   )
                 }
               >
+                <option value="literal">字符串或变量模板</option>
                 <option value="environment">环境变量</option>
                 <option value="credential">系统凭据</option>
               </select>
             </label>
             <label>
-              引用名称
+              {row.source === "literal" ? "值或变量模板" : "引用名称"}
               <input
                 value={row.name}
                 onChange={(e) =>

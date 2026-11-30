@@ -11,6 +11,46 @@ fn server(id: &str, command: &str) -> McpServerConfig {
 }
 
 #[tokio::test]
+async fn common_strings_and_mixed_case_names_persist() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("host.db");
+    let service = McpConfigService::new(Store::open(&db).await.unwrap());
+    let config: McpServerConfig = serde_json::from_value(json!({
+        "id":"My__Server", "transport": {"type":"streamableHttp",
+            "url":"${MCP_TEST_BASE:-https://example.invalid}/mcp",
+            "headers":{"Authorization":"Bearer ${MCP_TEST_TOKEN}", "X-Static-Token":"fixture-plaintext-token"}}
+    }))
+    .unwrap();
+    service
+        .create(McpScope::Global, config.clone())
+        .await
+        .unwrap();
+    drop(service);
+    let service = McpConfigService::new(Store::open(&db).await.unwrap());
+    assert_eq!(service.effective(None).await.unwrap()[0].config, config);
+    for id in ["constructor", "prototype", "Claude-in-Chrome"] {
+        service
+            .create(McpScope::Global, server(id, "test"))
+            .await
+            .unwrap();
+    }
+    for id in [
+        "__proto__",
+        "claude-in-chrome",
+        "workspace",
+        "webagent__tool",
+    ] {
+        assert!(
+            service
+                .create(McpScope::Global, server(id, "test"))
+                .await
+                .is_err(),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn configuration_persists_and_project_overrides_global() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("store.db");
@@ -83,15 +123,40 @@ async fn trust_rejects_stale_configuration() {
     assert!(service.trust_exact(scope, &old).await.is_err());
     assert!(!service.effective(Some("a")).await.unwrap()[0].trusted);
 }
+
+#[cfg(windows)]
 #[tokio::test]
-async fn reject_plaintext_secrets_and_invalid_addresses_without_overwriting() {
-    let plaintext = json!({
-        "id":"remote", "transport": {
-            "type":"streamableHttp", "url":"https://example.invalid/mcp",
-            "headers":{"Authorization":"secret"}
-        }
-    });
-    assert!(serde_json::from_value::<McpServerConfig>(plaintext).is_err());
+async fn project_template_requires_confirming_resolved_target() {
+    use harness_runtime::mcp_config::trust_preview;
+    const KEY: &str = "RH_MCP_TRUST_TEST_UNIQUE_9526";
+    unsafe { std::env::set_var(KEY, "one") };
+    let temp = tempfile::tempdir().unwrap();
+    let service = McpConfigService::new(Store::open(&temp.path().join("host.db")).await.unwrap());
+    let scope = McpScope::Project("w".into());
+    let config = server("my-server", "${RH_MCP_TRUST_TEST_UNIQUE_9526}");
+    service.save(scope.clone(), config.clone()).await.unwrap();
+    assert!(service.trust_exact(scope.clone(), &config).await.is_err());
+    assert!(!service.effective(Some("w")).await.unwrap()[0].trusted);
+    let preview = trust_preview(&config);
+    service
+        .trust_with_preview(scope.clone(), &config, Some(&preview.digest))
+        .await
+        .unwrap();
+    assert!(service.effective(Some("w")).await.unwrap()[0].trusted);
+    unsafe { std::env::set_var(KEY, "two") };
+    assert!(!service.effective(Some("w")).await.unwrap()[0].trusted);
+    assert!(
+        service
+            .trust_with_preview(scope, &config, Some(&preview.digest))
+            .await
+            .is_err()
+    );
+    unsafe { std::env::set_var(KEY, "one") };
+    assert!(!service.effective(Some("w")).await.unwrap()[0].trusted);
+    unsafe { std::env::remove_var(KEY) };
+}
+#[tokio::test]
+async fn reject_invalid_addresses_without_overwriting() {
     let temp = tempfile::tempdir().unwrap();
     let service = McpConfigService::new(Store::open(&temp.path().join("host.db")).await.unwrap());
     let invalid: McpServerConfig = serde_json::from_value(json!({
