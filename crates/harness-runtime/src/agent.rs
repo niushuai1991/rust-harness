@@ -181,15 +181,7 @@ pub struct Runtime {
     mcp_pending: Mutex<HashMap<(String, String), String>>,
     mcp_startup_status: McpStartupStatuses,
     mcp_session_owners: Mutex<HashMap<String, String>>,
-    mcp_bound_configs: Mutex<
-        HashMap<
-            String,
-            (
-                crate::mcp_config::McpScope,
-                crate::mcp_config::McpServerConfig,
-            ),
-        >,
-    >,
+    mcp_bound_configs: Mutex<HashMap<String, crate::mcp_config::EffectiveMcpConfig>>,
     mcp_leases: Mutex<HashMap<String, harness_platform::WorkspaceLease>>,
     events: broadcast::Sender<LiveEvent>,
     pub(crate) active: Mutex<HashMap<String, CancellationToken>>,
@@ -741,19 +733,16 @@ impl Runtime {
         use harness_extensions::mcp::ServerConfig;
         let info = self.workspaces.get(workspace)?;
         let external_id = config.id().to_owned();
-        if external_id.is_empty()
-            || external_id.len() > 100
-            || !external_id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
+        if !crate::mcp_config::valid_server_id(&external_id) {
             return Err(AppError::new("MCP_CONFIG", "服务器标识无效"));
         }
         let _gate = self.mcp_gate.lock().await;
         let internal_id = loop {
             let candidate = format!(
                 "{}-{}",
-                &external_id[..external_id.len().min(8)],
+                external_id[..external_id.len().min(8)]
+                    .to_ascii_lowercase()
+                    .replace('_', "-"),
                 &uuid::Uuid::new_v4().simple().to_string()[..24]
             );
             if !self.mcp_scopes.lock().unwrap().contains_key(&candidate) {
@@ -850,7 +839,7 @@ impl Runtime {
     async fn close_stale_mcp_connections(&self) -> AppResult<()> {
         let bindings = self.mcp_bound_configs.lock().unwrap().clone();
         let owners = self.mcp_session_owners.lock().unwrap().clone();
-        for (key, (scope, config)) in bindings {
+        for (key, binding) in bindings {
             let Some(session_id) = owners.get(&key) else {
                 continue;
             };
@@ -858,13 +847,7 @@ impl Runtime {
                 self.mcp_config
                     .effective(Some(&session.workspace_id))
                     .await?
-                    .iter()
-                    .any(|entry| {
-                        entry.trusted
-                            && entry.config.enabled
-                            && entry.scope == scope
-                            && entry.config == config
-                    })
+                    .contains(&binding)
             } else {
                 false
             };
@@ -966,9 +949,7 @@ impl Runtime {
         if !entry.config.enabled || !entry.trusted {
             return Err(AppError::new("MCP_UNTRUSTED", "服务器未启用或尚未获得信任"));
         }
-        let saved_config = entry.config.clone();
-        let saved_scope = entry.scope.clone();
-        let config = match entry.config.transport {
+        let config = match entry.config.transport.clone() {
             McpTransport::StreamableHttp { url, .. } => ServerConfig::StreamableHttp {
                 id: id.to_owned(),
                 url,
@@ -979,7 +960,7 @@ impl Runtime {
                 args,
             },
         };
-        self.connect_session_mcp_inner(session_id, config, Some((saved_scope, saved_config)))
+        self.connect_session_mcp_inner(session_id, config, Some(entry))
             .await
     }
 
@@ -999,7 +980,7 @@ impl Runtime {
                 else if !entry.trusted { "untrusted" }
                 else if let Some(connection) = existing { connection["status"].as_str().unwrap_or("disconnected") }
                 else { stored.map(|value| value.0.as_str()).unwrap_or("disconnected") };
-            json!({"id":entry.config.id,"status":status,"code":stored.and_then(|value| value.1.as_deref())})
+            json!({"id":entry.config.id,"status":status,"code":stored.and_then(|value| value.1.as_deref()), "missingVariables": crate::mcp_config::missing_variables(&entry.config)})
         }).collect())
     }
 
@@ -1016,10 +997,7 @@ impl Runtime {
         &self,
         session_id: &str,
         config: harness_extensions::mcp::ServerConfig,
-        binding: Option<(
-            crate::mcp_config::McpScope,
-            crate::mcp_config::McpServerConfig,
-        )>,
+        binding: Option<crate::mcp_config::EffectiveMcpConfig>,
     ) -> AppResult<()> {
         use harness_extensions::mcp::ServerConfig;
         let session = self.store.session(session_id).await?;
@@ -1030,11 +1008,8 @@ impl Runtime {
             ));
         }
         let external_id = config.id().to_owned();
-        if external_id.is_empty()
-            || external_id.len() > 100
-            || !external_id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        if !(crate::mcp_config::valid_server_id(&external_id)
+            || binding.is_some() && crate::mcp_config::valid_existing_server_id(&external_id))
         {
             return Err(AppError::new("MCP_CONFIG", "服务器标识无效"));
         }
@@ -1069,7 +1044,9 @@ impl Runtime {
             let internal_id = loop {
                 let candidate = format!(
                     "{}-{}",
-                    &external_id[..external_id.len().min(8)],
+                    external_id[..external_id.len().min(8)]
+                        .to_ascii_lowercase()
+                        .replace('_', "-"),
                     &uuid::Uuid::new_v4().simple().to_string()[..24]
                 );
                 if !scopes.contains_key(&candidate) && !pending.values().any(|id| id == &candidate)
@@ -1097,7 +1074,8 @@ impl Runtime {
         };
         let options = binding
             .as_ref()
-            .map(|(_, config)| harness_extensions::mcp::ConnectionOptions {
+            .map(|entry| &entry.config)
+            .map(|config| harness_extensions::mcp::ConnectionOptions {
                 startup_timeout: std::time::Duration::from_secs(config.startup_timeout_secs),
                 tool_timeout: std::time::Duration::from_secs(config.tool_timeout_secs),
                 enabled_tools: config
@@ -1114,27 +1092,83 @@ impl Runtime {
         } else {
             Some(self.workspaces.acquire(&session.workspace_id)?)
         };
-        match &config {
-            ServerConfig::StreamableHttp { .. } => {
-                let headers = match &binding {
-                    Some((_, saved)) => match &saved.transport {
-                        crate::mcp_config::McpTransport::StreamableHttp { headers, .. } => {
-                            crate::mcp_config::resolve_references(headers)?
-                        }
-                        _ => return Err(AppError::new("MCP_CONFIG", "传输配置不匹配")),
-                    },
-                    None => Default::default(),
-                };
-                self.mcp
-                    .connect_http_with_options(&config, &headers, true, &options)
-                    .await?
+        let mut missing = Vec::new();
+        let config = if let Some(entry) = &binding {
+            use crate::mcp_config::{McpScope, McpTarget, resolved_target};
+            let target = resolved_target(&entry.config, &mut missing);
+            if matches!(entry.scope, McpScope::Project(_)) {
+                let current = self
+                    .mcp_config
+                    .effective(Some(&session.workspace_id))
+                    .await?;
+                let digest = target.digest();
+                if !current.contains(entry)
+                    || entry
+                        .trust_digest
+                        .as_ref()
+                        .is_some_and(|approved| approved != &digest)
+                {
+                    return Err(AppError::new(
+                        "MCP_UNTRUSTED",
+                        "展开后的服务器配置已变化，请重新确认",
+                    ));
+                }
             }
+            match target {
+                McpTarget::Stdio { command, args } => ServerConfig::Stdio {
+                    id: internal_id.clone(),
+                    command,
+                    args,
+                },
+                McpTarget::Http { url } => ServerConfig::StreamableHttp {
+                    id: internal_id.clone(),
+                    url,
+                },
+            }
+        } else {
+            config
+        };
+        let resolved = match &binding {
+            Some(entry) => match &entry.config.transport {
+                crate::mcp_config::McpTransport::StreamableHttp { headers, .. } => {
+                    crate::mcp_config::resolve_references(headers, true, &mut missing)?
+                }
+                crate::mcp_config::McpTransport::Stdio { env, .. } => {
+                    crate::mcp_config::resolve_references(env, false, &mut missing)?
+                }
+            },
+            None => Default::default(),
+        };
+        if !missing.is_empty() {
+            missing.sort();
+            missing.dedup();
+            self.append(
+                session_id,
+                "mcp.config.warning",
+                json!({"server": external_id, "missingVariables": missing}),
+            )
+            .await?;
+        }
+        // Saved configurations can embed secrets in the URL, arguments, or server response.
+        let connection_error = |error: AppError, message: &str| {
+            if binding.is_some() {
+                AppError::new("MCP_CONNECT", message)
+            } else {
+                error
+            }
+        };
+        match &config {
+            ServerConfig::StreamableHttp { .. } => self
+                .mcp
+                .connect_http_with_options(&config, &resolved, true, &options)
+                .await
+                .map_err(|error| connection_error(error, "MCP HTTP 连接失败"))?,
             ServerConfig::Stdio { command, args, .. } => {
                 let (cwd, env) = match &binding {
-                    Some((_, saved)) => match &saved.transport {
-                        crate::mcp_config::McpTransport::Stdio { cwd, env, .. } => (
+                    Some(entry) => match &entry.config.transport {
+                        crate::mcp_config::McpTransport::Stdio { cwd, .. } => (
                             resolve_mcp_cwd(&exec.root, cwd.as_deref())?,
-                            crate::mcp_config::resolve_references(env)?,
+                            resolved.clone(),
                         ),
                         _ => return Err(AppError::new("MCP_CONFIG", "传输配置不匹配")),
                     },
@@ -1149,11 +1183,13 @@ impl Runtime {
                     exec.mode != ExecutionMode::Direct,
                     &env,
                 )
-                .await?;
+                .await
+                .map_err(|error| connection_error(error, "MCP 进程启动失败"))?;
                 let (read, write) = tokio::io::split(child);
                 self.mcp
                     .connect_stdio_with_options(&config, read, write, true, &options)
-                    .await?;
+                    .await
+                    .map_err(|error| connection_error(error, "MCP 进程握手失败"))?;
             }
         }
         let mut connection_guard = McpConnectionGuard {
@@ -1162,7 +1198,7 @@ impl Runtime {
             armed: true,
         };
         let _publish = self.mcp_gate.lock().await;
-        if let Some((scope, saved)) = &binding {
+        if let Some(entry) = &binding {
             let current = match self.mcp_config.effective(Some(&session.workspace_id)).await {
                 Ok(current) => current,
                 Err(error) => {
@@ -1170,12 +1206,7 @@ impl Runtime {
                     return Err(error);
                 }
             };
-            if !current.iter().any(|entry| {
-                entry.trusted
-                    && entry.config.enabled
-                    && &entry.scope == scope
-                    && &entry.config == saved
-            }) {
+            if !current.contains(entry) {
                 let _ = self.mcp.disconnect(&internal_id).await;
                 return Err(AppError::new("MCP_CONFIG", "连接期间服务器配置已变更"));
             }
@@ -1223,12 +1254,7 @@ impl Runtime {
             .into_iter()
             .filter(|id| match bindings.get(id) {
                 None => true,
-                Some((scope, config)) => effective.iter().any(|entry| {
-                    entry.trusted
-                        && entry.config.enabled
-                        && &entry.scope == scope
-                        && &entry.config == config
-                }),
+                Some(binding) => effective.contains(binding),
             })
             .map(|id| format!("mcp__{id}__"))
             .collect();

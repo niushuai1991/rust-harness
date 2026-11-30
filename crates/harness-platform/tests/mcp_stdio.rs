@@ -216,22 +216,33 @@ async fn sandboxed_stdio_uses_scratch_capability_and_root() {
 }
 #[cfg(windows)]
 #[tokio::test]
-async fn direct_stdio_does_not_inherit_unrequested_environment() {
+async fn direct_stdio_inherits_common_user_environment() {
     use harness_platform::ShellService;
     use tokio::io::AsyncReadExt;
     use tokio_util::sync::CancellationToken;
 
     let root = tempfile::tempdir().unwrap();
-    assert!(std::env::var_os("USERPROFILE").is_some());
+    let names = [
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERNAME",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROGRAMFILES",
+    ];
+    let probe = format!(
+        "'{}'.Split(',') | Where-Object {{ Test-Path Env:$_ }}",
+        names.join(",")
+    );
     let mut child = ShellService::spawn_stdio_in(
         root.path(),
         "",
         "powershell.exe",
-        &[
-            "-NoProfile".into(),
-            "-Command".into(),
-            "[bool](Test-Path Env:USERPROFILE)".into(),
-        ],
+        &["-NoProfile".into(), "-Command".into(), probe],
         CancellationToken::new(),
         false,
     )
@@ -245,7 +256,11 @@ async fn direct_stdio_does_not_inherit_unrequested_environment() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(output.trim(), "False");
+    let expected: Vec<_> = names
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
+    assert_eq!(output.lines().map(str::trim).collect::<Vec<_>>(), expected);
 }
 #[cfg(windows)]
 #[tokio::test]
@@ -256,6 +271,8 @@ async fn direct_stdio_passes_explicit_environment_values() {
     let root = tempfile::tempdir().unwrap();
     let mut values = std::collections::BTreeMap::new();
     values.insert("MCP_FIXTURE_VALUE".to_owned(), "expected".to_owned());
+    values.insert("userprofile".to_owned(), "override".to_owned());
+    values.insert("TEMP".to_owned(), "unisolated".to_owned());
     let mut child = ShellService::spawn_stdio_with_env(
         root.path(),
         "",
@@ -263,7 +280,7 @@ async fn direct_stdio_passes_explicit_environment_values() {
         &[
             "-NoProfile".into(),
             "-Command".into(),
-            "$env:MCP_FIXTURE_VALUE".into(),
+            "$isolated = ($env:TEMP -ne 'unisolated') -and ($env:TMP -eq $env:TEMP) -and ($env:TMPDIR -eq $env:TEMP); $env:MCP_FIXTURE_VALUE + ':' + $env:USERPROFILE + ':' + $isolated".into(),
         ],
         CancellationToken::new(),
         false,
@@ -279,7 +296,7 @@ async fn direct_stdio_passes_explicit_environment_values() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(output.trim(), "expected");
+    assert_eq!(output.trim(), "expected:override:True");
 }
 #[cfg(windows)]
 #[tokio::test]
@@ -357,4 +374,69 @@ async fn dropping_stdio_terminates_running_process() {
         result, WAIT_OBJECT_0,
         "server process should exit when its connection is dropped"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn spaced_path_child_fixture() {
+    if std::env::var_os("HARNESS_SPACED_PATH_CHILD").is_some() {
+        println!(
+            "MCP_ARGUMENTS={}",
+            serde_json::to_string(&std::env::args().collect::<Vec<_>>()).unwrap()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stdio_preserves_executable_and_argument_paths_with_spaces() {
+    use harness_platform::ShellService;
+    use tokio::io::AsyncReadExt;
+    use tokio_util::sync::CancellationToken;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("Program Files").join("Example Server");
+    std::fs::create_dir_all(&directory).unwrap();
+    let executable = directory.join("test server.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+    let argument = directory
+        .join("server script.js")
+        .to_string_lossy()
+        .into_owned();
+    let env = std::collections::BTreeMap::from([(
+        "HARNESS_SPACED_PATH_CHILD".to_owned(),
+        "1".to_owned(),
+    )]);
+    let mut child = ShellService::spawn_stdio_with_env(
+        root.path(),
+        "",
+        &executable.to_string_lossy(),
+        &[
+            "--exact".into(),
+            "spaced_path_child_fixture".into(),
+            "--nocapture".into(),
+            "--skip".into(),
+            argument.clone(),
+        ],
+        CancellationToken::new(),
+        false,
+        &env,
+    )
+    .await
+    .unwrap();
+    let mut output = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child.read_to_string(&mut output),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let json = output
+        .lines()
+        .find_map(|line| line.split_once("MCP_ARGUMENTS=").map(|(_, value)| value))
+        .expect("child must run fixture");
+    let args: Vec<String> = serde_json::from_str(json).unwrap();
+    assert_eq!(args[0], executable.to_string_lossy());
+    assert_eq!(args.last(), Some(&argument));
 }

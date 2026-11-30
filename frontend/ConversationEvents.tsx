@@ -769,6 +769,14 @@ export function EventCard({
   hideCopy?: boolean;
 } & EventCardExtras) {
   const { kind, data } = event;
+  if (kind === "mcp.config.warning")
+    return (
+      <div className="inline-error" role="status">
+        MCP 服务器 {String(data.server)} 的环境变量未设置：
+        {Array.isArray(data.missingVariables) ? data.missingVariables.join("、") : ""}
+        。将保留原始引用继续连接。
+      </div>
+    );
   if (kind === "ui.model_note")
     return (
       <div className="model-note" role="status">

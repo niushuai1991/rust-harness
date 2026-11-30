@@ -134,7 +134,12 @@ it("展示未信任的项目配置后才允许信任", async () => {
   const config = {
     id: "local",
     enabled: true,
-    transport: { type: "stdio", command: "server.exe", args: ["--mode"] },
+    transport: {
+      type: "stdio",
+      command: "server.exe",
+      args: ["--mode"],
+      env: { TOKEN: "private-header-fixture" },
+    },
   };
   command.mockImplementation(async (name) => {
     if (name === "mcp_config_list")
@@ -143,6 +148,7 @@ it("展示未信任的项目配置后才允许信任", async () => {
   });
   render(<McpPanel workspaceId="w" sessionId="s" />);
   expect(await screen.findByText("等待信任")).toBeInTheDocument();
+  expect(screen.queryByText(/private-header-fixture/)).not.toBeInTheDocument();
   expect(screen.getByText(/server.exe/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "连接已保存的 local" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "信任 local" }));
@@ -152,6 +158,70 @@ it("展示未信任的项目配置后才允许信任", async () => {
       config,
     }),
   );
+});
+it("已加载的项目目标失去信任后可以重新确认", async () => {
+  const config = {
+    id: "local",
+    enabled: true,
+    transport: { type: "stdio", command: "server.exe", args: [] },
+  };
+  command.mockImplementation(async (name) => {
+    if (name === "mcp_config_list")
+      return [{ scope: { kind: "project", workspaceId: "w" }, config, trusted: true }];
+    if (name === "mcp_config_status") return [{ id: "local", status: "untrusted" }];
+    return [];
+  });
+  render(<McpPanel workspaceId="w" sessionId="s" />);
+  expect(await screen.findByRole("button", { name: "信任 local" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "连接已保存的 local" })).toBeDisabled();
+});
+
+it("项目动态目标先展示实际目标再确认信任", async () => {
+  const config = {
+    id: "local",
+    enabled: true,
+    transport: { type: "stdio", command: "${MCP_CMD}", args: [] },
+  };
+  command.mockImplementation(async (name) => {
+    if (name === "mcp_config_list")
+      return [{ scope: { kind: "project", workspaceId: "w" }, config, trusted: false }];
+    if (name === "mcp_config_trust_preview")
+      return { target: { command: "actual.exe", args: [] }, digest: "digest" };
+    return [];
+  });
+  render(<McpPanel workspaceId="w" sessionId="s" />);
+  fireEvent.click(await screen.findByRole("button", { name: "信任 local" }));
+  expect(await screen.findByText(/actual.exe/)).toBeInTheDocument();
+  expect(command).not.toHaveBeenCalledWith("mcp_config_trust", expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "确认信任 local" }));
+  await waitFor(() =>
+    expect(command).toHaveBeenCalledWith("mcp_config_trust", {
+      scope: { kind: "project", workspaceId: "w" },
+      config,
+      previewDigest: "digest",
+    }),
+  );
+});
+it("设置页显示缺失的环境变量名", async () => {
+  command.mockImplementation(async (name) => {
+    if (name === "mcp_config_list")
+      return [
+        {
+          scope: { kind: "global" },
+          trusted: true,
+          config: {
+            id: "remote",
+            enabled: true,
+            transport: { type: "streamableHttp", url: "https://example.test" },
+          },
+        },
+      ];
+    if (name === "mcp_config_status")
+      return [{ id: "remote", status: "connected", missingVariables: ["MCP_MISSING"] }];
+    return [];
+  });
+  render(<McpPanel workspaceId="w" sessionId="s" />);
+  expect(await screen.findByText(/未设置环境变量：MCP_MISSING/)).toBeInTheDocument();
 });
 it("显示已退出服务器的断开状态", async () => {
   command.mockImplementation(async (name) => {
@@ -226,6 +296,58 @@ it("导入多个常见 JSON 配置后选择服务器进入表单", async () => {
   expect(screen.getByLabelText("配置服务器地址")).toHaveValue("https://example.test/mcp");
 });
 
+it("导入并保存包含空格的 Windows 程序和参数路径", async () => {
+  const executable = "C:\\Program Files\\Example Server\\server.exe";
+  const script = "C:\\Program Files\\Example Server\\server script.js";
+  render(<McpPanel workspaceId="w" />);
+  fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
+  fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
+    target: {
+      value: JSON.stringify({ mcpServers: { local: { command: executable, args: [script] } } }),
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入所选服务器" }));
+  expect(screen.getByLabelText("配置可执行程序")).toHaveValue(executable);
+  fireEvent.click(screen.getByRole("button", { name: "保存服务器配置" }));
+  await waitFor(() =>
+    expect(command).toHaveBeenCalledWith(
+      "mcp_config_create",
+      expect.objectContaining({
+        config: expect.objectContaining({
+          transport: expect.objectContaining({ command: executable, args: [script] }),
+        }),
+      }),
+    ),
+  );
+});
+
+it("导入通用字符串环境变量并保存", async () => {
+  render(<McpPanel workspaceId="w" />);
+  fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
+  fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
+    target: {
+      value: JSON.stringify({
+        mcpServers: { My_Server: { command: "node", env: { TOKEN: "Bearer ${TOKEN}" } } },
+      }),
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入所选服务器" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存服务器配置" }));
+  await waitFor(() =>
+    expect(command).toHaveBeenCalledWith(
+      "mcp_config_create",
+      expect.objectContaining({
+        config: expect.objectContaining({
+          id: "My_Server",
+          transport: expect.objectContaining({ env: { TOKEN: "Bearer ${TOKEN}" } }),
+        }),
+      }),
+    ),
+  );
+});
+
 it("编辑本地项目配置时保留高级字段并锁定身份", async () => {
   const config = {
     id: "local",
@@ -261,30 +383,56 @@ it("编辑本地项目配置时保留高级字段并锁定身份", async () => {
   );
 });
 
-it("导入明文请求头与未知字段时拒绝并说明原因", async () => {
+it("批量导入中一个服务器包含未知字段时整体拒绝", async () => {
   render(<McpPanel workspaceId="w" />);
   fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
-  const input = screen.getByLabelText("导入服务器 JSON");
-  fireEvent.change(input, {
+  fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
     target: {
       value: JSON.stringify({
         mcpServers: {
-          remote: { url: "https://example.test", headers: { Authorization: "secret" } },
+          valid: { command: "node" },
+          invalid: { url: "https://example.test", typo: true },
         },
       }),
     },
   });
   fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("不能使用明文值");
-  fireEvent.change(input, {
-    target: {
-      value: JSON.stringify({
-        mcpServers: { remote: { url: "https://example.test", typo: true } },
-      }),
-    },
+  expect(screen.getByRole("alert")).toHaveTextContent("不支持的字段：typo");
+  expect(screen.queryByRole("button", { name: "导入所选服务器" })).not.toBeInTheDocument();
+});
+
+it.each(["bad name", "workspace", "webagent__tool"])(
+  "批量导入中服务器名称 %s 无效时整体拒绝",
+  async (id) => {
+    render(<McpPanel workspaceId="w" />);
+    fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
+    fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
+      target: {
+        value: JSON.stringify({
+          mcpServers: { valid: { command: "node" }, [id]: { command: "node" } },
+        }),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("服务器标识无效");
+    expect(screen.queryByRole("button", { name: "导入所选服务器" })).not.toBeInTheDocument();
+  },
+);
+
+it.each([
+  { type: null, command: "server" },
+  { type: "streamableHttp", url: "https://example.test" },
+  { type: "http", url: "ws://example.test/mcp" },
+  { command: "server", cwd: null },
+])("批量配置含无法解析的传输或字段时禁止选择其他服务器", (invalid) => {
+  render(<McpPanel workspaceId="w" />);
+  fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
+  fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
+    target: { value: JSON.stringify({ mcpServers: { valid: { command: "node" }, invalid } }) },
   });
   fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("不支持的字段：typo");
+  expect(screen.queryByLabelText("选择导入的服务器")).not.toBeInTheDocument();
+  expect(screen.getByRole("alert")).toBeInTheDocument();
 });
 
 it("导入传输字段类型错误时不会默默清空", async () => {
@@ -337,32 +485,19 @@ it("可添加项目本地服务器并引用环境变量", async () => {
   );
 });
 
-it("导入本系统 JSON 后保留超时和过滤条件", async () => {
+it("不再导入本系统单服务器 JSON", async () => {
   render(<McpPanel workspaceId="w" />);
   fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
   fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
     target: {
       value: JSON.stringify({
         id: "remote",
-        enabled: false,
-        startupTimeoutSecs: 7,
-        toolTimeoutSecs: 9,
-        enabledTools: ["read"],
-        disabledTools: ["write"],
-        transport: {
-          type: "streamableHttp",
-          url: "https://example.test/mcp",
-          headers: { Authorization: { source: "credential", name: "auth" } },
-        },
+        transport: { type: "streamableHttp", url: "https://example.test" },
       }),
     },
   });
   fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
-  fireEvent.click(screen.getByRole("button", { name: "导入所选服务器" }));
-  expect(screen.getByLabelText("启动超时（秒）")).toHaveValue(7);
-  expect(screen.getByLabelText("引用名称")).toHaveValue("auth");
-  expect(screen.getByLabelText("允许工具（JSON 数组，null 表示全部）")).toHaveValue('["read"]');
-  expect(screen.getByLabelText("启用服务器")).not.toBeChecked();
+  expect(screen.getByRole("alert")).toHaveTextContent("必须包含 mcpServers");
 });
 
 it("显示后端结构化保存错误", async () => {
@@ -385,7 +520,7 @@ it("导入并保存原型同名的合法引用名称", async () => {
   render(<McpPanel workspaceId="w" />);
   fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
   const raw =
-    '{"id":"remote","transport":{"type":"streamableHttp","url":"https://example.test","headers":{"__proto__":{"source":"environment","name":"TOKEN"},"constructor":{"source":"environment","name":"TOKEN2"}}}}';
+    '{"mcpServers":{"remote":{"url":"https://example.test","headers":{"__proto__":"${TOKEN}","constructor":"${TOKEN2}"}}}}';
   fireEvent.change(screen.getByLabelText("导入服务器 JSON"), { target: { value: raw } });
   fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
   fireEvent.click(screen.getByRole("button", { name: "导入所选服务器" }));
@@ -393,9 +528,7 @@ it("导入并保存原型同名的合法引用名称", async () => {
   await waitFor(() => {
     const call = command.mock.calls.find(([name]) => name === "mcp_config_create");
     expect(call?.[1].config.transport.headers).toEqual(
-      JSON.parse(
-        '{"__proto__":{"source":"environment","name":"TOKEN"},"constructor":{"source":"environment","name":"TOKEN2"}}',
-      ),
+      JSON.parse('{"__proto__":"${TOKEN}","constructor":"${TOKEN2}"}'),
     );
   });
 });

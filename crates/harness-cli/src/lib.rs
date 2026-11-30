@@ -348,8 +348,25 @@ pub async fn dispatch(runtime: Arc<Runtime>, method: &str, p: Value) -> AppResul
         "mcp.config.trust" => {
             let scope = serde_json::from_value(p["scope"].clone()).map_err(err)?;
             let config = serde_json::from_value(p["config"].clone()).map_err(err)?;
-            runtime.mcp_config.trust_exact(scope, &config).await?;
+            runtime
+                .mcp_config
+                .trust_with_preview(
+                    scope,
+                    &config,
+                    p.get("previewDigest").and_then(Value::as_str),
+                )
+                .await?;
             Value::Null
+        }
+        "mcp.config.trust.preview" => {
+            let config = serde_json::from_value(p["config"].clone()).map_err(err)?;
+            let scope = serde_json::from_value(p["scope"].clone()).map_err(err)?;
+            json!(
+                runtime
+                    .mcp_config
+                    .project_trust_preview(scope, &config)
+                    .await?
+            )
         }
         "mcp.list" => json!(runtime.mcp_connections().await),
         "mcp.connect" => {

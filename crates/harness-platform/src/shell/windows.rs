@@ -705,7 +705,21 @@ fn mcp_environment_block(
     supplied: &std::collections::BTreeMap<String, String>,
 ) -> Vec<u16> {
     let mut entries = Vec::new();
-    for name in ["SystemRoot", "WINDIR", "PATH", "PATHEXT"] {
+    for name in [
+        "APPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "PATH",
+        "PROCESSOR_ARCHITECTURE",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "USERNAME",
+        "USERPROFILE",
+        "PROGRAMFILES",
+        "WINDIR",
+        "PATHEXT",
+    ] {
         if let Some(value) = std::env::var_os(name) {
             entries.push((name.to_owned(), value.to_string_lossy().into_owned()));
         }
