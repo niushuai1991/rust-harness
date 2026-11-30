@@ -18,6 +18,7 @@ static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub struct HookReview {
     pub digest: String,
     pub source: String,
+    pub source_kind: String,
     pub event: String,
     pub matcher: Option<String>,
     pub command: String,
@@ -26,6 +27,12 @@ pub struct HookReview {
     pub script_path: Option<String>,
     pub script_bound: bool,
     pub trusted: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub diagnostic: bool,
+    #[serde(default)]
+    pub unavailable: bool,
     #[serde(skip)]
     pub(crate) handler: Value,
 }
@@ -46,8 +53,20 @@ impl HookTrustService {
     }
 
     pub async fn review(&self, root: &Path) -> AppResult<Vec<HookReview>> {
+        self.review_impl(root, false).await
+    }
+
+    pub async fn list(&self, root: &Path) -> AppResult<Vec<HookReview>> {
+        self.review_impl(root, true).await
+    }
+
+    async fn review_impl(&self, root: &Path, include_disabled: bool) -> AppResult<Vec<HookReview>> {
         let identity = identity(root)?;
-        let mut declarations = discover(root, crate::hooks::HookMode::load(&self.store).await?)?;
+        let mut declarations = discover(
+            root,
+            crate::hooks::HookMode::load(&self.store).await?,
+            include_disabled,
+        )?;
         if declarations.is_empty() {
             return Ok(declarations);
         }
@@ -65,9 +84,13 @@ impl HookTrustService {
         let _dispatch = crate::hooks::DISPATCH_GATE.lock().await;
         let _guard = GATE.lock().await;
         let identity = identity(root)?;
-        if !discover(root, crate::hooks::HookMode::load(&self.store).await?)?
-            .iter()
-            .any(|entry| entry.digest == expected_digest)
+        if !discover(
+            root,
+            crate::hooks::HookMode::load(&self.store).await?,
+            false,
+        )?
+        .iter()
+        .any(|entry| entry.digest == expected_digest)
         {
             return Err(error("Hook 已变化或不存在，请重新审核"));
         }
@@ -138,7 +161,11 @@ pub(crate) fn read_bounded_file(file: std::fs::File, limit: u64) -> AppResult<Ve
     Ok(data)
 }
 
-fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookReview>> {
+fn discover(
+    root: &Path,
+    mode: crate::hooks::HookMode,
+    include_disabled: bool,
+) -> AppResult<Vec<HookReview>> {
     let workspace_identity = identity(root)?;
     let mut result = Vec::new();
     let claude_enabled = mode.claude() && !crate::hooks::claude_disabled(Some(root))?;
@@ -179,6 +206,7 @@ fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookRevi
             result.push(HookReview {
                 digest,
                 source: path.to_string_lossy().into_owned(),
+                source_kind: "claude_code".to_owned(),
                 event: "DisableClaudeHooks".to_owned(),
                 matcher: None,
                 command: "disableAllHooks: true".to_owned(),
@@ -187,13 +215,70 @@ fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookRevi
                 script_path: None,
                 script_bound: false,
                 trusted: false,
+                disabled: false,
+                diagnostic: false,
+                unavailable: false,
                 handler: Value::Null,
             });
         }
-        if directory_name == ".claude" && !claude_enabled {
+        if directory_name == ".claude" && !claude_enabled && !include_disabled {
             continue;
         }
-        crate::hooks::validate_value(&settings)?;
+        if let Err(validation_error) = crate::hooks::validate_value(&settings) {
+            if !include_disabled {
+                return Err(validation_error);
+            }
+            result.push(HookReview {
+                digest: format!("diagnostic:{}", path.display()),
+                source: path.to_string_lossy().into_owned(),
+                source_kind: if directory_name == ".rh" {
+                    "rust_harness"
+                } else {
+                    "claude_code"
+                }
+                .to_owned(),
+                event: "Hook 配置诊断".to_owned(),
+                matcher: None,
+                command: validation_error.message,
+                args: None,
+                execution_mode: "diagnostic".to_owned(),
+                script_path: None,
+                script_bound: false,
+                trusted: false,
+                disabled: true,
+                diagnostic: true,
+                unavailable: false,
+                handler: Value::Null,
+            });
+            for (index, raw) in crate::hooks::raw_hook_entries(&settings)
+                .into_iter()
+                .enumerate()
+            {
+                result.push(HookReview {
+                    digest: format!("unavailable:{}:{index}", path.display()),
+                    source: path.to_string_lossy().into_owned(),
+                    source_kind: if directory_name == ".rh" {
+                        "rust_harness"
+                    } else {
+                        "claude_code"
+                    }
+                    .to_owned(),
+                    event: raw.event,
+                    matcher: raw.matcher,
+                    command: raw.command,
+                    args: raw.args,
+                    execution_mode: "unavailable".to_owned(),
+                    script_path: None,
+                    script_bound: false,
+                    trusted: false,
+                    disabled: true,
+                    diagnostic: false,
+                    unavailable: true,
+                    handler: Value::Null,
+                });
+            }
+            continue;
+        }
         let Some(events) = settings.get("hooks").and_then(Value::as_object) else {
             continue;
         };
@@ -247,6 +332,12 @@ fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookRevi
                     result.push(HookReview {
                         digest,
                         source: path.to_string_lossy().into_owned(),
+                        source_kind: if directory_name == ".rh" {
+                            "rust_harness"
+                        } else {
+                            "claude_code"
+                        }
+                        .to_owned(),
                         event: event.clone(),
                         matcher: group["matcher"].as_str().map(str::to_owned),
                         command: command.to_owned(),
@@ -255,6 +346,9 @@ fn discover(root: &Path, mode: crate::hooks::HookMode) -> AppResult<Vec<HookRevi
                         script_path: script.as_ref().map(|p| p.to_string_lossy().into_owned()),
                         script_bound: script.is_some(),
                         trusted: false,
+                        disabled: directory_name == ".claude" && !claude_enabled,
+                        diagnostic: false,
+                        unavailable: false,
                         handler: handler.clone(),
                     });
                 }

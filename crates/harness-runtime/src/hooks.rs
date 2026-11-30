@@ -265,6 +265,109 @@ fn user_settings(
     Ok(values)
 }
 
+pub(crate) struct RawHook {
+    pub event: String,
+    pub matcher: Option<String>,
+    pub command: String,
+    pub args: Option<Vec<String>>,
+}
+
+pub(crate) fn raw_hook_entries(settings: &Value) -> Vec<RawHook> {
+    let mut result = Vec::new();
+    if let Some(events) = settings.get("hooks").and_then(Value::as_object) {
+        for (event, groups) in events {
+            for group in groups.as_array().into_iter().flatten() {
+                for handler in group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let command = handler
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| handler.to_string());
+                    let args = handler
+                        .get("args")
+                        .and_then(Value::as_array)
+                        .and_then(|items| {
+                            items
+                                .iter()
+                                .map(|item| item.as_str().map(str::to_owned))
+                                .collect()
+                        });
+                    result.push(RawHook {
+                        event: event.clone(),
+                        matcher: group
+                            .get("matcher")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        command,
+                        args,
+                    });
+                }
+            }
+        }
+    }
+    result
+}
+
+pub(crate) async fn list_user_hooks(
+    store: &harness_storage::Store,
+    data_dir: &Path,
+) -> AppResult<Vec<Value>> {
+    let mode = HookMode::load(store).await?;
+    let mut sources = Vec::new();
+    if mode.native() {
+        sources.push((data_dir.join("settings.json"), false));
+    }
+    if mode.claude()
+        && let Some(home) = harness_platform::home_dir()
+    {
+        sources.push((home.join(".claude").join("settings.json"), true));
+    }
+    let mut result = Vec::new();
+    for (path, claude) in sources {
+        let settings = match read_settings(&path) {
+            Ok(Some(settings)) => settings,
+            Ok(None) => continue,
+            Err(error) => {
+                result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":"Hook 配置诊断", "command":error.message, "disabled":true, "diagnostic":true}));
+                continue;
+            }
+        };
+        if let Err(error) = validate_value(&settings) {
+            result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":"Hook 配置诊断", "command":error.message, "disabled":true, "diagnostic":true}));
+            for entry in raw_hook_entries(&settings) {
+                result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":entry.event, "matcher":entry.matcher, "command":entry.command, "args":entry.args, "disabled":true, "unavailable":true, "diagnostic":false}));
+            }
+            continue;
+        }
+        let disabled = claude && settings.get("disableAllHooks") == Some(&Value::Bool(true));
+        if claude
+            && settings
+                .get("disableAllHooks")
+                .is_some_and(|v| !v.is_boolean())
+        {
+            result.push(json!({"source":path.to_string_lossy(), "sourceKind":"claude_code", "event":"Hook 配置诊断", "command":"disableAllHooks 必须是布尔值", "disabled":true, "diagnostic":true}));
+            continue;
+        }
+        if let Some(events) = settings.get("hooks").and_then(Value::as_object) {
+            for (event, groups) in events {
+                for group in groups.as_array().into_iter().flatten() {
+                    for handler in group["hooks"].as_array().into_iter().flatten() {
+                        result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":event,
+                            "matcher":group.get("matcher"), "command":handler["command"],
+                            "args":handler.get("args"), "disabled":disabled, "diagnostic":false}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) fn claude_disabled(root: Option<&Path>) -> AppResult<bool> {
     let mut paths = Vec::new();
     if let Some(home) = harness_platform::home_dir() {

@@ -25,7 +25,7 @@ import { PerformancePanel } from "./PerformancePanel";
 import { ModelPanel } from "./ModelPanel";
 import { AboutPanel } from "./AboutPanel";
 import { McpPanel } from "./McpPanel";
-import { HookTrustPanel } from "./HookTrustPanel";
+import { HookSettingsPanel } from "./HookSettingsPanel";
 
 export type SettingsPanelId = "presets" | "skills" | "plugins";
 type SettingsSectionId =
@@ -133,7 +133,7 @@ const INTRO: Record<SettingsCategoryId, string> = {
     "工具并发调度、上下文自动压缩与 HTTP 连接复用均可独立开关；调整立即生效，下一回合起生效。",
   plugins: "集中查看本地插件及其声明与授权的权限范围。",
   mcp: "管理全局和当前项目的 MCP 服务器及会话连接。",
-  hooks: "选择 Hook 兼容模式，并管理当前会话执行目录中的项目 Hook。",
+  hooks: "查看用户和项目配置中的 Hook，并管理当前会话执行目录中的项目 Hook。",
   models: "管理模型供应商、凭据和模型目录；API 密钥只保存在系统凭据管理器中。",
   archive: "归档后的会话不会出现在任务列表里，但仍保留在本机；在这里按项目查看并恢复。",
   about: "查看当前安装的版本号、构建时间与对应的提交记录。",
@@ -426,7 +426,12 @@ function SettingsCategory({
       )}
       {item.id === "performance" && <PerformancePanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
-      {item.id === "hooks" && <HookTrustPanel sessionId={workspaceId ? sessionId : ""} manage />}
+      {item.id === "hooks" && (
+        <HookSettingsPanel
+          sessionId={workspaceId ? sessionId : ""}
+          projectName={workspaceId ? projectName(workspaceId) : ""}
+        />
+      )}
       {item.id === "models" && <ModelPanel models={models} onSaved={onModelsSaved} />}
       {item.id === "about" && <AboutPanel />}
       {item.id === "plugins" && <PluginsPreview />}
