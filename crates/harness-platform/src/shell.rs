@@ -68,6 +68,35 @@ impl ShellService {
         sandboxed: bool,
         timeout: std::time::Duration,
     ) -> AppResult<ProcessOutput> {
+        Self::run_hook_in_with_spawn_callback(
+            root,
+            capability_id,
+            program,
+            args,
+            input,
+            env,
+            cancel,
+            sandboxed,
+            timeout,
+            || {},
+        )
+        .await
+    }
+
+    /// 在子进程成功创建后立即通知调用方，再等待进程结束。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_hook_in_with_spawn_callback<F: FnOnce() + Send>(
+        root: &Path,
+        capability_id: &str,
+        program: &str,
+        args: &[String],
+        input: &[u8],
+        env: &std::collections::BTreeMap<String, String>,
+        cancel: CancellationToken,
+        sandboxed: bool,
+        timeout: std::time::Duration,
+        on_spawn: F,
+    ) -> AppResult<ProcessOutput> {
         #[cfg(windows)]
         {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -82,6 +111,7 @@ impl ShellService {
                 env,
             )
             .await?;
+            on_spawn();
             let SandboxedStdio {
                 mut reader,
                 mut writer,
@@ -150,6 +180,7 @@ impl ShellService {
                 cancel,
                 sandboxed,
                 timeout,
+                on_spawn,
             );
             Err(AppError::new(
                 "UNSUPPORTED",

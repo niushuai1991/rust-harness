@@ -440,3 +440,38 @@ async fn stdio_preserves_executable_and_argument_paths_with_spaces() {
     assert_eq!(args[0], executable.to_string_lossy());
     assert_eq!(args.last(), Some(&argument));
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn hook_spawn_callback_runs_before_process_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = root.path().to_path_buf();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        harness_platform::ShellService::run_hook_in_with_spawn_callback(
+            &root_path,
+            "",
+            "powershell.exe",
+            &[
+                "-NoProfile".into(),
+                "-Command".into(),
+                "Start-Sleep -Seconds 2".into(),
+            ],
+            b"{}\n",
+            &std::collections::BTreeMap::new(),
+            tokio_util::sync::CancellationToken::new(),
+            false,
+            std::time::Duration::from_secs(10),
+            || {
+                let _ = sender.send(());
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), receiver)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!task.is_finished());
+    assert_eq!(task.await.unwrap().unwrap().exit_code, 0);
+}

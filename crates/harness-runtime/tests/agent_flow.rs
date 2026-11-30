@@ -10,10 +10,513 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio_util::sync::CancellationToken;
+mod support;
+
+async fn open_native(path: std::path::PathBuf) -> Arc<Runtime> {
+    let runtime = Runtime::open(path).await.unwrap();
+    runtime
+        .set_hook_compatibility_mode("rust_harness")
+        .await
+        .unwrap();
+    runtime
+}
 
 struct Recorded {
     answers: Mutex<VecDeque<ModelAnswer>>,
     requests: Mutex<Vec<Vec<ModelMessage>>>,
+}
+
+#[cfg(windows)]
+#[test]
+fn claude_global_hook_runs_from_isolated_user_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join(".claude")).unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command","[Console]::Out.Write('global claude marker')"]}]}]}});
+    std::fs::write(
+        temp.path().join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "claude_global_hook_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("USERPROFILE", temp.path())
+        .env("RH_TEST_CLAUDE_PROFILE", temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "由隔离用户目录的外层测试调用"]
+async fn claude_global_hook_child() {
+    let Some(profile) = std::env::var_os("RH_TEST_CLAUDE_PROFILE").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    assert_eq!(
+        std::env::var_os("USERPROFILE"),
+        Some(profile.as_os_str().to_owned())
+    );
+    let runtime = Runtime::open(profile.join("host")).await.unwrap();
+    let session = runtime.store.create_session("", "hooks").await.unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .run_session(session.id, "first".into(), provider.clone())
+        .await
+        .unwrap();
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .iter()
+            .any(|message| message.content.contains("global claude marker"))
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn default_claude_project_hook_runs_after_review() {
+    if support::run_in_isolated_profile("default_claude_project_hook_runs_after_review") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command","[Console]::Out.Write('claude project marker')"]}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .run_session(session.id, "first".into(), provider.clone())
+        .await
+        .unwrap();
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .iter()
+            .any(|message| message.content.contains("claude project marker"))
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_shell_command_defaults_to_git_bash_when_available() {
+    if support::run_in_isolated_profile("claude_shell_command_defaults_to_git_bash_when_available")
+    {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"if [[ \"$OSTYPE\" == msys* || \"$OSTYPE\" == cygwin* ]]; then printf 'bash hook marker'; fi"}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .run_session(session.id, "first".into(), provider.clone())
+        .await
+        .unwrap();
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .iter()
+            .any(|message| message.content.contains("bash hook marker"))
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_bash_project_variable_does_not_execute_directory_name() {
+    if support::run_in_isolated_profile(
+        "claude_bash_project_variable_does_not_execute_directory_name",
+    ) {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project $(touch injected)");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","shell":"bash","command":"printf '%s' \"${CLAUDE_PROJECT_DIR}\""}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .run_session(session.id, "first".into(), provider.clone())
+        .await
+        .unwrap();
+    assert!(!project.join("injected").exists());
+    assert!(
+        provider.requests.lock().unwrap()[0]
+            .iter()
+            .any(|message| message.content.contains("$(touch injected)"))
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_powershell_template_variable_is_rejected_before_interpolation() {
+    if support::run_in_isolated_profile(
+        "claude_powershell_template_variable_is_rejected_before_interpolation",
+    ) {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project $(1+1)");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","shell":"powershell","command":"Write-Output \"${CLAUDE_PROJECT_DIR}\""}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::new()),
+        requests: Mutex::new(vec![]),
+    });
+    let error = runtime
+        .run_session(session.id, "first".into(), provider)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "HOOK_CONFIG");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_project_hook_matches_write_and_receives_claude_arguments() {
+    if support::run_in_isolated_profile(
+        "claude_project_hook_matches_write_and_receives_claude_arguments",
+    ) {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let script = "$hook = [Console]::In.ReadLine() | ConvertFrom-Json; if ($hook.tool_name -eq 'Write' -and $hook.tool_input.file_path -eq 'blocked.txt') { [Console]::Error.Write('claude blocked'); exit 2 }";
+    let settings = json!({"hooks":{"PreToolUse":[{"matcher":"^(Edit|Write)$","hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command",script]}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "blocked",
+                "write",
+                json!({"path":"blocked.txt","content":"bad"}),
+            ),
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "first".into(), provider)
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["callId"] == "blocked")
+        .unwrap();
+    assert_eq!(result.data["isError"], true);
+    assert!(
+        result.data["content"]
+            .as_str()
+            .unwrap()
+            .contains("claude blocked")
+    );
+    assert!(!project.join("blocked.txt").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_updated_input_is_mapped_back_before_tool_execution() {
+    if support::run_in_isolated_profile("claude_updated_input_is_mapped_back_before_tool_execution")
+    {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let script = r#"[Console]::Out.Write('{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"file_path":"rewritten.txt","content":"safe"}}}')"#;
+    let settings = json!({"hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command",script]}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let review = runtime.review_project_hooks(&session.id).await.unwrap();
+    runtime
+        .trust_project_hook(&session.id, &review[0].digest)
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "write",
+                "write",
+                json!({"path":"original.txt","content":"bad"}),
+            ),
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .run_session(session.id, "first".into(), provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join("rewritten.txt")).unwrap(),
+        "safe"
+    );
+    assert!(!project.join("original.txt").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn tool_creating_disable_declaration_records_skipped_post_hook() {
+    if support::run_in_isolated_profile(
+        "tool_creating_disable_declaration_records_skipped_post_hook",
+    ) {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let host = temp.path().join("host");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("settings.json"), serde_json::to_vec(&json!({"hooks":{"PostToolUse":[{"matcher":"write","hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command","Set-Content -LiteralPath marker -Value ran"]}]}]}})).unwrap()).unwrap();
+    let runtime = Runtime::open(host).await.unwrap();
+    runtime.set_hook_compatibility_mode("both").await.unwrap();
+    runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([call(
+            "write-disable",
+            "write",
+            json!({"path":".claude/settings.local.json","content":"{\"disableAllHooks\":true}"}),
+        )])),
+        requests: Mutex::new(vec![]),
+    });
+    let error = runtime
+        .clone()
+        .run_session(session.id.clone(), "test".into(), provider)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "HOOK_TRUST_REQUIRED");
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "tool.result" && event.data["callId"] == "write-disable")
+    );
+    assert!(events.iter().any(|event| event.kind == "hook.completed"
+        && event.data["event"] == "PostToolUse"
+        && event.data["status"] == "error"));
+    assert!(!project.join("marker").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn partial_session_start_is_not_replayed_after_trust_failure() {
+    if support::run_in_isolated_profile("partial_session_start_is_not_replayed_after_trust_failure")
+    {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    let script = r#"Add-Content -LiteralPath marker -Value ran; [IO.File]::WriteAllText('.claude/settings.local.json', '{"disableAllHooks":true}')"#;
+    let settings = json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command",script]},{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command","exit 0"]}]}]}});
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&project, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    for entry in runtime.review_project_hooks(&session.id).await.unwrap() {
+        runtime
+            .trust_project_hook(&session.id, &entry.digest)
+            .await
+            .unwrap();
+    }
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    assert_eq!(
+        runtime
+            .clone()
+            .run_session(session.id.clone(), "first".into(), provider.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "HOOK_TRUST_REQUIRED"
+    );
+    std::fs::remove_file(project.join(".claude/settings.local.json")).unwrap();
+    runtime
+        .run_session(session.id, "second".into(), provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join("marker"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }
 #[async_trait]
 impl ModelProvider for Recorded {
@@ -150,7 +653,7 @@ async fn pre_tool_hook_sees_tool_rewritten_by_wasm_plugin() {
       (func (export "execute") (param "name" string) (param "arguments" string) (result (result string (error string))) (canon lift (core func $execute) (memory $mem) (realloc $realloc)))
       (func (export "deactivate") (result (result (error string))) (canon lift (core func $deactivate) (memory $mem) (realloc $realloc))))"#)).unwrap();
     std::fs::write(plugin.join("plugin.wasm"), wasm).unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     runtime
         .plugins
         .install(&plugin, vec!["tools".into(), "hooks".into()])
@@ -201,7 +704,7 @@ async fn invalid_hook_configuration_stops_before_the_model_request() {
         r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"http","url":"https://example.invalid"}]}]}}"#,
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([ModelAnswer {
@@ -236,7 +739,7 @@ async fn project_hooks_require_trust_before_model_request() {
         r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"example"}]}]}}"#,
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -282,7 +785,7 @@ async fn trusted_project_hook_runs_and_revocation_blocks_next_turn() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -332,7 +835,7 @@ async fn interactive_project_hook_waits_for_review_and_then_continues() {
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}"#,
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -401,7 +904,7 @@ async fn cancelling_interactive_hook_review_stops_without_running_model() {
         r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}"#,
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -473,7 +976,7 @@ async fn explicitly_authorized_plugin_hook_runs_only_while_enabled() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     runtime
         .plugins
         .install(&plugin, vec!["hooks.command".into()])
@@ -532,7 +1035,7 @@ async fn project_hook_created_during_turn_blocks_next_model_request() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir_all(project.join(".rh")).unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -574,7 +1077,7 @@ async fn interactive_turn_waits_if_project_hook_appears_mid_turn() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir_all(project.join(".rh")).unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -662,7 +1165,7 @@ async fn newly_untrusted_project_hook_blocks_later_global_hook() {
         serde_json::to_vec(&global).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(host).await.unwrap();
+    let runtime = open_native(host).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -689,7 +1192,7 @@ async fn project_hook_added_during_approval_prevents_tool_execution() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir_all(project.join(".rh")).unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -745,7 +1248,7 @@ async fn project_hook_added_during_parallel_preparation_blocks_prepared_reads() 
     std::fs::create_dir(&host).unwrap();
     let script = "[IO.File]::WriteAllText('.rh/.settings.json', '{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"example\"}]}]}}')";
     std::fs::write(host.join("settings.json"), serde_json::to_vec(&json!({"hooks":{"PreToolUse":[{"matcher":"read","hooks":[{"type":"command","command":"powershell.exe","args":["-NoProfile","-Command",script]}]}]}})).unwrap()).unwrap();
-    let runtime = Runtime::open(host).await.unwrap();
+    let runtime = open_native(host).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -801,7 +1304,7 @@ async fn session_start_hook_adds_context_before_first_model_request() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([ModelAnswer {
@@ -868,7 +1371,7 @@ async fn session_start_hook_expands_project_dir_template_and_environment() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([ModelAnswer {
@@ -912,7 +1415,7 @@ async fn trusted_project_hook_receives_project_dir_environment() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let runtime = open_native(temp.path().join("host")).await;
     let workspace = runtime
         .workspaces
         .create(&project, None, ExecutionMode::Direct)
@@ -958,7 +1461,7 @@ async fn user_prompt_hook_adds_context_to_the_model_request() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([ModelAnswer {
@@ -995,7 +1498,7 @@ async fn user_prompt_hook_can_block_without_calling_the_model() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::new()),
@@ -1033,7 +1536,7 @@ async fn pre_tool_hook_denial_prevents_tool_execution() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
@@ -1091,7 +1594,7 @@ async fn pre_tool_hook_rewrites_validated_input_before_execution() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
@@ -1140,7 +1643,7 @@ async fn pre_tool_hook_ask_requires_user_approval_even_in_auto_mode() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     runtime.set_default_approval_policy(Some(ApprovalPolicy::Auto));
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
@@ -1194,7 +1697,7 @@ async fn permission_request_hook_denies_before_user_is_prompted() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     runtime.set_default_approval_policy(Some(ApprovalPolicy::Ask));
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
@@ -1245,7 +1748,7 @@ async fn notification_hook_runs_when_user_input_is_requested() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([
@@ -1307,7 +1810,7 @@ async fn stop_hook_continuations_are_limited_to_three() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from(
@@ -1347,7 +1850,7 @@ async fn post_tool_batch_context_is_injected_after_all_tool_results() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([
@@ -1391,7 +1894,7 @@ async fn post_tool_hook_context_is_visible_after_the_tool_result() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([
@@ -1434,7 +1937,7 @@ async fn post_tool_failure_hook_runs_for_failed_execution() {
         serde_json::to_vec(&settings).unwrap(),
     )
     .unwrap();
-    let runtime = Runtime::open(temp.path().to_path_buf()).await.unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
     let session = runtime.store.create_session("", "hooks").await.unwrap();
     let provider = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([
