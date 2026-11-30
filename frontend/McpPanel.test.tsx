@@ -296,6 +296,32 @@ it("导入多个常见 JSON 配置后选择服务器进入表单", async () => {
   expect(screen.getByLabelText("配置服务器地址")).toHaveValue("https://example.test/mcp");
 });
 
+it("导入并保存包含空格的 Windows 程序和参数路径", async () => {
+  const executable = "C:\\Program Files\\Example Server\\server.exe";
+  const script = "C:\\Program Files\\Example Server\\server script.js";
+  render(<McpPanel workspaceId="w" />);
+  fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));
+  fireEvent.change(screen.getByLabelText("导入服务器 JSON"), {
+    target: {
+      value: JSON.stringify({ mcpServers: { local: { command: executable, args: [script] } } }),
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "解析 JSON" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入所选服务器" }));
+  expect(screen.getByLabelText("配置可执行程序")).toHaveValue(executable);
+  fireEvent.click(screen.getByRole("button", { name: "保存服务器配置" }));
+  await waitFor(() =>
+    expect(command).toHaveBeenCalledWith(
+      "mcp_config_create",
+      expect.objectContaining({
+        config: expect.objectContaining({
+          transport: expect.objectContaining({ command: executable, args: [script] }),
+        }),
+      }),
+    ),
+  );
+});
+
 it("导入通用字符串环境变量并保存", async () => {
   render(<McpPanel workspaceId="w" />);
   fireEvent.click(screen.getByRole("button", { name: "添加服务器" }));

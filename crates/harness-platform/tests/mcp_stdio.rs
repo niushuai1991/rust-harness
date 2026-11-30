@@ -375,3 +375,68 @@ async fn dropping_stdio_terminates_running_process() {
         "server process should exit when its connection is dropped"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn spaced_path_child_fixture() {
+    if std::env::var_os("HARNESS_SPACED_PATH_CHILD").is_some() {
+        println!(
+            "MCP_ARGUMENTS={}",
+            serde_json::to_string(&std::env::args().collect::<Vec<_>>()).unwrap()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stdio_preserves_executable_and_argument_paths_with_spaces() {
+    use harness_platform::ShellService;
+    use tokio::io::AsyncReadExt;
+    use tokio_util::sync::CancellationToken;
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("Program Files").join("Example Server");
+    std::fs::create_dir_all(&directory).unwrap();
+    let executable = directory.join("test server.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+    let argument = directory
+        .join("server script.js")
+        .to_string_lossy()
+        .into_owned();
+    let env = std::collections::BTreeMap::from([(
+        "HARNESS_SPACED_PATH_CHILD".to_owned(),
+        "1".to_owned(),
+    )]);
+    let mut child = ShellService::spawn_stdio_with_env(
+        root.path(),
+        "",
+        &executable.to_string_lossy(),
+        &[
+            "--exact".into(),
+            "spaced_path_child_fixture".into(),
+            "--nocapture".into(),
+            "--skip".into(),
+            argument.clone(),
+        ],
+        CancellationToken::new(),
+        false,
+        &env,
+    )
+    .await
+    .unwrap();
+    let mut output = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        child.read_to_string(&mut output),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let json = output
+        .lines()
+        .find_map(|line| line.split_once("MCP_ARGUMENTS=").map(|(_, value)| value))
+        .expect("child must run fixture");
+    let args: Vec<String> = serde_json::from_str(json).unwrap();
+    assert_eq!(args[0], executable.to_string_lossy());
+    assert_eq!(args.last(), Some(&argument));
+}
