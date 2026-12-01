@@ -8,7 +8,7 @@
 # 放行：session 已在 worktree 中 / 目标文件在 .worktrees/ 检出内 /
 #       目标在仓库外 / 目标是 .claude/settings.local.json（本地配置白名单，
 #       不进 git）/ 无文件路径 / cwd 不在 git 仓库内
-# 拒绝：其余主仓库内的文件写操作（输出 permissionDecision=deny）
+# 拒绝：其余主仓库内的文件写操作（相对路径先按 cwd 补全；输出 permissionDecision=deny）
 
 input=$(cat)
 
@@ -22,6 +22,12 @@ cwd="${cwd:-$PWD}"
 
 # 拿不到目标文件路径 → 不归此 hook 管
 [ -z "$file_path" ] && exit 0
+
+# 相对路径按 cwd 补全为绝对路径（bash 的 case 不识别盘符，不能只判 / 开头）
+case "$file_path" in
+  /*|[A-Za-z]:/*) ;;
+  *) [ -n "$cwd" ] && file_path="$cwd/$file_path" ;;
+esac
 
 # session 已在 worktree 中（AGENTS.md/EnterWorktree 约定 worktree 位于 .worktrees/ 下）
 case "$cwd" in

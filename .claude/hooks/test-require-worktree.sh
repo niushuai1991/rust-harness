@@ -79,5 +79,19 @@ run_case "no-file-path" allow \
 run_case "non-repo-cwd" allow \
   "{\"tool_name\":\"Edit\",\"cwd\":\"C:/Windows/Temp\",\"tool_input\":{\"file_path\":\"C:/Windows/Temp/x.txt\"}}"
 
+# --- 回归补充：相对路径按 cwd 补全后再判断 ---
+
+# k. 相对路径 + cwd=主仓库根 → 补全后在仓库内 → 拒绝
+run_case "main-edit-relative-path" deny \
+  "{\"tool_name\":\"Edit\",\"cwd\":\"$MAIN_REPO\",\"tool_input\":{\"file_path\":\"Common/HUtil32.pas\"}}"
+
+# l. 相对路径 + cwd=主仓库子目录 → 补全后在仓库内 → 拒绝
+run_case "main-edit-relative-path-subdir-cwd" deny \
+  "{\"tool_name\":\"Edit\",\"cwd\":\"$MAIN_REPO/crates\",\"tool_input\":{\"file_path\":\"../README.md\"}}"
+
+# m. 绝对路径 + cwd=主仓库子目录 → 仍拒绝（防前缀判断回归）
+run_case "subdir-cwd-absolute-path" deny \
+  "{\"tool_name\":\"Edit\",\"cwd\":\"$MAIN_REPO/crates\",\"tool_input\":{\"file_path\":\"$MAIN_REPO/README.md\"}}"
+
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
