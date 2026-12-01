@@ -10,6 +10,7 @@ type Hook = {
   matcher: string | null;
   command: string;
   args: string[] | null;
+  statusMessage?: string | null;
   disabled: boolean;
   diagnostic?: boolean;
   unavailable?: boolean;
@@ -325,6 +326,7 @@ export function HookSettingsPanel({
                   参数：<code>{JSON.stringify(item.args)}</code>
                 </p>
               )}
+              {item.statusMessage && <p>运行提示：{item.statusMessage}</p>}
               {project && !item.unavailable && (
                 <>
                   <p>执行方式：{item.executionMode || "默认"}</p>

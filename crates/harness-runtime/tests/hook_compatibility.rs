@@ -74,6 +74,64 @@ async fn adding_project_hooks_uses_mode_target_and_preserves_other_settings() {
     );
 }
 
+/// 通过设置页新增 Hook 时 `statusMessage` 随处理器一起写入，并出现在项目 Hook 列表里；
+/// 非字符串的 `statusMessage` 在写文件之前被拒绝。
+#[tokio::test]
+async fn adding_hook_keeps_status_message_in_written_handler() {
+    if support::run_in_isolated_profile("adding_hook_keeps_status_message_in_written_handler") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&root, None, ExecutionMode::Direct)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session_with_mode(&workspace.id, "hooks", Some(ExecutionMode::Direct))
+        .await
+        .unwrap();
+    runtime
+        .add_project_hook(
+            &session.id,
+            json!({"event":"PreToolUse","command":"echo ok","matcher":"Edit|Write","timeout":15,"statusMessage":"检查写操作是否位于 worktree...","expectedMode":"claude_code"}),
+        )
+        .await
+        .unwrap();
+    let path = root.join(".claude/settings.json");
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["statusMessage"],
+        "检查写操作是否位于 worktree..."
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"],
+        15
+    );
+    // 写入后的整份设置须通过校验并出现在项目列表里，状态提示字段随条目透出。
+    let listed = runtime.list_project_hooks(&session.id).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].status_message.as_deref(),
+        Some("检查写操作是否位于 worktree...")
+    );
+    let before = std::fs::read(&path).unwrap();
+    assert!(
+        runtime
+            .add_project_hook(
+                &session.id,
+                json!({"event":"Stop","command":"echo ok","statusMessage":42,"expectedMode":"claude_code"}),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
 #[tokio::test]
 async fn adding_hook_does_not_replace_invalid_settings() {
     if support::run_in_isolated_profile("adding_hook_does_not_replace_invalid_settings") {

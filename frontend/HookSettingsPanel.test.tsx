@@ -70,6 +70,29 @@ it("无项目时也能查看用户 Hooks，并按 Rust Harness、Claude Code 顺
   expect(screen.getByText(/没有配置 Hook 的项目/)).toBeInTheDocument();
 });
 
+it("用户 Hook 列表展示运行提示字段", async () => {
+  command.mockImplementation(async (name) => {
+    if (name === "hooks_compatibility_get") return "both";
+    if (name === "hooks_user_list")
+      return [
+        {
+          source: "C:/data/settings.json",
+          sourceKind: "rust_harness",
+          event: "PreToolUse",
+          matcher: "Edit|Write",
+          command: "check-worktree",
+          args: null,
+          statusMessage: "检查写操作是否位于 worktree...",
+          disabled: false,
+        },
+      ];
+  });
+  render(<HookSettingsPanel workspaces={[]} />);
+  fireEvent.click(await screen.findByRole("button", { name: /用户配置/ }));
+  const dialog = await screen.findByRole("dialog", { name: "用户配置" });
+  expect(within(dialog).getByText(/运行提示：检查写操作是否位于 worktree/)).toBeInTheDocument();
+});
+
 it("项目模态窗口显示停用项目 Hook，但不提供信任按钮", async () => {
   command.mockImplementation(async (name) => {
     if (name === "hooks_compatibility_get") return "both";

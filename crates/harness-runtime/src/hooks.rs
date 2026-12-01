@@ -77,7 +77,7 @@ pub(crate) async fn add_project_hook(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| invalid("Hook command 不能为空"))?;
     let mut handler = json!({"type":"command", "command":command});
-    for key in ["args", "timeout", "shell"] {
+    for key in ["args", "timeout", "shell", "statusMessage"] {
         if let Some(value) = request.get(key).filter(|value| !value.is_null()) {
             handler[key] = value.clone();
         }
@@ -163,6 +163,8 @@ pub(crate) struct HookRun {
     pub blocked: bool,
     pub updated_input: Option<Value>,
     pub ask: bool,
+    /// 处理器在本次事件派发中的序号，与 `hook.started` 事件的 `index` 配对。
+    pub index: usize,
 }
 
 type PluginSnapshot = (String, std::path::PathBuf, Vec<u8>);
@@ -270,6 +272,7 @@ pub(crate) struct RawHook {
     pub matcher: Option<String>,
     pub command: String,
     pub args: Option<Vec<String>>,
+    pub status_message: Option<String>,
 }
 
 pub(crate) fn raw_hook_entries(settings: &Value) -> Vec<RawHook> {
@@ -305,6 +308,7 @@ pub(crate) fn raw_hook_entries(settings: &Value) -> Vec<RawHook> {
                             .map(str::to_owned),
                         command,
                         args,
+                        status_message: status_message(handler),
                     });
                 }
             }
@@ -340,7 +344,7 @@ pub(crate) async fn list_user_hooks(
         if let Err(error) = validate_value(&settings) {
             result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":"Hook 配置诊断", "command":error.message, "disabled":true, "diagnostic":true}));
             for entry in raw_hook_entries(&settings) {
-                result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":entry.event, "matcher":entry.matcher, "command":entry.command, "args":entry.args, "disabled":true, "unavailable":true, "diagnostic":false}));
+                result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":entry.event, "matcher":entry.matcher, "command":entry.command, "args":entry.args, "statusMessage":entry.status_message, "disabled":true, "unavailable":true, "diagnostic":false}));
             }
             continue;
         }
@@ -359,7 +363,7 @@ pub(crate) async fn list_user_hooks(
                     for handler in group["hooks"].as_array().into_iter().flatten() {
                         result.push(json!({"source":path.to_string_lossy(), "sourceKind":if claude { "claude_code" } else { "rust_harness" }, "event":event,
                             "matcher":group.get("matcher"), "command":handler["command"],
-                            "args":handler.get("args"), "disabled":disabled, "diagnostic":false}));
+                            "args":handler.get("args"), "statusMessage":status_message(handler), "disabled":disabled, "diagnostic":false}));
                     }
                 }
             }
@@ -486,10 +490,13 @@ pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
                 if object.keys().any(|key| {
                     !matches!(
                         key.as_str(),
-                        "type" | "command" | "args" | "timeout" | "shell"
+                        "type" | "command" | "args" | "timeout" | "shell" | "statusMessage"
                     )
                 }) {
                     return Err(invalid("Hook 含暂不支持的处理器字段"));
+                }
+                if handler.get("statusMessage").is_some_and(|v| !v.is_string()) {
+                    return Err(invalid("Hook statusMessage 必须是字符串"));
                 }
                 if let Some(args) = handler.get("args")
                     && args
@@ -520,6 +527,16 @@ pub(crate) fn validate_value(value: &Value) -> AppResult<()> {
     Ok(())
 }
 
+/// 读取处理器上的运行期状态提示；空白字符串视为未配置。
+pub(crate) fn status_message(handler: &Value) -> Option<String> {
+    handler
+        .get("statusMessage")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 fn matcher_matches(matcher: &str, value: &str) -> AppResult<bool> {
     if matcher.is_empty() || matcher == "*" {
         return Ok(true);
@@ -535,6 +552,20 @@ fn matcher_matches(matcher: &str, value: &str) -> AppResult<bool> {
         .map_err(|e| invalid(format!("Hook matcher 正则无效：{e}")))
 }
 
+/// 单个处理器开始执行时交给调用方的信息，用于落库 `hook.started` 事件。
+pub(crate) struct HookStarted<'a> {
+    pub event: &'a str,
+    pub index: usize,
+    pub status_message: Option<&'a str>,
+}
+
+pub(crate) type HookStartCallback<'a> = std::sync::Arc<
+    dyn for<'h> Fn(HookStarted<'h>) -> futures::future::BoxFuture<'a, AppResult<()>>
+        + Send
+        + Sync
+        + 'a,
+>;
+
 /// Executes a supported event after validating the same configuration snapshot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_event(
@@ -548,6 +579,7 @@ pub(crate) async fn run_event(
     event: &str,
     payload: Value,
     cancel: CancellationToken,
+    on_start: Option<HookStartCallback<'_>>,
 ) -> AppResult<Vec<HookRun>> {
     run_event_with_progress(
         store,
@@ -561,6 +593,7 @@ pub(crate) async fn run_event(
         payload,
         cancel,
         None,
+        on_start,
     )
     .await
 }
@@ -578,6 +611,7 @@ pub(crate) async fn run_event_with_progress(
     mut payload: Value,
     cancel: CancellationToken,
     started: Option<&std::sync::atomic::AtomicBool>,
+    on_start: Option<HookStartCallback<'_>>,
 ) -> AppResult<Vec<HookRun>> {
     let mut groups: Vec<HookGroup> = Vec::new();
     let mode = HookMode::load(store).await?;
@@ -645,6 +679,7 @@ pub(crate) async fn run_event_with_progress(
         }
     }
     let mut results = Vec::new();
+    let mut dispatch_index = 0usize;
     for (group, digest, plugin, claude) in &groups {
         let matcher = group["matcher"].as_str().unwrap_or("");
         let source = payload["source"].as_str().unwrap_or("");
@@ -785,6 +820,14 @@ pub(crate) async fn run_event_with_progress(
             {
                 return Err(invalid("插件 Hook 授权或配置已变化"));
             }
+            if let Some(on_start) = &on_start {
+                on_start(HookStarted {
+                    event,
+                    index: dispatch_index,
+                    status_message: status_message(handler).as_deref(),
+                })
+                .await?;
+            }
             if let Some(started) = started {
                 started.store(true, std::sync::atomic::Ordering::Release);
             }
@@ -881,6 +924,7 @@ pub(crate) async fn run_event_with_progress(
                         blocked,
                         updated_input,
                         ask,
+                        index: dispatch_index,
                     });
                 }
                 Ok(output) => results.push(HookRun {
@@ -905,6 +949,7 @@ pub(crate) async fn run_event_with_progress(
                         && matches!(event, "UserPromptSubmit" | "PreToolUse" | "Stop"),
                     updated_input: None,
                     ask: false,
+                    index: dispatch_index,
                 }),
                 Err(error) if error.code == "CANCELLED" => return Err(error),
                 Err(error) => results.push(HookRun {
@@ -914,8 +959,10 @@ pub(crate) async fn run_event_with_progress(
                     blocked: false,
                     updated_input: None,
                     ask: false,
+                    index: dispatch_index,
                 }),
             }
+            dispatch_index += 1;
         }
     }
     verify_dispatch_state(
@@ -1120,6 +1167,7 @@ mod expand_tests {
             "UserPromptSubmit",
             json!({"prompt":"test"}),
             CancellationToken::new(),
+            None,
         )
         .await
         {
@@ -1135,6 +1183,19 @@ mod expand_tests {
         assert!(validate_value(&settings).is_ok());
         let invalid = json!({"hooks":{"PreToolUse":[{"matcher":"[","hooks":[{"type":"command","command":"echo ok"}]}]}});
         assert!(validate_value(&invalid).is_err());
+    }
+
+    #[test]
+    fn status_message_is_optional_text_and_rejects_other_types() {
+        let settings = json!({"hooks":{"PreToolUse":[{"matcher":"Edit|Write","hooks":[{"type":"command","command":"echo ok","timeout":15,"statusMessage":"检查写操作是否位于 worktree..."}]}]}});
+        assert!(validate_value(&settings).is_ok());
+        for value in [json!(1), json!(true), json!(["a"]), json!({"a":1})] {
+            let mut settings = settings.clone();
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["statusMessage"] = value;
+            let error = validate_value(&settings).unwrap_err();
+            assert_eq!(error.code, "HOOK_CONFIG");
+            assert!(error.message.contains("statusMessage"));
+        }
     }
 
     #[test]

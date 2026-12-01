@@ -1325,6 +1325,76 @@ async fn session_start_hook_adds_context_before_first_model_request() {
     );
 }
 
+/// 运行期状态提示：`hook.started` 在处理器 spawn 前落库并携带 statusMessage 与序号；
+/// 同事件的 `hook.completed` 由整组跑完后统一追加，故时序为 started(0), started(1), completed(0), completed(1)。
+/// 未配置 statusMessage 时事件仍然发出，只是不带该字段。
+#[tokio::test]
+async fn hook_started_records_status_message_before_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let settings = json!({"hooks":{"UserPromptSubmit":[{"hooks":[
+        {"type":"command","command":"powershell.exe","timeout":15,
+         "args":["-NoProfile","-Command","Start-Sleep -Milliseconds 200; [Console]::Out.Write('first')"],
+         "statusMessage":"正在检查提交内容..."},
+        {"type":"command","command":"powershell.exe",
+         "args":["-NoProfile","-Command","[Console]::Out.Write('second')"]}
+    ]}]}});
+    std::fs::write(
+        temp.path().join("settings.json"),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let runtime = open_native(temp.path().to_path_buf()).await;
+    let session = runtime.store.create_session("", "hooks").await.unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "done".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "hello".into(), provider.clone())
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    // 只看开始/结束两类事件：`hook.context` 由整组跑完后统一追加，不参与配对。
+    let hook_events: Vec<(String, Value, String)> = events
+        .iter()
+        .filter(|event| matches!(event.kind.as_str(), "hook.started" | "hook.completed"))
+        .map(|event| (event.kind.clone(), event.data.clone(), event.seq.clone()))
+        .collect();
+    assert_eq!(
+        hook_events
+            .iter()
+            .map(|(kind, data, _)| (kind.clone(), data.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "hook.started".into(),
+                json!({"event":"UserPromptSubmit", "index":0, "statusMessage":"正在检查提交内容..."})
+            ),
+            (
+                "hook.started".into(),
+                json!({"event":"UserPromptSubmit", "index":1})
+            ),
+            (
+                "hook.completed".into(),
+                json!({"event":"UserPromptSubmit", "index":0, "status":"completed", "error":null})
+            ),
+            (
+                "hook.completed".into(),
+                json!({"event":"UserPromptSubmit", "index":1, "status":"completed", "error":null})
+            ),
+        ]
+    );
+    let seqs: Vec<&String> = hook_events.iter().map(|(_, _, seq)| seq).collect();
+    assert!(
+        seqs.windows(2).all(|pair| pair[0] < pair[1]),
+        "事件序号须严格递增：{seqs:?}"
+    );
+}
+
 /// 提取 hook 输出中 `OUT:<值A>|<值B>` 标记，断言两个值同为一个真实存在的目录（env 注入通道）。
 fn assert_project_dir_marker(content: &str) {
     let marker_start = content.find("OUT:").expect("hook 输出应进入模型上下文");

@@ -1697,6 +1697,25 @@ impl Runtime {
         });
         Ok(event)
     }
+    /// 处理器 spawn 前落库 `hook.started`，让界面在 Hook 运行期间显示状态提示。
+    /// 返回的回调供 hooks 模块在每个处理器派发前 await；`call_id` 仅工具类事件有值。
+    fn hook_start_recorder<'a>(
+        &'a self,
+        session: &'a str,
+        call_id: Option<String>,
+    ) -> crate::hooks::HookStartCallback<'a> {
+        Arc::new(move |started| {
+            let mut data = json!({"event":started.event, "index":started.index});
+            if let Some(message) = started.status_message {
+                data["statusMessage"] = json!(message);
+            }
+            if let Some(call_id) = &call_id {
+                data["callId"] = json!(call_id);
+            }
+            let future = self.append(session, "hook.started", data);
+            Box::pin(async move { future.await.map(|_| ()) })
+        })
+    }
     pub fn run_session(
         self: Arc<Self>,
         session_id: String,
@@ -2638,6 +2657,7 @@ impl Runtime {
             "startup"
         };
         let started = std::sync::atomic::AtomicBool::new(false);
+        let on_start = self.hook_start_recorder(session, None);
         let result = crate::hooks::run_event_with_progress(
             &self.store,
             &self.plugins,
@@ -2650,6 +2670,7 @@ impl Runtime {
             json!({"source":source}),
             cancel,
             Some(&started),
+            Some(on_start),
         )
         .await;
         if let Err(error) = &result
@@ -2671,7 +2692,7 @@ impl Runtime {
             self.append(
                 session,
                 "hook.completed",
-                json!({"event":"SessionStart", "status":run.status, "error":run.diagnostic}),
+                json!({"event":"SessionStart", "index":run.index, "status":run.status, "error":run.diagnostic}),
             )
             .await?;
             if let Some(context) = run.context {
@@ -2696,6 +2717,7 @@ impl Runtime {
         if self.session_plan_get(session).await? {
             return Ok((None, Vec::new()));
         }
+        let on_start = self.hook_start_recorder(session, None);
         let runs = crate::hooks::run_event(
             &self.store,
             &self.plugins,
@@ -2707,6 +2729,7 @@ impl Runtime {
             "UserPromptSubmit",
             json!({"prompt":text, "is_steering":steering}),
             cancel,
+            Some(on_start),
         )
         .await?;
         let mut denial = None;
@@ -2715,7 +2738,7 @@ impl Runtime {
             self.append(
                 session,
                 "hook.completed",
-                json!({"event":"UserPromptSubmit", "status":run.status, "error":run.diagnostic}),
+                json!({"event":"UserPromptSubmit", "index":run.index, "status":run.status, "error":run.diagnostic}),
             )
             .await?;
             if run.blocked && denial.is_none() {
@@ -2741,6 +2764,7 @@ impl Runtime {
         if self.session_plan_get(session).await.unwrap_or(true) {
             return;
         }
+        let on_start = self.hook_start_recorder(session, None);
         match crate::hooks::run_event(
             &self.store,
             &self.plugins,
@@ -2752,12 +2776,13 @@ impl Runtime {
             "Notification",
             json!({"notification_type":notification_type,"message":message}),
             cancel,
+            Some(on_start),
         )
         .await
         {
             Ok(runs) => {
                 for run in runs {
-                    let _ = self.append(session, "hook.completed", json!({"event":"Notification","status":run.status,"error":run.diagnostic})).await;
+                    let _ = self.append(session, "hook.completed", json!({"event":"Notification","index":run.index,"status":run.status,"error":run.diagnostic})).await;
                 }
             }
             Err(error) => {
@@ -3160,13 +3185,14 @@ impl Runtime {
                     continue;
                 }
                 if stop_hook_continuations < 3 && !self.session_plan_get(session).await? {
-                    let runs = crate::hooks::run_event(&self.store, &self.plugins, self.workspaces.data_dir(), root, &exec.capability_id, exec.mode != ExecutionMode::Direct, session, "Stop", json!({"stop_hook_active":stop_hook_continuations > 0, "last_assistant_message":answer.content}), cancel.clone()).await?;
+                    let on_start = self.hook_start_recorder(session, None);
+                    let runs = crate::hooks::run_event(&self.store, &self.plugins, self.workspaces.data_dir(), root, &exec.capability_id, exec.mode != ExecutionMode::Direct, session, "Stop", json!({"stop_hook_active":stop_hook_continuations > 0, "last_assistant_message":answer.content}), cancel.clone(), Some(on_start)).await?;
                     let mut feedback = Vec::new();
                     for run in runs {
                         self.append(
                             session,
                             "hook.completed",
-                            json!({"event":"Stop", "status":run.status, "error":run.diagnostic}),
+                            json!({"event":"Stop", "index":run.index, "status":run.status, "error":run.diagnostic}),
                         )
                         .await?;
                         if run.blocked {
@@ -3388,6 +3414,7 @@ impl Runtime {
                         .unwrap_or(serde_json::to_value(call).map_err(internal)?);
                     calls.push(json!({"tool_name":effective["name"], "tool_input":effective["arguments"], "tool_use_id":call.id, "tool_response":result.data["content"], "is_error":result.data["isError"], "status":result.data["status"]}));
                 }
+                let on_start = self.hook_start_recorder(session, None);
                 let runs = crate::hooks::run_event(
                     &self.store,
                     &self.plugins,
@@ -3399,11 +3426,12 @@ impl Runtime {
                     "PostToolBatch",
                     json!({"tool_calls":calls}),
                     cancel.clone(),
+                    Some(on_start),
                 )
                 .await?;
                 let mut denied = None;
                 for run in runs {
-                    self.append(session, "hook.completed", json!({"event":"PostToolBatch", "status":run.status, "error":run.diagnostic})).await?;
+                    self.append(session, "hook.completed", json!({"event":"PostToolBatch", "index":run.index, "status":run.status, "error":run.diagnostic})).await?;
                     if run.blocked && denied.is_none() {
                         denied = Some(
                             run.diagnostic
@@ -3723,6 +3751,7 @@ impl Runtime {
             ));
         }
         if let Some(exec) = hook_exec {
+            let on_start = self.hook_start_recorder(session, Some(call.id.clone()));
             let runs = crate::hooks::run_event(
                 &self.store,
                 &self.plugins,
@@ -3734,11 +3763,12 @@ impl Runtime {
                 "PermissionRequest",
                 json!({"tool_name":call.name,"tool_input":call.arguments,"tool_use_id":call.id}),
                 cancel.clone(),
+                Some(on_start),
             )
             .await?;
             let mut denial = None;
             for run in runs {
-                self.append(session, "hook.completed", json!({"event":"PermissionRequest","callId":call.id,"status":run.status,"error":run.diagnostic})).await?;
+                self.append(session, "hook.completed", json!({"event":"PermissionRequest","callId":call.id,"index":run.index,"status":run.status,"error":run.diagnostic})).await?;
                 if run.blocked && denial.is_none() {
                     denial = Some(
                         run.diagnostic
@@ -4403,10 +4433,11 @@ impl Runtime {
                 if !jsonschema::validator_for(&definition.parameters).map_err(internal)?.is_valid(&call.arguments) {
                     return Err(AppError::new("TOOL_ARGUMENTS", "插件修改后的工具参数无效"));
                 }
-                let runs = crate::hooks::run_event(&self.store, &self.plugins, self.workspaces.data_dir(), &exec.root, &exec.capability_id, exec.mode != ExecutionMode::Direct, session, "PreToolUse", json!({"tool_name":call.name,"tool_input":call.arguments,"tool_use_id":call.id}), cancel.clone()).await?;
+                let on_start = self.hook_start_recorder(session, Some(call.id.clone()));
+                let runs = crate::hooks::run_event(&self.store, &self.plugins, self.workspaces.data_dir(), &exec.root, &exec.capability_id, exec.mode != ExecutionMode::Direct, session, "PreToolUse", json!({"tool_name":call.name,"tool_input":call.arguments,"tool_use_id":call.id}), cancel.clone(), Some(on_start)).await?;
                 let mut denial = None;
                 for run in runs {
-                    self.append(session, "hook.completed", json!({"event":"PreToolUse", "callId":call.id, "status":run.status, "error":run.diagnostic})).await?;
+                    self.append(session, "hook.completed", json!({"event":"PreToolUse", "callId":call.id, "index":run.index, "status":run.status, "error":run.diagnostic})).await?;
                     if run.blocked && denial.is_none() { denial = Some(run.diagnostic.unwrap_or_else(|| "工具调用被 Hook 拒绝".into())); }
                     if let Some(context) = run.context { self.append(session, "hook.pre_context", json!({"callId":call.id,"content":context})).await?; }
                     if let Some(updated) = run.updated_input { call.arguments = updated; }
@@ -4612,6 +4643,7 @@ impl Runtime {
             } else {
                 json!({"tool_name":call.name,"tool_input":call.arguments,"tool_use_id":call.id,"tool_response":result})
             };
+            let on_start = self.hook_start_recorder(session, Some(call.id.clone()));
             match crate::hooks::run_event(
                 &self.store,
                 &self.plugins,
@@ -4623,12 +4655,13 @@ impl Runtime {
                 event,
                 payload,
                 cancel.clone(),
+                Some(on_start),
             )
             .await
             {
                 Ok(runs) => {
                     for run in runs {
-                        self.append(session, "hook.completed", json!({"event":event,"callId":call.id,"status":run.status,"error":run.diagnostic})).await?;
+                        self.append(session, "hook.completed", json!({"event":event,"callId":call.id,"index":run.index,"status":run.status,"error":run.diagnostic})).await?;
                         if let Some(context) = run.context {
                             contexts.push(context);
                         }
