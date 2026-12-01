@@ -53,6 +53,8 @@ export function SideChatView({
   const events = useChat((s) => s.events[sessionId] ?? EMPTY_EVENTS);
   const timeline = useChat((s) => s.timelines[sessionId]);
   const stream = useChat((s) => s.streams[sessionId]);
+  // 运行中的 Hook 状态提示（取最后一条：Hook 按顺序执行，最新一条即当前状态）。
+  const hookStatus = useChat((s) => s.hookStatus[sessionId]?.at(-1)?.text);
   const draft = useSidePanel((s) => s.chatDrafts[sessionId] ?? "");
   const setChatDraft = useSidePanel((s) => s.setChatDraft);
   const closeChat = useSidePanel((s) => s.closeChat);
@@ -320,7 +322,7 @@ export function SideChatView({
             >
               <div className="message-body">
                 <div className="thinking-line">
-                  <span>正在思考</span>
+                  <span>{hookStatus ?? "正在思考"}</span>
                   <span className="thinking-dots" aria-hidden="true">
                     <i />
                     <i />
@@ -333,7 +335,7 @@ export function SideChatView({
           {stream && (
             <article className="message assistant">
               <div className="message-body">
-                <div className="stream-tag">正在思考与执行</div>
+                <div className="stream-tag">{hookStatus ?? "正在思考与执行"}</div>
                 {stream.reasoning && (
                   <details className="reasoning">
                     <summary>思考过程</summary>

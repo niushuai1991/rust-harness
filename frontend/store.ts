@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import type { SessionEvent, LiveEvent, TimelinePage, TimelineTurn } from "./types";
+import type { SessionEvent, LiveEvent, TimelinePage, TimelineTurn, HookStatusEntry } from "./types";
+import { hookStatusText } from "./types";
 
 const MAX_TIMELINE_SESSIONS = 4,
   MAX_EVENTS_PER_PAGE = 200;
@@ -25,6 +26,8 @@ interface State {
   pinnedTimelineIds: string[];
   streams: Record<string, Stream>;
   statuses: Record<string, string>;
+  // 会话内运行中的 Hook 状态提示（hook.started 进、hook.completed 出）。
+  hookStatus: Record<string, HookStatusEntry[]>;
   replace: (id: string, events: SessionEvent[]) => void;
   replaceTimelinePage: (id: string, page: TimelinePage) => void;
   mergeLatestTimelinePages: (id: string, pages: TimelinePage[]) => void;
@@ -43,6 +46,7 @@ export const useChat = create<State>((set, get) => ({
   pinnedTimelineIds: [],
   streams: {},
   statuses: {},
+  hookStatus: {},
   replace: (id, events) =>
     set((state) => ({
       events: { ...state.events, [id]: mergeEvents(events, state.events[id] ?? []) },
@@ -127,12 +131,17 @@ export const useChat = create<State>((set, get) => ({
   receive: (event) =>
     set((state) => {
       if (event.type === "durable") {
+        // Hook 开始/结束与回合结束同步维护运行期状态提示，事件本身继续正常入库。
+        const hookStatus =
+          event.event.kind.startsWith("hook.") || event.event.kind === "turn.end"
+            ? applyHookStatus(state, event.event)
+            : state.hookStatus;
         const id = event.event.sessionId,
           streams = { ...state.streams };
         if (event.event.kind === "assistant.message" || event.event.kind === "message.assistant")
           delete streams[id];
         const current = state.timelines[id];
-        if (!current) return { streams };
+        if (!current) return { streams, hookStatus };
         const pages = appendDurable(current.pages, event.event);
         return {
           ...storeTimeline(state, id, {
@@ -141,6 +150,7 @@ export const useChat = create<State>((set, get) => ({
             throughSeq: maxSeq(current.throughSeq, event.event.seq),
           }),
           streams,
+          hookStatus,
         };
       }
       if (event.type === "status")
@@ -231,4 +241,40 @@ function mergeEvents(a: SessionEvent[], b: SessionEvent[]) {
   return [...new Map([...a, ...b].map((event) => [event.id, event])).values()].sort((x, y) =>
     BigInt(x.seq) < BigInt(y.seq) ? -1 : BigInt(x.seq) > BigInt(y.seq) ? 1 : 0,
   );
+}
+
+// hook.started 加入提示、hook.completed 按键移除；partial 失败清掉该事件全部提示。
+function applyHookStatus(state: State, event: SessionEvent): Record<string, HookStatusEntry[]> {
+  const id = event.sessionId;
+  const current = state.hookStatus[id] ?? [];
+  const hookStatus = { ...state.hookStatus };
+  if (event.kind === "hook.started") {
+    const { event: name, callId, index, statusMessage } = event.data as Record<string, unknown>;
+    const key = `${name}:${callId ?? ""}:${index ?? 0}`;
+    const text = hookStatusText(
+      String(name),
+      typeof statusMessage === "string" ? statusMessage : null,
+    );
+    const entry: HookStatusEntry = { key, text };
+    const others = current.filter((item) => item.key !== key);
+    hookStatus[id] = [...others, entry];
+    return hookStatus;
+  }
+  if (event.kind === "hook.completed") {
+    const { event: name, callId, index, partial } = event.data as Record<string, unknown>;
+    if (partial === true) {
+      const prefix = `${name}:`;
+      const rest = current.filter((item) => !item.key.startsWith(prefix));
+      if (rest.length) hookStatus[id] = rest;
+      else delete hookStatus[id];
+      return hookStatus;
+    }
+    const key = `${name}:${callId ?? ""}:${index ?? 0}`;
+    const rest = current.filter((item) => item.key !== key);
+    if (rest.length) hookStatus[id] = rest;
+    else delete hookStatus[id];
+    return hookStatus;
+  }
+  delete hookStatus[id];
+  return hookStatus;
 }

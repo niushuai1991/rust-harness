@@ -323,3 +323,27 @@ export interface SkillInfo {
   enabled: boolean;
   brokenReason: string | null;
 }
+
+// Hook 运行期状态提示（hook.started / hook.completed 事件的界面文案）。
+const HOOK_EVENT_LABELS: Record<string, string> = {
+  SessionStart: "会话启动",
+  UserPromptSubmit: "提交提示",
+  PreToolUse: "工具调用前",
+  PermissionRequest: "权限审批",
+  PostToolUse: "工具调用后",
+  PostToolUseFailure: "工具调用失败后",
+  Stop: "停止",
+  Notification: "通知",
+  PostToolBatch: "工具批次后",
+};
+export function hookStatusText(event: string, statusMessage: string | null | undefined): string {
+  const trimmed = statusMessage?.trim();
+  if (trimmed) return trimmed;
+  const label = HOOK_EVENT_LABELS[event];
+  return label ? `正在执行${label}钩子` : `正在执行 ${event} 钩子`;
+}
+export interface HookStatusEntry {
+  // 形如 `事件:callId:序号`，与 hook.completed 的配对键。
+  key: string;
+  text: string;
+}
