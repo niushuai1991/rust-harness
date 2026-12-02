@@ -769,6 +769,13 @@ export function EventCard({
   hideCopy?: boolean;
 } & EventCardExtras) {
   const { kind, data } = event;
+  if (kind === "lsp.diagnostic")
+    return (
+      <article className="tool-card" role="status">
+        <strong>编辑后的语言服务器诊断</strong>
+        <pre>{printable(data.content)}</pre>
+      </article>
+    );
   if (kind === "mcp.config.warning")
     return (
       <div className="inline-error" role="status">

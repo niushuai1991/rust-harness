@@ -125,6 +125,16 @@ fn hash_text(text: &str) -> u64 {
 /// the drive letter so pushed diagnostics align with the URIs we sent.
 fn uri_key(uri: &str) -> String {
     if let Some(rest) = uri.strip_prefix("file:///") {
+        if rest.len() >= 4
+            && rest.as_bytes()[0].is_ascii_alphabetic()
+            && rest.as_bytes()[1..4].eq_ignore_ascii_case(b"%3a")
+        {
+            return format!(
+                "file:///{}:{}",
+                (rest.as_bytes()[0] as char).to_ascii_lowercase(),
+                &rest[4..]
+            );
+        }
         let mut chars = rest.chars();
         if let (Some(letter), Some(':')) = (chars.next(), chars.next())
             && letter.is_ascii_alphabetic()
@@ -200,13 +210,20 @@ struct Document {
     hash: u64,
 }
 
+#[derive(Clone)]
+struct DiagnosticSnapshot {
+    diagnostics: Vec<Value>,
+    version: Option<u64>,
+    received: Instant,
+}
+
 pub struct LspConnection {
     server_id: String,
     next_id: AtomicI64,
     dead: CancellationToken,
     pending: Mutex<BTreeMap<i64, oneshot::Sender<Result<Value, Value>>>>,
-    diagnostics: Mutex<BTreeMap<String, Vec<Value>>>,
-    push_times: Mutex<BTreeMap<String, Instant>>,
+    diagnostics: Mutex<BTreeMap<String, DiagnosticSnapshot>>,
+    diagnostics_changed: tokio::sync::Notify,
     documents: Mutex<BTreeMap<String, Document>>,
     sync_lock: tokio::sync::Mutex<()>,
     send: mpsc::UnboundedSender<Value>,
@@ -231,7 +248,7 @@ impl LspConnection {
             dead: CancellationToken::new(),
             pending: Mutex::new(BTreeMap::new()),
             diagnostics: Mutex::new(BTreeMap::new()),
-            push_times: Mutex::new(BTreeMap::new()),
+            diagnostics_changed: tokio::sync::Notify::new(),
             documents: Mutex::new(BTreeMap::new()),
             sync_lock: tokio::sync::Mutex::new(()),
             send,
@@ -318,15 +335,30 @@ impl LspConnection {
             (None, Some(method)) => {
                 if method == "textDocument/publishDiagnostics" {
                     let uri = message["params"]["uri"].as_str().unwrap_or("").to_owned();
+                    let version = message["params"]["version"].as_u64();
+                    let key = uri_key(&uri);
+                    let documents = self.documents.lock().unwrap();
+                    let current = documents.get(&key).map(|document| document.version as u64);
+                    if version
+                        .zip(current)
+                        .is_some_and(|(received, expected)| received != expected)
+                    {
+                        return;
+                    }
                     let list = message["params"]["diagnostics"]
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
-                    self.diagnostics.lock().unwrap().insert(uri_key(&uri), list);
-                    self.push_times
-                        .lock()
-                        .unwrap()
-                        .insert(uri_key(&uri), Instant::now());
+                    self.diagnostics.lock().unwrap().insert(
+                        key,
+                        DiagnosticSnapshot {
+                            diagnostics: list,
+                            version,
+                            received: Instant::now(),
+                        },
+                    );
+                    drop(documents);
+                    self.diagnostics_changed.notify_waiters();
                 }
             }
             (None, None) => {}
@@ -355,7 +387,7 @@ impl LspConnection {
             .lock()
             .unwrap()
             .values()
-            .map(Vec::len)
+            .map(|snapshot| snapshot.diagnostics.len())
             .sum()
     }
 
@@ -429,19 +461,23 @@ impl LspConnection {
         let hash = hash_text(text);
         let action = {
             let mut documents = self.documents.lock().unwrap();
-            match documents.get(uri) {
+            match documents.get(&uri_key(uri)) {
                 Some(document) if document.hash == hash => None,
                 Some(document) => {
                     let version = document.version + 1;
-                    documents.insert(uri.to_owned(), Document { version, hash });
+                    documents.insert(uri_key(uri), Document { version, hash });
                     Some((version, false))
                 }
                 None => {
-                    documents.insert(uri.to_owned(), Document { version: 0, hash });
+                    documents.insert(uri_key(uri), Document { version: 0, hash });
                     Some((0, true))
                 }
             }
         };
+        if action.is_some() {
+            let key = uri_key(uri);
+            self.diagnostics.lock().unwrap().remove(&key);
+        }
         match action {
             None => Ok(()),
             Some((version, open)) => {
@@ -477,7 +513,12 @@ impl LspConnection {
     ) -> AppResult<()> {
         let started = Instant::now();
         loop {
-            let pushed = self.push_times.lock().unwrap().get(&uri_key(uri)).copied();
+            let pushed = self
+                .diagnostics
+                .lock()
+                .unwrap()
+                .get(&uri_key(uri))
+                .map(|snapshot| snapshot.received);
             if pushed.is_some_and(|reference| reference.elapsed() >= idle) {
                 return Ok(());
             }
@@ -492,7 +533,67 @@ impl LspConnection {
             .min(Duration::from_millis(50));
             tokio::select! {
                 _ = cancel.cancelled() => return Err(AppError::new("CANCELLED", "LSP diagnostics wait cancelled")),
+                _ = self.dead.cancelled() => return Err(closed()),
                 _ = tokio::time::sleep(remaining) => {}
+            }
+        }
+    }
+
+    /// Returns only a diagnostics notification received after the supplied instant.
+    pub async fn diagnostics_since(
+        &self,
+        uri: &str,
+        since: Instant,
+        cap: Duration,
+        cancel: &CancellationToken,
+    ) -> AppResult<Option<(Value, Option<u64>)>> {
+        let deadline = Instant::now() + cap;
+        loop {
+            let notified = self.diagnostics_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let key = uri_key(uri);
+            let (current, snapshot) = {
+                let documents = self.documents.lock().unwrap();
+                let current = documents.get(&key).map(|document| document.version as u64);
+                let snapshot = self.diagnostics.lock().unwrap().get(&key).cloned();
+                (current, snapshot)
+            };
+            let valid = snapshot.filter(|snapshot| {
+                snapshot.received >= since
+                    && !snapshot
+                        .version
+                        .zip(current)
+                        .is_some_and(|(received, expected)| received != expected)
+            });
+            if let Some(snapshot) = &valid
+                && (!snapshot.diagnostics.is_empty() || Instant::now() >= deadline)
+                && (snapshot.received.elapsed() >= Duration::from_millis(100)
+                    || Instant::now() >= deadline)
+            {
+                return Ok(Some((
+                    Value::Array(snapshot.diagnostics.clone()),
+                    snapshot.version,
+                )));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let sleep = valid
+                .as_ref()
+                .filter(|snapshot| !snapshot.diagnostics.is_empty())
+                .map(|snapshot| {
+                    Duration::from_millis(100)
+                        .saturating_sub(snapshot.received.elapsed())
+                        .min(remaining)
+                })
+                .unwrap_or(remaining);
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::new("CANCELLED", "LSP diagnostics wait cancelled")),
+                _ = self.dead.cancelled() => return Err(closed()),
+                _ = &mut notified => {},
+                _ = tokio::time::sleep(sleep) => {},
             }
         }
     }
@@ -501,13 +602,27 @@ impl LspConnection {
     pub async fn diagnostics(&self, uri: Option<&str>) -> Value {
         let diagnostics = self.diagnostics.lock().unwrap();
         match uri {
-            Some(uri) => Value::Array(diagnostics.get(&uri_key(uri)).cloned().unwrap_or_default()),
+            Some(uri) => Value::Array(
+                diagnostics
+                    .get(&uri_key(uri))
+                    .map(|snapshot| snapshot.diagnostics.clone())
+                    .unwrap_or_default(),
+            ),
             None => Value::Array(
                 diagnostics
                     .iter()
-                    .map(|(uri, list)| json!({"uri": uri, "diagnostics": list}))
+                    .map(|(uri, snapshot)| json!({"uri": uri, "diagnostics": snapshot.diagnostics}))
                     .collect(),
             ),
+        }
+    }
+}
+
+struct InitializingConnection(Option<Arc<LspConnection>>);
+impl Drop for InitializingConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            connection.shutdown();
         }
     }
 }
@@ -515,6 +630,14 @@ impl LspConnection {
 #[derive(Default)]
 pub struct LspManager {
     servers: RwLock<BTreeMap<(String, String), Arc<LspConnection>>>,
+}
+
+impl Drop for LspManager {
+    fn drop(&mut self) {
+        for connection in self.servers.get_mut().values() {
+            connection.shutdown();
+        }
+    }
 }
 
 impl LspManager {
@@ -552,10 +675,11 @@ impl LspManager {
             }
         }
         let connection = LspConnection::start(server.id.clone(), read, write)?;
+        let mut guard = InitializingConnection(Some(connection.clone()));
         let mut params = json!({
             "processId": Value::Null,
             "rootUri": path_to_uri(root),
-            "capabilities": {},
+            "capabilities": {"textDocument": {"publishDiagnostics": {"versionSupport": true}}},
             "workspaceFolders": [{
                 "uri": path_to_uri(root),
                 "name": root.file_name().and_then(|n| n.to_str()).unwrap_or("workspace")
@@ -586,6 +710,7 @@ impl LspManager {
             (workspace_id.to_owned(), server.id.clone()),
             connection.clone(),
         );
+        guard.0 = None;
         Ok(connection)
     }
 
@@ -614,6 +739,13 @@ impl LspManager {
         Ok(())
     }
 
+    pub async fn disconnect_all(&self) {
+        let connections = std::mem::take(&mut *self.servers.write().await);
+        for (_, connection) in connections {
+            connection.shutdown();
+        }
+    }
+
     pub async fn status(&self) -> Vec<LspStatusEntry> {
         let servers = self.servers.read().await;
         servers
@@ -624,6 +756,15 @@ impl LspManager {
                 running: !connection.is_dead(),
                 documents: connection.document_count() as u32,
                 diagnostics: connection.diagnostic_count() as u32,
+                scope_id: Some(workspace_id.clone()),
+                execution_root: None,
+                error: None,
+                state: if connection.is_dead() {
+                    "failed"
+                } else {
+                    "running"
+                }
+                .into(),
             })
             .collect()
     }
@@ -637,6 +778,11 @@ mod tests {
     fn uri_keys_match_drive_letters_case_insensitively() {
         assert_eq!(uri_key("file:///C:/work/a.rs"), "file:///c:/work/a.rs");
         assert_eq!(uri_key("file:///c:/work/a.rs"), "file:///c:/work/a.rs");
+        assert_eq!(
+            uri_key("file:///c%3A/work/a.rs"),
+            uri_key("file:///C:/work/a.rs")
+        );
+        assert_eq!(uri_key("file:///c🚀/a.rs"), "file:///c🚀/a.rs");
         assert_eq!(uri_key("file:///work/a.rs"), "file:///work/a.rs");
         assert_eq!(uri_key("untitled:Untitled-1"), "untitled:Untitled-1");
     }

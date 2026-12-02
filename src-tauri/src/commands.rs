@@ -1709,6 +1709,22 @@ pub async fn mcp_resources(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn lsp_settings_get(state: Backend<'_>) -> AppResult<LspSettings> {
+    state.lsp_settings_get().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn lsp_settings_set(
+    state: Backend<'_>,
+    enabled: bool,
+    servers: Vec<LspServerConfig>,
+) -> AppResult<()> {
+    state.lsp_settings_set(enabled, servers).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn lsp_status(
     state: Backend<'_>,
     workspace_id: Option<String>,
@@ -1722,6 +1738,19 @@ pub async fn lsp_status(
         None => status,
     })
 }
+#[tauri::command]
+#[specta::specta]
+pub async fn lsp_restart_at(
+    state: Backend<'_>,
+    workspace_id: String,
+    scope_id: String,
+    server_id: String,
+) -> AppResult<()> {
+    state
+        .lsp_restart_at(&workspace_id, &scope_id, &server_id)
+        .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn lsp_restart(
@@ -2010,6 +2039,9 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         mcp_resources,
         lsp_status,
         lsp_restart,
+        lsp_restart_at,
+        lsp_settings_get,
+        lsp_settings_set,
         job_list,
         job_cancel,
         schedule_list,

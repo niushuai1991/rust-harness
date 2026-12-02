@@ -496,3 +496,40 @@ fn file_uri_rejects_escape_and_absolute_relative_paths() {
     assert!(file_uri(root, "/absolute.rs").is_err());
     assert!(file_uri(root, "").is_err());
 }
+
+#[tokio::test]
+async fn cancelling_initialization_closes_server_streams() {
+    use tokio::io::AsyncReadExt;
+    let manager = Arc::new(LspManager::new());
+    let (client, mut server) = tokio::io::duplex(65536);
+    let (read, write) = tokio::io::split(client);
+    let task = tokio::spawn(async move {
+        manager
+            .connect("ws1", &config("mock"), Path::new(ROOT), read, write)
+            .await
+    });
+    let mut bytes = [0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(1), server.read(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(n > 0);
+    task.abort();
+    let _ = task.await;
+    let n = tokio::time::timeout(Duration::from_secs(1), server.read(&mut bytes))
+        .await
+        .expect("cancelled initialization must close streams")
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn dropping_manager_closes_running_server() {
+    let manager = LspManager::new();
+    let (_, server) = connect_mock(&manager, "ws1").await;
+    drop(manager);
+    tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("dropping manager must close running server")
+        .unwrap();
+}

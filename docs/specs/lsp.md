@@ -1,62 +1,35 @@
 # LSP 语言服务集成规范
 
-- 日期：2026-11-06（计划拟制）
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
-- 范围：P3 提前项：只读五件套 LSP 工具（诊断/悬停/定义/引用/符号），通用 server 配置，默认 rust-analyzer。
+- 日期：2026-11-09；修订：2026-12-02（执行位置、统一工具、自动诊断与可视配置）
+- 状态：现行规范；实现和验证状态以[能力状态矩阵](../capability-matrix.md)为准。
+- 范围：桌面与 CLI 共用的语言服务器配置、只读源码导航和编辑后诊断。
 
-## 背景与目标
+## 配置与安全
 
-Agent 的代码理解手段此前只有 `read`/`search`/`list_files` 等文本级工具，缺少语言级智能（诊断、定义、引用、符号）。本规范约定 LSP（Language Server Protocol）集成，为模型提供五个只读工具：
+- 桌面设置提供 LSP 总开关、服务器的表单和 JSON 配置、连接状态及重置操作；CLI JSON-RPC 支持 `lsp.settings.get`、`lsp.settings.set`、`lsp.status` 和 `lsp.restart.at`。
+- 默认关闭 LSP；缺省服务器为 `rust-analyzer`，处理 `rs` 扩展名。用户自行安装可执行文件，配置只保存用户明确提供的命令、参数、扩展名和初始化选项，不自动下载安装。
+- 设置保存于 `lsp.settings.v1`，读取旧数据时兼容 `lsp.servers.v1`。配置或开关变更后取消正在启动的旧服务器、关闭旧连接；启动与配置变更并发时不得采用过期配置。
+- 服务器按会话实际执行根及权限身份启动。直接模式使用直接执行权限；副本和 worktree 使用与其执行位置一致的沙箱。连接按工作区、执行根、权限身份、执行模式及服务器标识隔离，不跨执行根复用。不同执行根的状态应分开展示。
+- 启用是用户允许运行设置中声明的程序；设置保存不执行程序。删除或更改配置及关闭 LSP 时，不得继续使用旧连接。重置连接后，下次使用时按当前配置懒启动。
 
-- `lsp_diagnostics`：文件或全工作区诊断（推送缓存）。
-- `lsp_hover`：位置悬停信息（类型签名、文档）。
-- `lsp_definition`：定义跳转。
-- `lsp_references`：引用查找。
-- `lsp_symbols`：文档符号（给 `path`）或工作区符号查询（给 `query`）。
+## Agent 工具
 
-全部只读、免审批；语言服务器（下称 server）进程经平台沙箱拉起，首次调用工具时自动启动，配置即授权。
+- 模型使用统一的只读 `LSP` 工具，`operation` 支持 `goToDefinition`、`findReferences`、`hover`、`documentSymbol`、`workspaceSymbol`、`goToImplementation`、`prepareCallHierarchy`、`incomingCalls`、`outgoingCalls` 和 `diagnostics`。
+- 文件操作使用执行根相对路径 `filePath`；输入行列和输出范围均为 1-based。工作区符号搜索要求 `query`，当前按第一个已配置服务器执行；引用操作可指定 `includeDeclaration`。
+- 调用层级查询先请求准备项，再分别查询调用者或被调用者；服务器不支持时返回明确错误。缺少服务器、关闭 LSP、启动失败时均不应伪装成空结果。
+- 保留历史事件中的旧工具名称和结果以供回放；新会话模型工具目录使用统一工具。
 
-## 范围决策（2026-11-06 用户确认）
+## 编辑后诊断
 
-1. **只读五件套**，不含 rename 等工作区编辑（写操作风险高，后续另行计划）。
-2. **通用语言框架 + 默认 rust-analyzer**：server 命令/参数/文件扩展名映射走 settings 配置，不改代码即可接入其他语言（tsserver、pyright 等）。
-3. **首次调用自动启动**：按配置在首次 LSP 工具调用时经沙箱拉起 server，按 workspace 管理，宿主退出时关闭；不做 MCP 式显式 connect 交互。
+- `edit` / `write` 成功后，按扩展名选择服务器并同步文件；不匹配或 LSP 关闭时跳过。Shell 和其他外部程序产生的文件修改不保证即时检查。
+- 仅等待本次同步后收到的诊断推送，并限制等待时间；带版本的推送只接受与已同步文件版本相同的结果；未带版本的推送标记为版本未确认、可能滞后。旧缓存不能直接作为本次编辑结果，超时应说明诊断尚未完成，不得声称没有错误。诊断内容有长度上限并提示截断。
+- 启动或诊断失败不改变已经成功的编辑结果。服务器启动超过前台等待窗口时允许继续启动，后续操作可复用已启动连接；同一文件的连续编辑合并为一次待处理工作，启动后同步最新内容；取消初始化时关闭协议流及进程资源。
+- 前台窗口内到达的诊断附在对应编辑 `tool.result`；超过窗口后仍在后台等待，并将非空迟到结果写入 `lsp.diagnostic` 事件，注明文件可能再次变更，供界面展示和下一次模型请求读取。被后续编辑取代的结果不得归到旧编辑；自动检查之外仍可用 `LSP(operation=diagnostics)` 主动查询已有缓存。
 
-## 设计
+## 协议和限制
 
-### 管理器（`harness-extensions/src/lsp.rs`，与 mcp.rs 并列）
-
-- LSP 的 JSON-RPC over stdio 采用 Content-Length 帧格式，编解码手写为 tokio_util::codec 的 Decoder/Encoder；报文按 JSON 直通处理，不引入 `lsp-types` 等重型框架（请求构造与响应解析以 JSON 直通满足五件套语义，后续引入工作区编辑等复杂响应解析时再加）。
-- `LspConnection`：initialize 握手（60 秒超时）→ 请求/响应 id 匹配（并发请求各自 pending 表）→ 通知分发；`textDocument/publishDiagnostics` 推送按 URI 缓存到 `Mutex<BTreeMap<...>>`。
-- **URI 盘符大小写无关匹配**：rust-analyzer 回显的诊断 URI 会把 Windows 盘符规范化为小写（构造的 `file:///C:/...` 被回显为 `file:///c:/...`），按原样字符串匹配会导致推送缓存与等待全部落空。存储与查询统一经 `uri_key()` 做盘符大小写无关匹配；server 对此行为差异各自不同，客户端侧统一归一是正解。
-- `LspManager`：仿 `McpManager`——`RwLock<BTreeMap<(workspace_id, server_id), Arc<Connection>>>` + generation `CancellationToken`。`connect()` 泛型接受 AsyncRead/AsyncWrite 管道，进程创建留在 platform 沙箱（与 mcp.rs 模块注释同一设计口径：本模块只接收管道）；server 崩溃（stdio EOF）→ 连接移除，下次调用按新 generation 自动重启；`Drop` 全量 cancel，宿主退出杀掉全部 server。
-- 连接按 `(workspace_id, server_id)` 绑定，存活至 Runtime 结束（工作副本生命周期内 server 状态持续有效）。
-
-### 配置（settings KV）
-
-- 键 `lsp.servers.v1`：`Vec<LspServerConfig>`，字段 `id`/`command`/`args`/`extensions`（含 `initialization_options` 通用扩展字段）；键缺省时默认 `[{ id: "rust-analyzer", command: "rust-analyzer", args: [], extensions: ["rs"] }]`。
-- 类型定义放 `harness-contracts/src/lib.rs`（加 `specta::Type` 供桌面端 TS 导出），经 `Store::get/set` 读写（参考 orchestration `schedules()` 模式）。
-
-### 运行时接线（`harness-runtime/src/agent.rs`）
-
-- `Runtime` 增加 `lsp: Arc<LspManager>` 字段。
-- `builtin_tools()` 增加五个工具定义。参数约定：
-  - `path` 一律为工作副本相对路径（与 read/write 一致）；
-  - `line`/`character` 为 1-based（模型友好），内部转 LSP 0-based；
-  - `lsp_diagnostics`：`path`、`wait` 均可选；`path` 缺省返回全工作区缓存；`wait=true` 时等待**该文件首次诊断推送**后静默约 3 秒返回，未推送则最长等待 120 秒（rust-analyzer 冷启动需加载 std 源码与 build scripts，首个推送可能滞后 1 分钟以上，轮询重试是模型可见的兜底语义）；
-  - `lsp_symbols`：有 `path` 走 `textDocument/documentSymbol`，无 `path` 走 `workspace/symbol`（须给 `query`，按首个已配置语言服务器执行）。
-- `execute_tool()` 增加五个 match 分支，公共流程：按文件扩展名解析 server 配置 → 未运行则 `ShellService::spawn_stdio(root=工作副本, command, args, cancel)` 拉起并握手 → 文件同步（未打开则 didOpen；已打开且磁盘内容变化则 didChange 全量推送、version 递增）→ 发请求 → 结果 JSON 序列化为 content 字符串。单请求超时 60 秒，处于既有全局 180 秒工具超时内。
-- `requires_approval()` 豁免名单加入五个工具名。
-- server 启动失败（如 PATH 无 rust-analyzer）返回明确错误并提示经 `lsp.servers.v1` 配置。
-
-### 宿主 API（调试最小面）
-
-- 桌面 `src-tauri/src/commands.rs`：`lsp_status(workspace_id)`（各 server 运行态/打开文档数/诊断数）、`lsp_restart(workspace_id, server_id)`；`#[specta::specta]` 并登记 `builder()`。
-- CLI RPC dispatch：`lsp.status` / `lsp.restart` 对应方法。
-- 不做前端面板；工具调用卡片自然可见。服务器状态变更不新增持久事件类型。
-
-## 风险与约束
-
-1. rust-analyzer 在受限 token/Job 沙箱内 spawn cargo/rustc 正常（沙箱内 hover 与诊断均正常），沙箱兼容不构成约束。
-2. rust-analyzer 首次加载慢（需加载 std 源码与 build scripts，可达 1 分钟以上）——`wait` 等首次推送 + 静默检测与 120 秒上限兜底，模型轮询重试为可见语义。
-3. 非 Windows 平台 `spawn_stdio` 本就返回 UNSUPPORTED，LSP 工具将明确报错，与 shell 口径一致。
+- 服务器通过 stdio 进行 JSON-RPC，按 LSP Content-Length 帧收发；服务端 `publishDiagnostics` 按文件 URI 缓存，按需发送 `didOpen` / 全量 `didChange`。
+- `rs`、`ts`、`tsx`、`js`、`jsx`、`mjs`、`cjs`、`py`、`go`、`c`、`h`、`cpp`、`cc`、`hpp`、`java`、`cs` 有对应语言标识；其他扩展名使用 `plaintext`。映射不表示对应服务器已安装或经过兼容验证。
+- 无项目会话不启动语言服务器。
+- 服务器可能不发送版本或不在每次编辑后推送诊断；因此推送时间不能证明结果一定对应当前文件版本。诊断不替代构建和测试。
+- 当前 Windows stdio 启动器支持可执行程序；npm `.cmd` 包装器的直接启动未验证，应使用已验证的可执行程序及参数。非 Windows 支持以平台 stdio 实现为准。

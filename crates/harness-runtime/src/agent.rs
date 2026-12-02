@@ -176,6 +176,12 @@ pub struct Runtime {
     pub mcp: Arc<harness_extensions::mcp::McpManager>,
     pub mcp_config: crate::mcp_config::McpConfigService,
     pub lsp: Arc<harness_extensions::lsp::LspManager>,
+    lsp_gate: tokio::sync::Mutex<()>,
+    lsp_start_gates: LspStartGates,
+    lsp_start_cancellations: Mutex<HashMap<(String, String), CancellationToken>>,
+    lsp_pending_edits: Mutex<LspPendingEdits>,
+    lsp_generation: Mutex<CancellationToken>,
+    lsp_statuses: Mutex<HashMap<(String, String), LspStatusEntry>>,
     mcp_scopes: Mutex<HashMap<String, (String, String)>>,
     mcp_gate: tokio::sync::Mutex<()>,
     mcp_pending: Mutex<HashMap<(String, String), String>>,
@@ -263,6 +269,127 @@ struct McpPending<'a> {
 impl Drop for McpPending<'_> {
     fn drop(&mut self) {
         self.pending.lock().unwrap().remove(&self.key);
+    }
+}
+
+type LspStartGates = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+type LspEditKey = (String, String, String);
+type LspDiagnosticResult = AppResult<Option<(Value, Option<u64>)>>;
+#[derive(Clone)]
+enum LspEditUpdate {
+    Pending(u64),
+    Complete(u64, LspDiagnosticResult),
+}
+struct LspPendingEntry {
+    revision: u64,
+    updates: tokio::sync::watch::Sender<LspEditUpdate>,
+}
+#[derive(Default)]
+struct LspPendingEdits(HashMap<LspEditKey, LspPendingEntry>);
+impl LspPendingEdits {
+    fn enqueue(
+        &mut self,
+        key: &LspEditKey,
+    ) -> (bool, u64, tokio::sync::watch::Receiver<LspEditUpdate>) {
+        match self.0.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let item = entry.get_mut();
+                item.revision += 1;
+                item.updates
+                    .send_replace(LspEditUpdate::Pending(item.revision));
+                (false, item.revision, item.updates.subscribe())
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (updates, receiver) = tokio::sync::watch::channel(LspEditUpdate::Pending(0));
+                entry.insert(LspPendingEntry {
+                    revision: 0,
+                    updates,
+                });
+                (true, 0, receiver)
+            }
+        }
+    }
+    fn revision(&self, key: &LspEditKey) -> Option<u64> {
+        self.0.get(key).map(|item| item.revision)
+    }
+    fn finish_if_current(
+        &mut self,
+        key: &LspEditKey,
+        revision: u64,
+        result: LspDiagnosticResult,
+    ) -> bool {
+        if self.revision(key) == Some(revision) {
+            if let Some(entry) = self.0.remove(key) {
+                entry
+                    .updates
+                    .send_replace(LspEditUpdate::Complete(revision, result));
+            }
+            true
+        } else {
+            false
+        }
+    }
+    fn remove(&mut self, key: &LspEditKey) {
+        self.0.remove(key);
+    }
+}
+
+async fn wait_lsp_revision(
+    mut updates: tokio::sync::watch::Receiver<LspEditUpdate>,
+    revision: u64,
+) -> LspDiagnosticResult {
+    loop {
+        let update = updates.borrow_and_update().clone();
+        match update {
+            LspEditUpdate::Pending(current) if current > revision => {
+                return Err(AppError::new("LSP_SUPERSEDED", "诊断已被后续编辑取代"));
+            }
+            LspEditUpdate::Complete(current, result) if current == revision => return result,
+            LspEditUpdate::Complete(current, _) if current > revision => {
+                return Err(AppError::new("LSP_SUPERSEDED", "诊断已被后续编辑取代"));
+            }
+            _ => {}
+        }
+        if updates.changed().await.is_err() {
+            return Err(AppError::new("LSP", "诊断任务已结束"));
+        }
+    }
+}
+fn lsp_diagnostic_text(value: Value, version: Option<u64>, delayed: bool) -> Option<String> {
+    if !value.as_array().is_some_and(|items| !items.is_empty()) {
+        return None;
+    }
+    let output = lsp_text(value).ok()?;
+    let preview: String = output.chars().take(4000).collect();
+    let suffix = if output.chars().count() > 4000 {
+        "（诊断已截断）"
+    } else {
+        ""
+    };
+    let freshness = if delayed {
+        "延迟收到，文件可能已再次变更"
+    } else if version.is_some() {
+        "当前文件版本"
+    } else {
+        "服务器未提供文件版本，结果可能滞后"
+    };
+    Some(format!("LSP 诊断（{freshness}）：{preview}{suffix}"))
+}
+
+struct LspPendingGuard {
+    runtime: Arc<Runtime>,
+    key: LspEditKey,
+    armed: bool,
+}
+impl Drop for LspPendingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runtime
+                .lsp_pending_edits
+                .lock()
+                .unwrap()
+                .remove(&self.key);
+        }
     }
 }
 
@@ -355,6 +482,12 @@ impl Runtime {
             default_approval_policy: Mutex::new(None),
             mcp: Arc::new(harness_extensions::mcp::McpManager::new()),
             lsp: Arc::new(harness_extensions::lsp::LspManager::new()),
+            lsp_gate: tokio::sync::Mutex::new(()),
+            lsp_start_gates: Mutex::new(HashMap::new()),
+            lsp_start_cancellations: Mutex::new(HashMap::new()),
+            lsp_pending_edits: Mutex::new(LspPendingEdits::default()),
+            lsp_generation: Mutex::new(CancellationToken::new()),
+            lsp_statuses: Mutex::new(HashMap::new()),
             jobs: Default::default(),
             mcp_scopes: Mutex::new(HashMap::new()),
             mcp_gate: tokio::sync::Mutex::new(()),
@@ -1499,73 +1632,287 @@ impl Runtime {
         W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let info = self.workspaces.get(workspace)?;
-        let replica = PathBuf::from(&info.replica_path);
-        self.lsp
-            .connect(workspace, config, &replica, read, write)
-            .await
+        let exec = ExecContext {
+            root: PathBuf::from(&info.replica_path),
+            mode: ExecutionMode::Replica,
+            capability_id: workspace.to_owned(),
+            branch: None,
+        };
+        let scope = lsp_scope(workspace, &exec);
+        let connection = self
+            .lsp
+            .connect(&scope, config, &exec.root, read, write)
+            .await?;
+        self.lsp_statuses.lock().unwrap().insert(
+            (scope.clone(), config.id.clone()),
+            LspStatusEntry {
+                workspace_id: workspace.to_owned(),
+                server_id: config.id.clone(),
+                running: true,
+                documents: 0,
+                diagnostics: 0,
+                scope_id: Some(scope),
+                execution_root: Some(exec.root.to_string_lossy().into_owned()),
+                error: None,
+                state: "running".into(),
+            },
+        );
+        Ok(connection)
     }
     pub async fn lsp_status(&self) -> Vec<LspStatusEntry> {
-        self.lsp.status().await
+        let running = self.lsp.status().await;
+        let mut statuses = self.lsp_statuses.lock().unwrap().clone();
+        for entry in statuses.values_mut() {
+            entry.running = false;
+        }
+        for entry in running {
+            let scope = entry
+                .scope_id
+                .clone()
+                .unwrap_or_else(|| entry.workspace_id.clone());
+            let key = (scope, entry.server_id.clone());
+            if let Some(existing) = statuses.get_mut(&key) {
+                existing.running = entry.running;
+                existing.documents = entry.documents;
+                existing.diagnostics = entry.diagnostics;
+                existing.state = entry.state;
+            } else {
+                statuses.insert(key, entry);
+            }
+        }
+        statuses.into_values().collect()
     }
     /// Drop the server connection; the next LSP tool call respawns it from config.
     pub async fn lsp_restart(&self, workspace: &str, server_id: &str) -> AppResult<()> {
-        self.lsp.disconnect(workspace, server_id).await
+        let matching: Vec<_> = self
+            .lsp_statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((_, id), entry)| id == server_id && entry.workspace_id == workspace)
+            .map(|((scope, _), _)| scope.clone())
+            .collect();
+        match matching.as_slice() {
+            [scope] => self.lsp_restart_at(workspace, scope, server_id).await,
+            [] => Err(AppError::new("LSP_UNAVAILABLE", "语言服务器未连接")),
+            _ => Err(AppError::new(
+                "LSP_AMBIGUOUS",
+                "存在多个执行位置，请指定 scopeId",
+            )),
+        }
+    }
+    pub async fn lsp_restart_at(
+        &self,
+        workspace: &str,
+        scope: &str,
+        server_id: &str,
+    ) -> AppResult<()> {
+        let _guard = self.lsp_gate.lock().await;
+        let key = (scope.to_owned(), server_id.to_owned());
+        let belongs = self
+            .lsp_statuses
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|entry| entry.workspace_id == workspace);
+        if !belongs {
+            return Err(AppError::new(
+                "LSP_UNAVAILABLE",
+                "语言服务器不属于此工作区或已停止",
+            ));
+        }
+        if let Some(token) = self.lsp_start_cancellations.lock().unwrap().get(&key) {
+            token.cancel();
+        }
+        let _ = self.lsp.disconnect(scope, server_id).await;
+        self.lsp_statuses.lock().unwrap().remove(&key);
+        Ok(())
+    }
+    pub async fn lsp_settings_get(&self) -> AppResult<LspSettings> {
+        if let Some(value) = self.store.get("lsp.settings.v1").await? {
+            return serde_json::from_value(value)
+                .map_err(|e| AppError::new("LSP_CONFIG", e.to_string()));
+        }
+        let enabled = self
+            .store
+            .get("lsp.enabled.v1")
+            .await?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let servers = match self.store.get("lsp.servers.v1").await? {
+            Some(value) => serde_json::from_value(value).map_err(|e| {
+                AppError::new("LSP_CONFIG", format!("lsp.servers.v1 配置无效：{e}"))
+            })?,
+            None => LspServerConfig::default_servers(),
+        };
+        Ok(LspSettings { enabled, servers })
+    }
+    pub async fn lsp_settings_set(
+        &self,
+        enabled: bool,
+        servers: Vec<LspServerConfig>,
+    ) -> AppResult<()> {
+        let mut ids = HashSet::new();
+        for server in &servers {
+            if server.id.is_empty()
+                || server.id.len() > 100
+                || !server
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                || !ids.insert(&server.id)
+                || server.command.trim().is_empty()
+                || server
+                    .extensions
+                    .iter()
+                    .any(|ext| ext.is_empty() || ext.contains('.'))
+            {
+                return Err(AppError::new(
+                    "LSP_CONFIG",
+                    "服务器标识、命令或扩展名无效，或标识重复",
+                ));
+            }
+        }
+        self.lsp_generation.lock().unwrap().cancel();
+        let _guard = self.lsp_gate.lock().await;
+        self.lsp_generation.lock().unwrap().cancel();
+        *self.lsp_generation.lock().unwrap() = CancellationToken::new();
+        self.store
+            .set(
+                "lsp.settings.v1",
+                &json!({"enabled":enabled,"servers":servers}),
+            )
+            .await?;
+        self.lsp.disconnect_all().await;
+        self.lsp_statuses.lock().unwrap().clear();
+        Ok(())
+    }
+    pub async fn lsp_enabled(&self) -> AppResult<bool> {
+        Ok(self.lsp_settings_get().await?.enabled)
     }
     async fn lsp_servers(&self) -> AppResult<Vec<LspServerConfig>> {
-        match self.store.get("lsp.servers.v1").await? {
-            Some(value) => serde_json::from_value(value)
-                .map_err(|e| AppError::new("LSP_CONFIG", format!("lsp.servers.v1 配置无效：{e}"))),
-            None => Ok(LspServerConfig::default_servers()),
-        }
+        Ok(self.lsp_settings_get().await?.servers)
     }
     async fn ensure_running(
         &self,
         workspace: &str,
+        exec: &ExecContext,
         server: &LspServerConfig,
+        cancel: &CancellationToken,
     ) -> AppResult<Arc<harness_extensions::lsp::LspConnection>> {
-        if let Some(existing) = self.lsp.connection(workspace, &server.id).await {
-            return Ok(existing);
-        }
-        let info = self.workspaces.get(workspace)?;
-        // 直接模式与 worktree 模式不建隔离副本，沙箱 stdio 反推租约失败；v1 明确不支持。
-        if info.execution_mode != ExecutionMode::Replica {
-            return Err(AppError::new(
-                "UNSUPPORTED",
-                "直接/worktree 执行位置暂不支持生产模式启动语言服务器；可用 test seam 注册连接",
-            ));
-        }
-        let replica = PathBuf::from(&info.replica_path);
-        let child = ShellService::spawn_stdio(
-            &replica,
-            &server.command,
-            &server.args,
-            CancellationToken::new(),
-        )
-        .await
-        .map_err(|e| {
-            AppError::new(
-                e.code.clone(),
-                format!("{e}；可通过 settings 键 lsp.servers.v1 配置语言服务器"),
+        let scope = lsp_scope(workspace, exec);
+        let key = (scope.clone(), server.id.clone());
+        let start_gate = self
+            .lsp_start_gates
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let _start_guard = tokio::select! {
+            _ = cancel.cancelled() => return Err(AppError::new("CANCELLED", "LSP 请求已取消")),
+            guard = start_gate.lock() => guard,
+        };
+        let (generation, start_cancel) = {
+            let _guard = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::new("CANCELLED", "LSP 请求已取消")),
+                guard = self.lsp_gate.lock() => guard,
+            };
+            let current = self.lsp_settings_get().await?;
+            if !current.enabled {
+                return Err(AppError::new("LSP_DISABLED", "LSP 已关闭"));
+            }
+            if !current.servers.contains(server) {
+                return Err(AppError::new("LSP_CONFIG", "语言服务器配置已更改，请重试"));
+            }
+            if let Some(existing) = self.lsp.connection(&scope, &server.id).await {
+                return Ok(existing);
+            }
+            self.lsp_statuses.lock().unwrap().insert(
+                key.clone(),
+                LspStatusEntry {
+                    workspace_id: workspace.to_owned(),
+                    server_id: server.id.clone(),
+                    running: false,
+                    documents: 0,
+                    diagnostics: 0,
+                    scope_id: Some(scope.clone()),
+                    execution_root: Some(exec.root.to_string_lossy().into_owned()),
+                    error: None,
+                    state: "starting".into(),
+                },
+            );
+            let generation = self.lsp_generation.lock().unwrap().clone();
+            let start_cancel = CancellationToken::new();
+            self.lsp_start_cancellations
+                .lock()
+                .unwrap()
+                .insert(key.clone(), start_cancel.clone());
+            (generation, start_cancel)
+        };
+        let startup = async {
+            let child = ShellService::spawn_stdio_in(
+                &exec.root,
+                &exec.capability_id,
+                &server.command,
+                &server.args,
+                CancellationToken::new(),
+                exec.mode != ExecutionMode::Direct,
             )
-        })?;
-        let (read, write) = tokio::io::split(child);
-        self.lsp
-            .connect(workspace, server, &replica, read, write)
             .await
-            .map_err(|e| {
-                AppError::new(
-                    e.code.clone(),
-                    format!("{e}；可通过 settings 键 lsp.servers.v1 调整配置"),
-                )
-            })
+            .map_err(|e| AppError::new(e.code.clone(), format!("{e}；请检查 LSP 设置")))?;
+            let (read, write) = tokio::io::split(child);
+            self.lsp
+                .connect(&scope, server, &exec.root, read, write)
+                .await
+                .map_err(|e| AppError::new(e.code.clone(), format!("{e}；请检查 LSP 设置")))
+        };
+        let result = tokio::select! {
+            _ = cancel.cancelled() => Err(AppError::new("CANCELLED", "LSP 请求已取消")),
+            _ = start_cancel.cancelled() => Err(AppError::new("LSP_CANCELLED", "语言服务器已重置")),
+            _ = generation.cancelled() => Err(AppError::new("LSP_CANCELLED", "语言服务器配置已更改")),
+            result = startup => result,
+        };
+        let _guard = self.lsp_gate.lock().await;
+        self.lsp_start_cancellations.lock().unwrap().remove(&key);
+        if cancel.is_cancelled() {
+            if result.is_ok() {
+                let _ = self.lsp.disconnect(&scope, &server.id).await;
+            }
+            self.lsp_statuses.lock().unwrap().remove(&key);
+            return Err(AppError::new("CANCELLED", "LSP 请求已取消"));
+        }
+        if generation.is_cancelled() || start_cancel.is_cancelled() {
+            if result.is_ok() {
+                let _ = self.lsp.disconnect(&scope, &server.id).await;
+            }
+            return Err(AppError::new("LSP_CANCELLED", "语言服务器配置已更改"));
+        }
+        let entry = LspStatusEntry {
+            workspace_id: workspace.to_owned(),
+            server_id: server.id.clone(),
+            running: result.is_ok(),
+            documents: 0,
+            diagnostics: 0,
+            scope_id: Some(scope.clone()),
+            execution_root: Some(exec.root.to_string_lossy().into_owned()),
+            error: result.as_ref().err().map(ToString::to_string),
+            state: if result.is_ok() { "running" } else { "failed" }.into(),
+        };
+        self.lsp_statuses
+            .lock()
+            .unwrap()
+            .insert((scope, server.id.clone()), entry);
+        result
     }
     /// Resolve the configured server for a file extension, ensure it runs, and sync the file.
     async fn ensure_lsp(
         &self,
         workspace: &str,
-        root: &Path,
+        exec: &ExecContext,
         servers: &[LspServerConfig],
         path: &str,
+        cancel: &CancellationToken,
     ) -> AppResult<(Arc<harness_extensions::lsp::LspConnection>, String)> {
         let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         let server = servers
@@ -1583,9 +1930,9 @@ impl Runtime {
                     ),
                 )
             })?;
-        let connection = self.ensure_running(workspace, server).await?;
-        let text = harness_platform::read_file(root, path)?;
-        let uri = harness_extensions::lsp::file_uri(root, path)?;
+        let connection = self.ensure_running(workspace, exec, server, cancel).await?;
+        let text = harness_platform::read_file(&exec.root, path)?;
+        let uri = harness_extensions::lsp::file_uri(&exec.root, path)?;
         connection
             .sync_document(
                 &uri,
@@ -1599,36 +1946,50 @@ impl Runtime {
         &self,
         name: &str,
         workspace: &str,
-        root: &Path,
+        exec: &ExecContext,
         a: &Value,
         cancel: CancellationToken,
     ) -> AppResult<String> {
+        if workspace.is_empty() {
+            return Err(AppError::new("UNSUPPORTED", "无项目会话暂不支持语言服务器"));
+        }
+        if !self.lsp_enabled().await? {
+            return Err(AppError::new("LSP_DISABLED", "LSP 已关闭，可在设置中启用"));
+        }
         let servers = self.lsp_servers().await?;
         match name {
             "lsp_diagnostics" => {
                 let Some(path) = a["path"].as_str() else {
                     let mut all = Vec::new();
                     for server in &servers {
-                        if let Some(connection) = self.lsp.connection(workspace, &server.id).await {
+                        if let Some(connection) = self
+                            .lsp
+                            .connection(&lsp_scope(workspace, exec), &server.id)
+                            .await
+                        {
                             let value = connection.diagnostics(None).await;
                             if let Some(list) = value.as_array() {
                                 all.extend(list.iter().cloned());
                             }
                         }
                     }
-                    return serde_json::to_string(&Value::Array(all)).map_err(internal);
+                    return lsp_text(Value::Array(all));
                 };
-                let (connection, uri) = self.ensure_lsp(workspace, root, &servers, path).await?;
+                let (connection, uri) = self
+                    .ensure_lsp(workspace, exec, &servers, path, &cancel)
+                    .await?;
                 if a["wait"].as_bool().unwrap_or(false) {
                     connection
                         .wait_diagnostics(&uri, LSP_DIAGNOSTICS_IDLE, LSP_DIAGNOSTICS_CAP, &cancel)
                         .await?;
                 }
-                serde_json::to_string(&connection.diagnostics(Some(&uri)).await).map_err(internal)
+                lsp_text(connection.diagnostics(Some(&uri)).await)
             }
             "lsp_hover" | "lsp_definition" | "lsp_references" => {
                 let path = arg(a, "path")?;
-                let (connection, uri) = self.ensure_lsp(workspace, root, &servers, path).await?;
+                let (connection, uri) = self
+                    .ensure_lsp(workspace, exec, &servers, path, &cancel)
+                    .await?;
                 let mut params = json!({
                     "textDocument": {"uri": uri},
                     "position": {"line": lsp_position(a, "line")?, "character": lsp_position(a, "character")?}
@@ -1643,10 +2004,53 @@ impl Runtime {
                 };
                 lsp_text(connection.request(method, params, &cancel).await?)
             }
+            "lsp_implementation"
+            | "lsp_prepare_call_hierarchy"
+            | "lsp_incoming_calls"
+            | "lsp_outgoing_calls" => {
+                let path = arg(a, "path")?;
+                let (connection, uri) = self
+                    .ensure_lsp(workspace, exec, &servers, path, &cancel)
+                    .await?;
+                let params = json!({"textDocument":{"uri":uri}, "position":{"line":lsp_position(a,"line")?,"character":lsp_position(a,"character")?}});
+                if name == "lsp_implementation" {
+                    lsp_text(
+                        connection
+                            .request("textDocument/implementation", params, &cancel)
+                            .await?,
+                    )
+                } else {
+                    let items = connection
+                        .request("textDocument/prepareCallHierarchy", params, &cancel)
+                        .await?;
+                    if name == "lsp_prepare_call_hierarchy" {
+                        return lsp_text(items);
+                    }
+                    let Some(items) = items.as_array() else {
+                        return lsp_text(items);
+                    };
+                    let method = if name == "lsp_incoming_calls" {
+                        "callHierarchy/incomingCalls"
+                    } else {
+                        "callHierarchy/outgoingCalls"
+                    };
+                    let mut calls = Vec::new();
+                    for item in items {
+                        let result = connection
+                            .request(method, json!({"item":item}), &cancel)
+                            .await?;
+                        if let Some(entries) = result.as_array() {
+                            calls.extend(entries.iter().cloned());
+                        }
+                    }
+                    lsp_text(Value::Array(calls))
+                }
+            }
             "lsp_symbols" => {
                 if let Some(path) = a["path"].as_str() {
-                    let (connection, uri) =
-                        self.ensure_lsp(workspace, root, &servers, path).await?;
+                    let (connection, uri) = self
+                        .ensure_lsp(workspace, exec, &servers, path, &cancel)
+                        .await?;
                     lsp_text(
                         connection
                             .request(
@@ -1661,7 +2065,9 @@ impl Runtime {
                     let server = servers
                         .first()
                         .ok_or_else(|| AppError::new("LSP_NO_SERVER", "未配置任何语言服务器"))?;
-                    let connection = self.ensure_running(workspace, server).await?;
+                    let connection = self
+                        .ensure_running(workspace, exec, server, &cancel)
+                        .await?;
                     lsp_text(
                         connection
                             .request("workspace/symbol", json!({"query": query}), &cancel)
@@ -4318,11 +4724,44 @@ impl Runtime {
                     .call_scoped_mcp(&workspace, name, a.clone(), cancel)
                     .await;
             }
+            "LSP" => {
+                let operation = arg(a, "operation")?;
+                let name = match operation {
+                    "hover" => "lsp_hover",
+                    "goToDefinition" => "lsp_definition",
+                    "findReferences" => "lsp_references",
+                    "documentSymbol" | "workspaceSymbol" => "lsp_symbols",
+                    "goToImplementation" => "lsp_implementation",
+                    "prepareCallHierarchy" => "lsp_prepare_call_hierarchy",
+                    "incomingCalls" => "lsp_incoming_calls",
+                    "outgoingCalls" => "lsp_outgoing_calls",
+                    "diagnostics" => "lsp_diagnostics",
+                    _ => {
+                        return Err(AppError::new(
+                            "TOOL_ARGUMENTS",
+                            format!("不支持的 LSP 操作：{operation}"),
+                        ));
+                    }
+                };
+                let mut args = a.clone();
+                if operation != "workspaceSymbol" && !a["filePath"].is_null() {
+                    args["path"] = a["filePath"].clone();
+                }
+                return Ok(ToolResult {
+                    structured_content: None,
+                    content: self
+                        .execute_lsp_tool(name, &workspace, &exec, &args, cancel)
+                        .await?,
+                    is_error: false,
+                    diff: None,
+                    escalated: false,
+                });
+            }
             name if name.starts_with("lsp_") => {
                 return Ok(ToolResult {
                     structured_content: None,
                     content: self
-                        .execute_lsp_tool(name, &workspace, root, a, cancel)
+                        .execute_lsp_tool(name, &workspace, &exec, a, cancel)
                         .await?,
                     is_error: false,
                     diff: None,
@@ -4568,7 +5007,7 @@ impl Runtime {
     /// 结果结算：状态判定、后置钩子、溢出 blob 与 tool.result 事件落库（语义与既有串行路径一致）。
     #[allow(clippy::too_many_arguments)] // 结算需要调用、执行位置与取消上下文。
     async fn settle_call(
-        &self,
+        self: &Arc<Self>,
         call: &ToolCall,
         result: AppResult<ToolResult>,
         executed: bool,
@@ -4677,6 +5116,134 @@ impl Runtime {
                 }
             }
         }
+        let mut lsp_late_ready = None;
+        if executed
+            && !protected_failure
+            && !result.is_error
+            && !cancel.is_cancelled()
+            && !workspace.is_empty()
+            && matches!(call.name.as_str(), "write" | "edit")
+            && self.lsp_enabled().await.unwrap_or(false)
+            && let Some(path) = call.arguments["path"].as_str()
+        {
+            let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            let servers = self.lsp_servers().await.unwrap_or_default();
+            let server_id = servers
+                .iter()
+                .find(|server| {
+                    server
+                        .extensions
+                        .iter()
+                        .any(|ext| ext.eq_ignore_ascii_case(&extension))
+                })
+                .map(|server| server.id.clone());
+            if let Some(server_id) = server_id {
+                let identity = std::fs::canonicalize(exec.root.join(path))
+                    .map(|canonical| canonical.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| {
+                        let fallback = path.replace('\\', "/");
+                        if cfg!(windows) {
+                            fallback.to_lowercase()
+                        } else {
+                            fallback
+                        }
+                    });
+                let key = (lsp_scope(workspace, exec), server_id, identity);
+                let (start_worker, revision, updates) =
+                    self.lsp_pending_edits.lock().unwrap().enqueue(&key);
+                if start_worker {
+                    let runtime = self.clone();
+                    let workspace = workspace.to_owned();
+                    let exec = exec.clone();
+                    let path = path.to_owned();
+                    let mut worker_updates = updates.clone();
+                    tokio::spawn(async move {
+                        let mut pending_guard = LspPendingGuard {
+                            runtime: runtime.clone(),
+                            key: key.clone(),
+                            armed: true,
+                        };
+                        let cancellation = CancellationToken::new();
+                        loop {
+                            let revision = match worker_updates.borrow_and_update().clone() {
+                                LspEditUpdate::Pending(revision) => revision,
+                                LspEditUpdate::Complete(_, _) => return,
+                            };
+                            let attempt: Option<LspDiagnosticResult> = async {
+                                let servers = match runtime.lsp_servers().await { Ok(value) => value, Err(error) => return Some(Err(error)) };
+                                let since = std::time::Instant::now();
+                                let (connection, uri) = match runtime.ensure_lsp(&workspace, &exec, &servers, &path, &cancellation).await { Ok(value) => value, Err(error) => return Some(Err(error)) };
+                                let waiting = connection.diagnostics_since(&uri, since, std::time::Duration::from_secs(120), &cancellation);
+                                tokio::select! {
+                                    result = waiting => Some(result),
+                                    changed = worker_updates.changed() => if changed.is_ok() { None } else { Some(Err(AppError::new("LSP", "诊断任务已结束"))) },
+                                }
+                            }
+                            .await;
+                            let Some(attempt) = attempt else {
+                                continue;
+                            };
+                            let mut pending = runtime.lsp_pending_edits.lock().unwrap();
+                            let complete_revision = if attempt.is_err() {
+                                pending.revision(&key).unwrap_or(revision)
+                            } else {
+                                revision
+                            };
+                            if pending.finish_if_current(&key, complete_revision, attempt) {
+                                pending_guard.armed = false;
+                                return;
+                            }
+                        }
+                    });
+                }
+                let mut wait_for_revision = Box::pin(wait_lsp_revision(updates, revision));
+                let diagnostic = tokio::select! {
+                    _ = cancel.cancelled() => Err(()),
+                    result = tokio::time::timeout(std::time::Duration::from_millis(500), &mut wait_for_revision) => {
+                        match result {
+                            Ok(value) => Ok(value),
+                            Err(_) => {
+                                let (ready, ready_rx) = tokio::sync::oneshot::channel();
+                                lsp_late_ready = Some(ready);
+                                let runtime = self.clone();
+                                let event_session = session.to_owned();
+                                let event_path = path.to_owned();
+                                let event_call = call.id.clone();
+                                let event_cancel = cancel.clone();
+                                tokio::spawn(async move {
+                                    let result = tokio::select! { _ = event_cancel.cancelled() => return, value = &mut wait_for_revision => value };
+                                    if let Ok(Some((value, version))) = result
+                                        && let Some(content) = lsp_diagnostic_text(value, version, true)
+                                        && ready_rx.await.is_ok()
+                                        && !event_cancel.is_cancelled()
+                                    {
+                                        let content = format!("[编辑后语言服务器诊断：{event_path}] {content}");
+                                        let _ = runtime.append(&event_session, "lsp.diagnostic", json!({"content":content,"path":event_path,"callId":event_call})).await;
+                                    }
+                                });
+                                Err(())
+                            }
+                        }
+                    },
+                };
+                match diagnostic {
+                    Ok(Ok(Some((value, version)))) => {
+                        if let Some(content) = lsp_diagnostic_text(value, version, false) {
+                            result.content.push_str(&format!("\n{content}"));
+                        }
+                    }
+                    Ok(Ok(None)) => result.content.push_str("\nLSP 诊断尚未完成"),
+                    Ok(Err(error)) if error.code == "LSP_SUPERSEDED" => {
+                        result.content.push_str("\nLSP 诊断已被后续编辑取代。")
+                    }
+                    Ok(Err(error)) if error.code == "LSP_NO_SERVER" => {}
+                    Ok(Err(error)) => result
+                        .content
+                        .push_str(&format!("\nLSP 诊断暂不可用：{error}")),
+                    Err(_) => result.content.push_str("\nLSP 诊断尚未完成"),
+                }
+            }
+        }
         let mut content = result.content;
         let mut structured_content = result.structured_content;
         let mut structured_artifact = None;
@@ -4731,6 +5298,9 @@ impl Runtime {
             }),
         )
         .await?;
+        if let Some(ready) = lsp_late_ready {
+            let _ = ready.send(());
+        }
         Ok(contexts)
     }
     /// 压缩会话投影：清洗 replay/reasoning → 摘要请求 → 校验 → 落 `compaction.summary`。
@@ -4914,6 +5484,17 @@ fn arg<'a>(v: &'a Value, key: &str) -> AppResult<&'a str> {
 const LSP_DIAGNOSTICS_IDLE: std::time::Duration = std::time::Duration::from_secs(3);
 const LSP_DIAGNOSTICS_CAP: std::time::Duration = std::time::Duration::from_secs(120);
 /// Model-facing positions are 1-based; LSP is 0-based. Zero passes through unchanged.
+fn lsp_scope(workspace: &str, exec: &ExecContext) -> String {
+    let key = format!(
+        "{}\0{}\0{}\0{:?}",
+        workspace,
+        exec.root.display(),
+        exec.capability_id,
+        exec.mode
+    );
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).to_string()
+}
+
 fn lsp_position(v: &Value, key: &str) -> AppResult<u32> {
     let value = v[key]
         .as_u64()
@@ -4921,10 +5502,40 @@ fn lsp_position(v: &Value, key: &str) -> AppResult<u32> {
     u32::try_from(value.saturating_sub(1))
         .map_err(|_| AppError::new("TOOL_ARGUMENTS", format!("无效 {key}")))
 }
-fn lsp_text(result: Value) -> AppResult<String> {
+fn lsp_normalize_positions(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let is_range = ["start", "end"].iter().all(|key| {
+                object
+                    .get(*key)
+                    .is_some_and(|pos| pos["line"].is_u64() && pos["character"].is_u64())
+            });
+            if is_range {
+                for key in ["start", "end"] {
+                    for coordinate in ["line", "character"] {
+                        if let Some(number) = object[key][coordinate].as_u64() {
+                            object[key][coordinate] = json!(number.saturating_add(1));
+                        }
+                    }
+                }
+            }
+            for child in object.values_mut() {
+                lsp_normalize_positions(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                lsp_normalize_positions(item);
+            }
+        }
+        _ => {}
+    }
+}
+fn lsp_text(mut result: Value) -> AppResult<String> {
     if result.is_null() {
         Ok("无结果".into())
     } else {
+        lsp_normalize_positions(&mut result);
         serde_json::to_string(&result).map_err(internal)
     }
 }
@@ -5213,6 +5824,7 @@ fn requires_approval(name: &str) -> bool {
             | "read_artifact"
             | "list_files"
             | "search"
+            | "LSP"
             | "lsp_diagnostics"
             | "lsp_hover"
             | "lsp_definition"
@@ -5274,6 +5886,9 @@ fn workspace_context(
 pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
     let mut system = String::new();
     let mut history = Vec::new();
+    let mut pending_tools = HashSet::<String>::new();
+    let mut deferred_lsp = Vec::<String>::new();
+    let mut lsp_events = Vec::<(u64, String)>::new();
     for e in events {
         let content = || e.data["content"].as_str().unwrap_or("").to_owned();
         match e.kind.as_str() {
@@ -5319,22 +5934,59 @@ pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
                 content()
             ))),
             "plugin.context" | "hook.context" => history.push(ModelMessage::user(content())),
-            "assistant.message" => history.push(ModelMessage {
-                role: MessageRole::Assistant,
-                content: content(),
-                reasoning: e.data["reasoning"].as_str().unwrap_or("").into(),
-                tool_calls: serde_json::from_value(e.data["toolCalls"].clone()).unwrap_or_default(),
-                replay: serde_json::from_value(e.data["replay"].clone()).unwrap_or(None),
-                ..Default::default()
-            }),
-            "tool.result" => history.push(ModelMessage::tool(
-                e.data["callId"].as_str().unwrap_or(""),
-                content(),
-                e.data["isError"].as_bool().unwrap_or(false),
-            )),
+            "lsp.diagnostic" => {
+                if let Ok(seq) = e.seq.parse::<u64>() {
+                    lsp_events.push((seq, content()));
+                }
+                if pending_tools.is_empty() {
+                    history.push(ModelMessage::user(content()));
+                } else {
+                    deferred_lsp.push(content());
+                }
+            }
+            "assistant.message" => {
+                let tool_calls: Vec<ToolCall> =
+                    serde_json::from_value(e.data["toolCalls"].clone()).unwrap_or_default();
+                pending_tools.extend(tool_calls.iter().map(|call| call.id.clone()));
+                history.push(ModelMessage {
+                    role: MessageRole::Assistant,
+                    content: content(),
+                    reasoning: e.data["reasoning"].as_str().unwrap_or("").into(),
+                    tool_calls,
+                    replay: serde_json::from_value(e.data["replay"].clone()).unwrap_or(None),
+                    ..Default::default()
+                });
+            }
+            "tool.result" => {
+                let call_id = e.data["callId"].as_str().unwrap_or("");
+                history.push(ModelMessage::tool(
+                    call_id,
+                    content(),
+                    e.data["isError"].as_bool().unwrap_or(false),
+                ));
+                pending_tools.remove(call_id);
+                if pending_tools.is_empty() {
+                    history.extend(deferred_lsp.drain(..).map(ModelMessage::user));
+                }
+            }
             "compaction.summary" => {
                 history.clear();
+                pending_tools.clear();
+                deferred_lsp.clear();
                 history.push(ModelMessage::user(content()));
+                if let Some(through) = e.data["throughSeq"]
+                    .as_str()
+                    .and_then(|value| value.parse::<u64>().ok())
+                {
+                    lsp_events.retain(|(seq, _)| *seq > through);
+                    history.extend(
+                        lsp_events
+                            .iter()
+                            .map(|(_, text)| ModelMessage::user(text.clone())),
+                    );
+                } else {
+                    lsp_events.clear();
+                }
             }
             _ => {}
         }
@@ -5467,34 +6119,10 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             &["sessionId"],
         ),
         def(
-            "lsp_diagnostics",
-            "查询语言服务器诊断；path缺省返回全工作区缓存，wait=true时等待诊断推送并静默约3秒（冷启动首次分析可能无结果，可稍后重试）",
-            json!({"path":s,"wait":{"type":"boolean"}}),
-            &[],
-        ),
-        def(
-            "lsp_hover",
-            "查询语言服务器悬停信息（类型签名与文档）；line/character为1-based",
-            json!({"path":s,"line":{"type":"integer","minimum":1},"character":{"type":"integer","minimum":1}}),
-            &["path", "line", "character"],
-        ),
-        def(
-            "lsp_definition",
-            "查询符号定义位置；line/character为1-based",
-            json!({"path":s,"line":{"type":"integer","minimum":1},"character":{"type":"integer","minimum":1}}),
-            &["path", "line", "character"],
-        ),
-        def(
-            "lsp_references",
-            "查找符号全部引用；line/character为1-based",
-            json!({"path":s,"line":{"type":"integer","minimum":1},"character":{"type":"integer","minimum":1},"includeDeclaration":{"type":"boolean"}}),
-            &["path", "line", "character"],
-        ),
-        def(
-            "lsp_symbols",
-            "文档符号（给path）或工作区符号搜索（给query，按首个已配置语言服务器执行）",
-            json!({"path":s,"query":s}),
-            &[],
+            "LSP",
+            "使用语言服务器导航源码或查询诊断。operation 为 goToDefinition、findReferences、hover、documentSymbol、workspaceSymbol、goToImplementation、prepareCallHierarchy、incomingCalls、outgoingCalls 或 diagnostics；filePath 为项目相对路径，line 和 character 及返回位置均从 1 开始；workspaceSymbol 需要 query。",
+            json!({"operation":{"type":"string","enum":["goToDefinition","findReferences","hover","documentSymbol","workspaceSymbol","goToImplementation","prepareCallHierarchy","incomingCalls","outgoingCalls","diagnostics"]},"filePath":s,"line":{"type":"integer","minimum":1},"character":{"type":"integer","minimum":1},"query":s,"includeDeclaration":{"type":"boolean"},"wait":{"type":"boolean"}}),
+            &["operation"],
         ),
     ]
 }
@@ -5537,5 +6165,46 @@ impl HostPolicy for ReplicaHost {
     fn write_file(&self, _: &str, root: &Path, path: &str, contents: &str) -> AppResult<()> {
         let _mutation = FILE_MUTATION.lock().unwrap();
         harness_platform::write_file(root, path, contents)
+    }
+}
+
+#[cfg(test)]
+mod lsp_scope_tests {
+    use super::*;
+    #[test]
+    fn pending_edits_coalesce_and_new_changes_are_processed_before_removal() {
+        let mut pending = LspPendingEdits::default();
+        let key = (
+            "scope".to_string(),
+            "server".to_string(),
+            "a.rs".to_string(),
+        );
+        let (first, _, _) = pending.enqueue(&key);
+        assert!(first);
+        let (first, revision, _) = pending.enqueue(&key);
+        assert!(!first);
+        let (first, _, _) = pending.enqueue(&key);
+        assert!(!first);
+        assert!(!pending.finish_if_current(&key, revision, Ok(None)));
+        let latest = pending.revision(&key).unwrap();
+        assert!(pending.finish_if_current(&key, latest, Ok(None)));
+        assert!(pending.enqueue(&key).0);
+    }
+    #[test]
+    fn replica_connections_are_separated_when_execution_roots_differ() {
+        let first = ExecContext {
+            root: PathBuf::from("C:/first"),
+            mode: ExecutionMode::Replica,
+            capability_id: "workspace".into(),
+            branch: None,
+        };
+        let second = ExecContext {
+            root: PathBuf::from("C:/second"),
+            ..first.clone()
+        };
+        assert_ne!(
+            lsp_scope("workspace", &first),
+            lsp_scope("workspace", &second)
+        );
     }
 }
