@@ -6125,3 +6125,34 @@ body,
 .mcp-editor .mcp-enabled input {
   width: auto;
 }
+
+/* 语言服务器配置 */
+.lsp-panel .lsp-editor {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.lsp-panel .lsp-json-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.lsp-panel textarea {
+  width: 100%;
+  min-height: 80px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  resize: vertical;
+  color: var(--text);
+  background: var(--surface);
+  font-family: monospace;
+  font-size: 12px;
+}
+.lsp-panel .settings-example-item input {
+  flex: 1;
+  min-width: 0;
+}

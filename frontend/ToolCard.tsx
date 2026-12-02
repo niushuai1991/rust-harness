@@ -73,6 +73,7 @@ const TOOL_META: Record<string, { label: string; icon: LucideIcon }> = {
   browser_screenshot: { label: "截取屏幕", icon: Camera },
   browser_evaluate: { label: "执行脚本", icon: Code },
   browser_close: { label: "关闭浏览器", icon: Globe },
+  LSP: { label: "代码语义查询", icon: Stethoscope },
   lsp_diagnostics: { label: "诊断查询", icon: Stethoscope },
   lsp_hover: { label: "悬停信息", icon: Stethoscope },
   lsp_definition: { label: "定义位置", icon: Stethoscope },

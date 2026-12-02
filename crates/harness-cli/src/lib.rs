@@ -396,6 +396,25 @@ pub async fn dispatch(runtime: Arc<Runtime>, method: &str, p: Value) -> AppResul
             }
             Value::Null
         }
+        "lsp.settings.get" => json!(runtime.lsp_settings_get().await?),
+        "lsp.settings.set" => {
+            let enabled = p["enabled"]
+                .as_bool()
+                .ok_or_else(|| AppError::new("INVALID_PARAMS", "enabled"))?;
+            let servers = serde_json::from_value(p["servers"].clone()).map_err(err)?;
+            runtime.lsp_settings_set(enabled, servers).await?;
+            Value::Null
+        }
+        "lsp.restart.at" => {
+            runtime
+                .lsp_restart_at(
+                    field(&p, "workspaceId")?,
+                    field(&p, "scopeId")?,
+                    field(&p, "serverId")?,
+                )
+                .await?;
+            Value::Null
+        }
         "lsp.status" => {
             let all = runtime.lsp_status().await;
             match p.get("workspaceId").and_then(Value::as_str) {

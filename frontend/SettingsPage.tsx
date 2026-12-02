@@ -26,6 +26,7 @@ import { ModelPanel } from "./ModelPanel";
 import { AboutPanel } from "./AboutPanel";
 import { McpPanel } from "./McpPanel";
 import { HookSettingsPanel } from "./HookSettingsPanel";
+import { LspPanel } from "./LspPanel";
 
 export type SettingsPanelId = "presets" | "skills" | "plugins";
 type SettingsSectionId =
@@ -35,6 +36,7 @@ type SettingsSectionId =
   | "performance"
   | "models"
   | "mcp"
+  | "lsp"
   | "hooks"
   | "about";
 
@@ -101,6 +103,14 @@ const ITEMS: SettingsItem[] = [
     icon: Plug,
   },
   {
+    id: "lsp",
+    title: "LSP 配置",
+    description: "管理语言服务器、自动诊断和运行状态。",
+    summary: "语言服务器与诊断",
+    group: "扩展与安全",
+    icon: Plug,
+  },
+  {
     id: "hooks",
     title: "Agent Hooks",
     description: "选择兼容模式，添加并审核当前项目的命令 Hook。",
@@ -133,6 +143,7 @@ const INTRO: Record<SettingsCategoryId, string> = {
     "工具并发调度、上下文自动压缩与 HTTP 连接复用均可独立开关；调整立即生效，下一回合起生效。",
   plugins: "集中查看本地插件及其声明与授权的权限范围。",
   mcp: "管理全局和当前项目的 MCP 服务器及会话连接。",
+  lsp: "启用代码语义导航和编辑后的自动诊断，管理语言服务器配置。",
   hooks: "查看用户和项目配置中的 Hook，并管理当前会话执行目录中的项目 Hook。",
   models: "管理模型供应商、凭据和模型目录；API 密钥只保存在系统凭据管理器中。",
   archive: "归档后的会话不会出现在任务列表里，但仍保留在本机；在这里按项目查看并恢复。",
@@ -418,6 +429,7 @@ function SettingsCategory({
         item.id !== "performance" &&
         item.id !== "models" &&
         item.id !== "mcp" &&
+        item.id !== "lsp" &&
         item.id !== "hooks" &&
         item.id !== "about" && (
           <div className="settings-preview-notice">
@@ -436,6 +448,7 @@ function SettingsCategory({
       )}
       {item.id === "performance" && <PerformancePanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
+      {item.id === "lsp" && <LspPanel workspaceId={workspaceId} />}
       {item.id === "hooks" && (
         <HookSettingsPanel
           workspaces={workspaces}

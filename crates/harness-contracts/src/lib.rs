@@ -1241,6 +1241,13 @@ impl LspServerConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LspSettings {
+    pub enabled: bool,
+    pub servers: Vec<LspServerConfig>,
+}
+
 /// Runtime state of one language server connection, for host status queries.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1250,6 +1257,10 @@ pub struct LspStatusEntry {
     pub running: bool,
     pub documents: u32,
     pub diagnostics: u32,
+    pub scope_id: Option<String>,
+    pub execution_root: Option<String>,
+    pub error: Option<String>,
+    pub state: String,
 }
 
 /// Latest todo/plan/goal entry of one session for the desktop overview panel.
