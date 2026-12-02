@@ -114,3 +114,41 @@ it("实际样式下审批和拒绝入口可见", async () => {
   expect(within(approval).getByRole("button", { name: "批准此次操作" })).toBeVisible();
   expect(within(approval).getByRole("button", { name: "拒绝" })).toBeVisible();
 });
+
+it("实际样式下输入框加号、后台任务、子代理图标同组靠左，其余控件靠右", async () => {
+  render(<App />);
+  await screen.findByText("会话 A");
+  // 草稿态：加号与子代理已在同一图标组，后台任务入口不渲染。
+  const draftTools = screen
+    .getByRole("button", { name: "添加内容" })
+    .closest<HTMLElement>(".composer-tools");
+  expect(draftTools).not.toBeNull();
+  expect(within(draftTools!).getByRole("button", { name: "子代理" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "运行中后台任务" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("会话 A").closest("button")!);
+  await screen.findByText("内容 a");
+  const bottom = document.querySelector<HTMLElement>(".composer-bottom")!;
+  const tools = screen
+    .getByRole("button", { name: "添加内容" })
+    .closest<HTMLElement>(".composer-tools")!;
+  expect(tools.parentElement).toBe(bottom);
+  expect(bottom.firstElementChild).toBe(tools);
+  // 组内从左到右：加号、后台任务、子代理。
+  const plus = within(tools).getByRole("button", { name: "添加内容" });
+  const jobs = within(tools).getByRole("button", { name: "运行中后台任务" });
+  const subagent = within(tools).getByRole("button", { name: "子代理" });
+  expect(plus.compareDocumentPosition(jobs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(jobs.compareDocumentPosition(subagent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(getComputedStyle(tools).display).toBe("flex");
+  // 模型选择、用量环与发送按钮归入右侧控件组，以自动左外边距靠右；窄到放不下时整组换行，不溢出输入框。
+  const right = within(bottom)
+    .getByLabelText("权限模式")
+    .closest<HTMLElement>(".composer-bottom-right");
+  expect(right).not.toBeNull();
+  expect(right!.parentElement).toBe(bottom);
+  expect(bottom.lastElementChild).toBe(right);
+  expect(within(right!).getByRole("button", { name: "发送消息" })).toBeInTheDocument();
+  expect(right!.querySelector(".usage-ring-wrap")).not.toBeNull();
+  expect(getComputedStyle(right!).marginLeft).toBe("auto");
+  expect(getComputedStyle(bottom).flexWrap).toBe("wrap");
+});

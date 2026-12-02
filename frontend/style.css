@@ -519,9 +519,23 @@ h1 {
 }
 .composer-bottom {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   margin-top: 10px;
+}
+/* 左侧图标组：加号、目标、后台任务、子代理紧挨着靠左。 */
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+/* 右侧控件组：以自动左外边距占满剩余空间靠右；窄到放不下时整组换到下一行，不溢出输入框。 */
+.composer-bottom-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
 }
 .model-select {
   display: flex;
