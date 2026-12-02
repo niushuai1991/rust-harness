@@ -2625,226 +2625,241 @@ export default function App() {
               </div>
             )}
             <div className="composer-bottom">
-              <div className="composer-plus-wrap">
-                <button
-                  type="button"
-                  className="composer-plus"
-                  aria-label="添加内容"
-                  aria-haspopup="menu"
-                  aria-expanded={plusOpen}
-                  disabled={(!sessionId && !drafting) || sessionCreating}
-                  onClick={() => setPlusOpen((v) => !v)}
-                >
-                  <Plus size={17} />
-                </button>
-                {plusOpen && (
-                  <div className="plus-menu" role="menu" aria-label="添加内容">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={!sessionId || importing || attachments.length >= 20}
-                      onClick={() => {
-                        setPlusOpen(false);
-                        void addAttachment();
-                      }}
-                    >
-                      <Paperclip size={15} />
-                      <span>
-                        <strong>附件</strong>
-                        <small>选择本地文件，随消息发送（最多 20 MiB）</small>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={
-                        !!sessionId &&
-                        (planState.id !== sessionId || planState.enabled === null || planState.busy)
-                      }
-                      onClick={() => {
-                        setPlusOpen(false);
-                        if (!sessionId) {
-                          setDraftPlan(true);
-                          setNotice("草稿将在发送时启用计划模式。");
-                        } else if (
-                          planState.id === sessionId &&
-                          planState.enabled === false &&
-                          !planState.busy
-                        )
-                          void setPlanMode(sessionId, true);
-                      }}
-                    >
-                      <ListTodo size={15} />
-                      <span>
-                        <strong>进入计划模式</strong>
-                        <small>为当前会话启用计划模式</small>
-                      </span>
-                    </button>
-                    <button type="button" role="menuitem" onClick={() => insertPlusCommand("goal")}>
-                      <Target size={15} />
-                      <span>
-                        <strong>目标</strong>
-                        <small>插入 /goal，为本会话设定一个目标</small>
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
-              {goalPending && (
-                <button
-                  type="button"
-                  className="composer-goal"
-                  aria-label="目标模式"
-                  title="目标模式：下一条发送的消息将作为本会话目标（点击取消）"
-                  onClick={() => {
-                    setGoalPending(false);
-                    setNotice("");
-                  }}
-                >
-                  <Goal size={17} />
-                </button>
-              )}
-              {sessionId && (
-                <div className="composer-jobs-wrap">
+              <div className="composer-tools">
+                <div className="composer-plus-wrap">
                   <button
                     type="button"
-                    className="composer-jobs"
-                    aria-label="运行中后台任务"
-                    title="运行中后台任务：后台 Shell 与已运行时长"
-                    aria-haspopup="dialog"
-                    aria-controls="jobs-popover"
-                    aria-expanded={jobsOpen}
-                    onClick={() => setJobsOpen((v) => !v)}
+                    className="composer-plus"
+                    aria-label="添加内容"
+                    aria-haspopup="menu"
+                    aria-expanded={plusOpen}
+                    disabled={(!sessionId && !drafting) || sessionCreating}
+                    onClick={() => setPlusOpen((v) => !v)}
                   >
-                    <Terminal size={17} />
-                    {taskCount > 0 && (
-                      <span className="subagent-count">{taskCount > 9 ? "9+" : taskCount}</span>
+                    <Plus size={17} />
+                  </button>
+                  {plusOpen && (
+                    <div className="plus-menu" role="menu" aria-label="添加内容">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={!sessionId || importing || attachments.length >= 20}
+                        onClick={() => {
+                          setPlusOpen(false);
+                          void addAttachment();
+                        }}
+                      >
+                        <Paperclip size={15} />
+                        <span>
+                          <strong>附件</strong>
+                          <small>选择本地文件，随消息发送（最多 20 MiB）</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={
+                          !!sessionId &&
+                          (planState.id !== sessionId ||
+                            planState.enabled === null ||
+                            planState.busy)
+                        }
+                        onClick={() => {
+                          setPlusOpen(false);
+                          if (!sessionId) {
+                            setDraftPlan(true);
+                            setNotice("草稿将在发送时启用计划模式。");
+                          } else if (
+                            planState.id === sessionId &&
+                            planState.enabled === false &&
+                            !planState.busy
+                          )
+                            void setPlanMode(sessionId, true);
+                        }}
+                      >
+                        <ListTodo size={15} />
+                        <span>
+                          <strong>进入计划模式</strong>
+                          <small>为当前会话启用计划模式</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => insertPlusCommand("goal")}
+                      >
+                        <Target size={15} />
+                        <span>
+                          <strong>目标</strong>
+                          <small>插入 /goal，为本会话设定一个目标</small>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {goalPending && (
+                  <button
+                    type="button"
+                    className="composer-goal"
+                    aria-label="目标模式"
+                    title="目标模式：下一条发送的消息将作为本会话目标（点击取消）"
+                    onClick={() => {
+                      setGoalPending(false);
+                      setNotice("");
+                    }}
+                  >
+                    <Goal size={17} />
+                  </button>
+                )}
+                {sessionId && (
+                  <div className="composer-jobs-wrap">
+                    <button
+                      type="button"
+                      className="composer-jobs"
+                      aria-label="运行中后台任务"
+                      title="运行中后台任务：后台 Shell 与已运行时长"
+                      aria-haspopup="dialog"
+                      aria-controls="jobs-popover"
+                      aria-expanded={jobsOpen}
+                      onClick={() => setJobsOpen((v) => !v)}
+                    >
+                      <Terminal size={17} />
+                      {taskCount > 0 && (
+                        <span className="subagent-count">{taskCount > 9 ? "9+" : taskCount}</span>
+                      )}
+                    </button>
+                    {jobsOpen && (
+                      <ComposerJobsPanel sessionId={sessionId} onClose={() => setJobsOpen(false)} />
+                    )}
+                  </div>
+                )}
+                <div className="composer-subagent-wrap">
+                  <button
+                    type="button"
+                    className="composer-subagent"
+                    aria-label="子代理"
+                    title="子代理"
+                    aria-haspopup="dialog"
+                    aria-controls="subagent-popover"
+                    aria-expanded={subagentOpen}
+                    disabled={!panelWorkspaceId}
+                    onClick={() => setSubagentOpen((v) => !v)}
+                  >
+                    <Bot size={17} />
+                    {runningSubagentCount > 0 && (
+                      <span className="subagent-count">
+                        {runningSubagentCount > 9 ? "9+" : runningSubagentCount}
+                      </span>
                     )}
                   </button>
-                  {jobsOpen && (
-                    <ComposerJobsPanel sessionId={sessionId} onClose={() => setJobsOpen(false)} />
+                  {subagentOpen && (
+                    <SubagentPanel
+                      sessions={subagentSessions}
+                      activeIds={activeIds}
+                      sideIds={sideSessionIds}
+                      onOpen={(s) => {
+                        if (sideSessionIds.has(s.id)) {
+                          openSideChat(s.id, sessionId);
+                          setSubagentOpen(false);
+                          return;
+                        }
+                        void openFromSidebar(s);
+                      }}
+                      onCancel={(id) => void cancelSubagent(id)}
+                      onClose={() => setSubagentOpen(false)}
+                    />
                   )}
                 </div>
-              )}
-              <div className="composer-subagent-wrap">
-                <button
-                  type="button"
-                  className="composer-subagent"
-                  aria-label="子代理"
-                  title="子代理"
-                  aria-haspopup="dialog"
-                  aria-controls="subagent-popover"
-                  aria-expanded={subagentOpen}
-                  disabled={!panelWorkspaceId}
-                  onClick={() => setSubagentOpen((v) => !v)}
-                >
-                  <Bot size={17} />
-                  {runningSubagentCount > 0 && (
-                    <span className="subagent-count">
-                      {runningSubagentCount > 9 ? "9+" : runningSubagentCount}
-                    </span>
-                  )}
-                </button>
-                {subagentOpen && (
-                  <SubagentPanel
-                    sessions={subagentSessions}
-                    activeIds={activeIds}
-                    sideIds={sideSessionIds}
-                    onOpen={(s) => {
-                      if (sideSessionIds.has(s.id)) {
-                        openSideChat(s.id, sessionId);
-                        setSubagentOpen(false);
-                        return;
-                      }
-                      void openFromSidebar(s);
-                    }}
-                    onCancel={(id) => void cancelSubagent(id)}
-                    onClose={() => setSubagentOpen(false)}
-                  />
-                )}
               </div>
-              <div className="model-select">
-                <button
-                  type="button"
-                  className="plan-mode-chip"
-                  aria-label="计划模式"
-                  aria-pressed={
-                    sessionId && planState.id === sessionId && planState.enabled !== null
-                      ? planState.enabled
-                      : undefined
-                  }
-                  disabled={
-                    sessionCreating ||
-                    !!running[sessionId] ||
-                    (!sessionId && !drafting) ||
-                    (!!sessionId &&
-                      (planState.id !== sessionId || planState.enabled === null || planState.busy))
-                  }
-                  onClick={() => void togglePlanMode()}
-                >
-                  {!sessionId
-                    ? draftPlan
-                      ? "计划模式（草稿待启用）"
-                      : "计划模式（草稿）"
-                    : planState.id !== sessionId || planState.enabled === null
-                      ? "计划模式（未知）"
-                      : planState.enabled
-                        ? "计划模式：已开启"
-                        : "计划模式：已关闭"}
-                </button>
-                <div className="mode-select">
-                  <select
-                    aria-label="权限模式"
-                    value={sessionId ? approvalModeForSession(sessionId) : approvalMode}
-                    onChange={(e) => chooseApprovalMode(e.target.value as ApprovalPolicy)}
+              <div className="composer-bottom-right">
+                <div className="model-select">
+                  <button
+                    type="button"
+                    className="plan-mode-chip"
+                    aria-label="计划模式"
+                    aria-pressed={
+                      sessionId && planState.id === sessionId && planState.enabled !== null
+                        ? planState.enabled
+                        : undefined
+                    }
+                    disabled={
+                      sessionCreating ||
+                      !!running[sessionId] ||
+                      (!sessionId && !drafting) ||
+                      (!!sessionId &&
+                        (planState.id !== sessionId ||
+                          planState.enabled === null ||
+                          planState.busy))
+                    }
+                    onClick={() => void togglePlanMode()}
                   >
-                    {APPROVAL_MODES.map((m) => (
-                      <option key={m.value} value={m.value} title={m.description}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
+                    {!sessionId
+                      ? draftPlan
+                        ? "计划模式（草稿待启用）"
+                        : "计划模式（草稿）"
+                      : planState.id !== sessionId || planState.enabled === null
+                        ? "计划模式（未知）"
+                        : planState.enabled
+                          ? "计划模式：已开启"
+                          : "计划模式：已关闭"}
+                  </button>
+                  <div className="mode-select">
+                    <select
+                      aria-label="权限模式"
+                      value={sessionId ? approvalModeForSession(sessionId) : approvalMode}
+                      onChange={(e) => chooseApprovalMode(e.target.value as ApprovalPolicy)}
+                    >
+                      {APPROVAL_MODES.map((m) => (
+                        <option key={m.value} value={m.value} title={m.description}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <ModelSelect
+                    models={models}
+                    providers={providers}
+                    modelId={modelId}
+                    effort={effort}
+                    open={modelMenuOpen}
+                    onOpenChange={setModelMenuOpen}
+                    onPickModel={chooseModel}
+                    onPickEffort={chooseEffort}
+                    onOpenManage={() => openSettings("models")}
+                  />
                 </div>
-                <ModelSelect
+                <UsageRing
                   models={models}
                   providers={providers}
                   modelId={modelId}
-                  effort={effort}
-                  open={modelMenuOpen}
-                  onOpenChange={setModelMenuOpen}
-                  onPickModel={chooseModel}
-                  onPickEffort={chooseEffort}
-                  onOpenManage={() => openSettings("models")}
+                  sessionId={sessionId}
                 />
-              </div>
-              <UsageRing
-                models={models}
-                providers={providers}
-                modelId={modelId}
-                sessionId={sessionId}
-              />
-              <div className="send-controls">
-                {isRunning && !currentQuestion && (
-                  <button type="button" className="send" aria-label="取消生成" onClick={cancel}>
-                    <Square size={16} />
+                <div className="send-controls">
+                  {isRunning && !currentQuestion && (
+                    <button type="button" className="send" aria-label="取消生成" onClick={cancel}>
+                      <Square size={16} />
+                    </button>
+                  )}
+                  <button
+                    className="send"
+                    type="submit"
+                    aria-label={canResume ? "继续任务" : "发送消息"}
+                    title={canResume ? "继续任务" : undefined}
+                    disabled={
+                      sessionCreating ||
+                      importing ||
+                      planState.busy ||
+                      (!canResume &&
+                        !composerText.trim() &&
+                        !attachments.length &&
+                        !quotes.length) ||
+                      (!sessionId && (!drafting || draftWorkspaceId === null)) ||
+                      (!modelId && !/^\/plan\s*$/.test(composerText.trim()))
+                    }
+                  >
+                    {canResume ? <Send size={19} /> : <ArrowUp size={19} />}
                   </button>
-                )}
-                <button
-                  className="send"
-                  type="submit"
-                  aria-label={canResume ? "继续任务" : "发送消息"}
-                  title={canResume ? "继续任务" : undefined}
-                  disabled={
-                    sessionCreating ||
-                    importing ||
-                    planState.busy ||
-                    (!canResume && !composerText.trim() && !attachments.length && !quotes.length) ||
-                    (!sessionId && (!drafting || draftWorkspaceId === null)) ||
-                    (!modelId && !/^\/plan\s*$/.test(composerText.trim()))
-                  }
-                >
-                  {canResume ? <Send size={19} /> : <ArrowUp size={19} />}
-                </button>
+                </div>
               </div>
             </div>
           </form>

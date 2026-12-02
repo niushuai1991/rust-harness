@@ -4281,7 +4281,15 @@ describe("斜杠命令补全", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(mocks.send).not.toHaveBeenCalled();
     expect(input).toHaveValue("");
-    expect(screen.getByRole("button", { name: "目标模式" })).toBeInTheDocument();
+    const goal = screen.getByRole("button", { name: "目标模式" });
+    expect(goal).toBeInTheDocument();
+    // 目标图标与加号、后台任务、子代理同组靠左，排在加号与后台任务之间。
+    const tools = goal.closest<HTMLElement>(".composer-tools");
+    expect(tools).not.toBeNull();
+    const plus = within(tools!).getByRole("button", { name: "添加内容" });
+    const jobs = within(tools!).getByRole("button", { name: "运行中后台任务" });
+    expect(plus.compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(goal.compareDocumentPosition(jobs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it("目标模式下发送的消息展开为预置提示词，发送后目标图标消失", async () => {
     mocks.send.mockResolvedValue(undefined);
