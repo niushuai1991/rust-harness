@@ -349,6 +349,8 @@ export default function App() {
   const sessionRenameDialogId = useRef(0),
     sessionRenameSaving = useRef(new Set<string>());
   const [pluginRevision, setPluginRevision] = useState(0);
+  // 草稿态暂存附件（宿主路径，仅内存）：会话尚未创建时先收集文件，发送首条消息创建会话后统一导入。
+  const [draftAttachments, setDraftAttachments] = useState<{ path: string; name: string }[]>([]);
   const [attachments, setAttachments] = useState<ArtifactMetadata[]>([]),
     [importing, setImporting] = useState(false);
   // 消息引用：发送前暂存的选中文字，随消息发给模型（<quote> 标签），UI 上不可编辑只能删除。
@@ -484,6 +486,7 @@ export default function App() {
     attachmentEpoch.current++;
     setAttachments([]);
     setImporting(false);
+    setDraftAttachments([]);
   }, [sessionId, workspaceId]);
   // 切换工作区时重置右侧面板（预览路径与视图归属工作区，避免串状态）。
   useEffect(() => {
@@ -1262,7 +1265,33 @@ export default function App() {
     const id = sessionId,
       workspace = workspaceId,
       epoch = attachmentEpoch.current;
-    if (!id || importing) return;
+    // 草稿态：artifact_import 需要已存在的会话，这里只暂存宿主路径（仅内存），
+    // 发送首条消息创建会话后由 submit 统一导入；导入时才校验大小与可读性。
+    if (!id) {
+      if (!drafting || importing) return;
+      const current = () =>
+        epoch === attachmentEpoch.current &&
+        activeSessionId.current === id &&
+        activeWorkspaceId.current === workspace;
+      setImporting(true);
+      try {
+        const path = await open({
+          multiple: false,
+          directory: false,
+          title: "选择附件（最多20MiB）",
+        });
+        if (!path || !current()) return;
+        setDraftAttachments((old) =>
+          old.some((item) => item.path === path) ? old : [...old, { path, name: basename(path) }],
+        );
+      } catch (e) {
+        if (current()) setError(errorText(e));
+      } finally {
+        if (current()) setImporting(false);
+      }
+      return;
+    }
+    if (importing) return;
     setImporting(true);
     const current = () =>
       epoch === attachmentEpoch.current &&
@@ -1529,7 +1558,7 @@ export default function App() {
     if (
       sessionCreating ||
       importing ||
-      (!composerText.trim() && !attachments.length && !quotes.length) ||
+      (!composerText.trim() && !attachments.length && !quotes.length && !draftAttachments.length) ||
       planPending.current.has(sessionId)
     )
       return;
@@ -1598,7 +1627,7 @@ export default function App() {
     }
     const input = planTask ?? (expanded ? expanded.text : goalText || composerText),
       hashes = attachments.map((a) => a.hash),
-      attachmentNames = attachments.map((a) => a.name);
+      attachmentNames = [...attachments, ...draftAttachments].map((item) => item.name);
     if (sessionId) {
       const id = sessionId,
         selectionVersion = selectionEpoch.current.version;
@@ -1636,6 +1665,36 @@ export default function App() {
     setError("");
     try {
       const s = await createSessionFor(target, draftExecMode);
+      // 草稿附件导入：会话已创建，此时才真正校验（20MiB/可读）。任一失败则中止发送：
+      // 保留输入文本，进入新会话并提示重新添加；新会话中重新添加会立即校验。
+      const draftHashes: string[] = [];
+      for (const file of draftAttachments) {
+        try {
+          const artifact = await command<ArtifactMetadata>("artifact_import", {
+            sessionId: s.id,
+            path: file.path,
+          });
+          draftHashes.push(artifact.hash);
+        } catch (err) {
+          setDraftAttachments([]);
+          if (
+            activeWorkspaceId.current === fromWorkspace &&
+            activeSessionId.current === fromSession
+          ) {
+            if (target !== fromWorkspace) {
+              pendingJump.current = s.id;
+              setWorkspaceId(target);
+            } else {
+              setSessions((old) => [s, ...old.filter((item) => item.id !== s.id)]);
+              setSessionId(s.id);
+            }
+          }
+          setError(
+            `附件「${file.name}」导入失败：${errorText(err)}。消息未发送，请重新添加附件后再发送。`,
+          );
+          return;
+        }
+      }
       setAllSessions((old) => [s, ...old.filter((item) => item.id !== s.id)]);
       if (planMatch || draftPlan) {
         const enabled = await setPlanMode(s.id, true);
@@ -1666,6 +1725,7 @@ export default function App() {
       setDraftPlan(false);
       setGoalPending(false);
       startSessionTitleGeneration(s, input, attachmentNames, true);
+      setDraftAttachments([]);
       setDraftBuckets((old) => ({ ...old, [`${target}`]: "" }));
       setDrafting(false);
       setDraftWorkspaceId(null);
@@ -1686,7 +1746,7 @@ export default function App() {
       }
       // 会话已就绪：创建态到此解除，首轮执行交由 running[s.id] 表达（finally 仍兜底提前返回路径）。
       setSessionCreating(false);
-      await dispatchText(s.id, input, hashes, messageQuotes);
+      await dispatchText(s.id, input, draftHashes, messageQuotes);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -2607,6 +2667,26 @@ export default function App() {
               }}
               {...{ setCursor, setSlashIndex, applyCompletion, setDismissedToken }}
             />
+            {!sessionId && draftAttachments.length > 0 && (
+              <div className="permission-tags">
+                {draftAttachments.map((item) => (
+                  <span key={item.path}>
+                    {item.name}{" "}
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${item.name}`}
+                      onClick={() =>
+                        setDraftAttachments((old) =>
+                          old.filter((candidate) => candidate.path !== item.path),
+                        )
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             {attachments.length > 0 && (
               <div className="permission-tags">
                 {attachments.map((a) => (
@@ -2644,7 +2724,11 @@ export default function App() {
                       <button
                         type="button"
                         role="menuitem"
-                        disabled={!sessionId || importing || attachments.length >= 20}
+                        disabled={
+                          (!sessionId && !drafting) ||
+                          importing ||
+                          (sessionId ? attachments.length >= 20 : draftAttachments.length >= 20)
+                        }
                         onClick={() => {
                           setPlusOpen(false);
                           void addAttachment();
@@ -2853,7 +2937,8 @@ export default function App() {
                       (!canResume &&
                         !composerText.trim() &&
                         !attachments.length &&
-                        !quotes.length) ||
+                        !quotes.length &&
+                        !draftAttachments.length) ||
                       (!sessionId && (!drafting || draftWorkspaceId === null)) ||
                       (!modelId && !/^\/plan\s*$/.test(composerText.trim()))
                     }
