@@ -1320,7 +1320,9 @@ export default function App() {
         });
         if (!path || !current()) return;
         setDraftAttachments((old) =>
-          old.some((item) => item.path === path) ? old : [...old, { path, name: basename(path) }],
+          old.some((item) => "path" in item && item.path === path)
+            ? old
+            : [...old, { path, name: basename(path) }],
         );
       } catch (e) {
         if (current()) setError(errorText(e));
