@@ -266,6 +266,18 @@ pub struct ToolResult {
     /// 本结果由提权重跑产生（用户审批后无沙箱重跑一次）。
     #[serde(default)]
     pub escalated: bool,
+    /// 外部工具返回的图片附件：宿主结算时存为会话附件，字节不直接进入模型上下文。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub images: Vec<ToolImage>,
+}
+
+/// 外部工具返回的单张图片（base64 编码；由宿主结算保存）。
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolImage {
+    pub media_type: String,
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

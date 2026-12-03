@@ -1244,6 +1244,7 @@ impl ExternalTool for Tool {
             is_error: false,
             diff: None,
             escalated: false,
+            images: Vec::new(),
         })
     }
 }

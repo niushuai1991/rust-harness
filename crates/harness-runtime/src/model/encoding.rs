@@ -35,10 +35,12 @@ pub fn encode_request(
         ));
     }
     let mut body = json!({"model":config.model,"stream":true});
+    // 图片输入按模型能力开关编码：未知/不支持一律不发（详见原生图片输入规范）。
+    let allow_images = config.supports_vision == Some(true);
     match config.api_mode {
         ApiMode::ChatCompletions => {
             body["messages"]=json!(messages.iter().map(|m|{
-                let mut v=json!({"role":m.role,"content":m.content});
+                let mut v=json!({"role":m.role,"content":chat_content(m, allow_images)});
                 if m.role==MessageRole::Assistant {
                     if replay_for(m,&route).is_some()&&!m.reasoning.is_empty(){v["reasoning_content"]=json!(m.reasoning);}
                     if !m.tool_calls.is_empty(){v["tool_calls"]=json!(m.tool_calls.iter().map(|c|json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments.to_string()}})).collect::<Vec<_>>());}
@@ -79,7 +81,7 @@ pub fn encode_request(
                         MessageRole::System => "system",
                         _ => "user",
                     };
-                    input.push(json!({"role":role,"content":m.content}));
+                    input.push(json!({"role":role,"content":responses_content(m, allow_images)}));
                 }
             }
             body["input"] = json!(input);
@@ -122,6 +124,11 @@ pub fn encode_request(
                 } else if let Some(replay) = replay_for(m, &route).filter(|r| !r.items.is_empty()) {
                     blocks.extend(replay.items.clone());
                 } else {
+                    if allow_images && m.role == MessageRole::User && !m.images.is_empty() {
+                        for image in &m.images {
+                            blocks.push(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":image.data}}));
+                        }
+                    }
                     if !m.content.is_empty() {
                         blocks.push(json!({"type":"text","text":m.content}));
                     }
@@ -185,4 +192,34 @@ pub fn encode_request(
 
 fn replay_for<'a>(message: &'a ModelMessage, route: &ModelRoute) -> Option<&'a ProtocolReplay> {
     message.replay.as_ref().filter(|r| r.route == *route)
+}
+
+/// ChatCompletions 用户消息内容：有图片时展开为 text + image_url 多部分数组。
+fn chat_content(message: &ModelMessage, allow_images: bool) -> Value {
+    if message.role == MessageRole::User && allow_images && !message.images.is_empty() {
+        let mut parts = Vec::new();
+        if !message.content.is_empty() {
+            parts.push(json!({"type":"text","text":message.content}));
+        }
+        for image in &message.images {
+            parts.push(json!({"type":"image_url","image_url":{"url":format!("data:{};base64,{}", image.media_type, image.data)}}));
+        }
+        return Value::Array(parts);
+    }
+    json!(message.content)
+}
+
+/// Responses 用户/系统消息内容：有图片时展开为 input_text + input_image 多部分数组。
+fn responses_content(message: &ModelMessage, allow_images: bool) -> Value {
+    if message.role == MessageRole::User && allow_images && !message.images.is_empty() {
+        let mut parts = Vec::new();
+        if !message.content.is_empty() {
+            parts.push(json!({"type":"input_text","text":message.content}));
+        }
+        for image in &message.images {
+            parts.push(json!({"type":"input_image","image_url":format!("data:{};base64,{}", image.media_type, image.data)}));
+        }
+        return Value::Array(parts);
+    }
+    json!(message.content)
 }

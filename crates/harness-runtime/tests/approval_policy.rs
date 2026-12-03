@@ -228,6 +228,7 @@ impl harness_runtime::ExternalTool for ApprovalProbe {
             is_error: false,
             diff: None,
             escalated: false,
+            images: Vec::new(),
         })
     }
 }
@@ -400,6 +401,7 @@ impl harness_runtime::ExternalTool for NamedProbe {
             is_error: false,
             diff: None,
             escalated: false,
+            images: Vec::new(),
         })
     }
 }

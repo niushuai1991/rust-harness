@@ -1,7 +1,8 @@
 //! Official MCP SDK adapter. Remote calls are never described as locally sandboxed.
 //! The host creates stdio processes and enforces the selected execution policy.
 use crate::manifest::{fail, identifier};
-use harness_contracts::{AppResult, ToolDefinition, ToolResult};
+use base64::Engine;
+use harness_contracts::{AppResult, ToolDefinition, ToolImage, ToolResult};
 use rmcp::{
     ServiceExt,
     service::{RoleClient, RunningService},
@@ -358,6 +359,8 @@ impl McpManager {
             ));
         };
         let structured_content = result.structured_content.clone();
+        // 图片字节不进入模型上下文：暂存到结果附件，由宿主结算保存为会话附件。
+        let mut images = Vec::<ToolImage>::new();
         let content = if result.content.is_empty() {
             match result.structured_content {
                 Some(value) => serde_json::to_string(&value).map_err(fail)?,
@@ -368,8 +371,23 @@ impl McpManager {
                 .content
                 .into_iter()
                 .map(|block| match block {
-                    rmcp::model::ContentBlock::Image(_) => {
-                        rmcp::model::ContentBlock::text("[MCP 图片暂不支持直接传给模型]")
+                    rmcp::model::ContentBlock::Image(image) => {
+                        match base64::engine::general_purpose::STANDARD.decode(image.data.as_str())
+                        {
+                            Ok(bytes) => {
+                                let size = bytes.len();
+                                images.push(ToolImage {
+                                    media_type: image.mime_type,
+                                    data: image.data,
+                                });
+                                rmcp::model::ContentBlock::text(format!(
+                                    "[MCP 返回图片（附件，{size}字节），已交由宿主保存]"
+                                ))
+                            }
+                            Err(_) => rmcp::model::ContentBlock::text(
+                                "[MCP 返回图片，但 base64 数据无效，无法保存]",
+                            ),
+                        }
                     }
                     rmcp::model::ContentBlock::Audio(_) => {
                         rmcp::model::ContentBlock::text("[MCP 音频暂不支持直接传给模型]")
@@ -393,6 +411,7 @@ impl McpManager {
             is_error: result.is_error.unwrap_or(false),
             diff: None,
             escalated: false,
+            images,
         })
     }
     pub async fn list_resources(&self, id: &str) -> AppResult<Value> {

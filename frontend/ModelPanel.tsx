@@ -921,7 +921,9 @@ export function ModelPanel({
                 <option value="false">不支持图片输入</option>
               </select>
             </label>
-            <p className="muted">这是模型能力参考；当前应用不支持原生图片输入。</p>
+            <p className="muted">
+              这是模型能力参考；仅「支持图片输入」的模型会随消息原生携带图片，未知与不支持保持文本附件。
+            </p>
             <label>
               模型标识
               <input
@@ -1073,7 +1075,7 @@ export function ModelPanel({
             </p>
             <p>图片输入能力：{visionLabel(builtinView.supportsVision)}。</p>
             <p className="muted">
-              这是模型能力参考；当前应用不支持原生图片输入。启用后即可在发送框的模型列表中选择。
+              这是模型能力参考；仅「支持图片输入」的模型会随消息原生携带图片。启用后即可在发送框的模型列表中选择。
             </p>
           </section>
         </Modal>

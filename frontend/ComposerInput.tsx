@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { ClipboardEvent, RefObject } from "react";
 import type { SkillRow, SkillToken } from "./skills";
 import type { SlashSpec } from "./slashCommands";
 
@@ -21,6 +21,7 @@ type ComposerInputProps = {
   setSlashIndex: (value: number) => void;
   applyCompletion: (spec: SlashSpec, token: string) => void;
   setDismissedToken: (value: string) => void;
+  onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
 };
 
 export function ComposerInput({
@@ -42,6 +43,7 @@ export function ComposerInput({
   setSlashIndex,
   applyCompletion,
   setDismissedToken,
+  onPaste,
 }: ComposerInputProps) {
   return (
     <>
@@ -111,6 +113,7 @@ export function ComposerInput({
           setCursor(e.currentTarget.selectionStart ?? 0);
         }}
         onSelect={(e) => setCursor(e.currentTarget.selectionStart ?? 0)}
+        onPaste={onPaste}
         disabled={sessionCreating || (!sessionId && !drafting)}
         onKeyDown={(e) => {
           const menu = activeSlash,

@@ -622,15 +622,11 @@ impl ServerHandler for ImageFixture {
         _: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
-        Ok(CallToolResult::success(vec![ContentBlock::image(
-            "large-image-payload",
-            "image/png",
-        )])
-        .into())
+        Ok(CallToolResult::success(vec![ContentBlock::image("aW1n", "image/png")]).into())
     }
 }
 #[tokio::test]
-async fn unsupported_image_is_explained_without_passing_base64_to_model() {
+async fn mcp_images_are_extracted_without_passing_base64_to_model() {
     let (client, server) = tokio::io::duplex(65536);
     let (r, w) = tokio::io::split(client);
     let (sr, sw) = tokio::io::split(server);
@@ -652,8 +648,11 @@ async fn unsupported_image_is_explained_without_passing_base64_to_model() {
         .execute_tool("mcp__image__echo", json!({}), CancellationToken::new())
         .await
         .unwrap();
-    assert!(!result.content.contains("large-image-payload"));
+    assert!(!result.content.contains("aW1n"));
     assert!(result.content.contains("图片"));
+    assert_eq!(result.images.len(), 1);
+    assert_eq!(result.images[0].media_type, "image/png");
+    assert_eq!(result.images[0].data, "aW1n");
     manager.disconnect("image").await.unwrap();
     server.abort();
 }

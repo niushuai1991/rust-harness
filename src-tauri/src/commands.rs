@@ -2055,6 +2055,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         automation_set_enabled,
         automation_run_now,
         crate::artifact_commands::artifact_import,
+        crate::artifact_commands::artifact_import_data,
         crate::artifact_commands::artifact_read,
         crate::artifact_commands::artifact_save,
         crate::plugin_commands::plugin_contributions,

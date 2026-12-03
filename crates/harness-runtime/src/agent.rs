@@ -1,10 +1,14 @@
 //! Scoped agent ownership, durable tool settlements, and human approvals.
-use crate::model::{MessageRole, ModelAnswer, ModelMessage, ModelProvider, StreamDelta, cancelled};
+use crate::artifacts::sniff_image_media_type;
+use crate::model::{
+    MessageImage, MessageRole, ModelAnswer, ModelMessage, ModelProvider, StreamDelta, cancelled,
+};
 use crate::request_timing::RequestTiming;
 use crate::token_budget::{
     BudgetSnapshot, BudgetStop, DEFAULT_LIMIT_TOKENS, LIMIT_SETTING_KEY, TurnBudget,
     consumed_tokens, total_input_tokens, validate_limit,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use harness_contracts::*;
 use harness_extensions::{HostPolicy, PluginManager};
 use harness_platform::{ShellService, WorkspaceManager};
@@ -3342,12 +3346,16 @@ impl Runtime {
             let mut history = self.store.events(session, 0).await?;
             benchmark_timing(session, "history_read", history_started);
             let projection_started = std::time::Instant::now();
-            let mut messages = project_messages(&history);
+            let (mut messages, image_sources) = project_turn(&history);
             benchmark_timing(session, "projection", projection_started);
             if plan_mode {
                 messages[0].content.push_str(PLAN_MODE_HINT);
             }
             let request_id = new_id();
+            if provider.supports_vision() {
+                self.hydrate_or_report(session, &request_id, &mut messages, &image_sources)
+                    .await?;
+            }
             // —— 请求前自动压缩：输入接近窗口阈值时，先压缩投影再继续原请求 ——
             if !auto_compaction_tried
                 && self.auto_compaction_enabled().await?
@@ -3391,10 +3399,20 @@ impl Runtime {
                             history = self.store.events(session, 0).await?;
                             benchmark_timing(session, "history_read", started);
                             let started = std::time::Instant::now();
-                            messages = project_messages(&history);
+                            let projected = project_turn(&history);
+                            messages = projected.0;
                             benchmark_timing(session, "projection", started);
                             if plan_mode {
                                 messages[0].content.push_str(PLAN_MODE_HINT);
+                            }
+                            if provider.supports_vision() {
+                                self.hydrate_or_report(
+                                    session,
+                                    &request_id,
+                                    &mut messages,
+                                    &projected.1,
+                                )
+                                .await?;
                             }
                         }
                         Err(error) => {
@@ -4550,6 +4568,7 @@ impl Runtime {
                     is_error: output.exit_code != 0,
                     diff: None,
                     escalated,
+                    images: Vec::new(),
                 });
             }
             "web_fetch" => fetch(arg(a, "url")?, cancel).await?,
@@ -4755,6 +4774,7 @@ impl Runtime {
                     is_error: false,
                     diff: None,
                     escalated: false,
+                    images: Vec::new(),
                 });
             }
             name if name.starts_with("lsp_") => {
@@ -4766,6 +4786,7 @@ impl Runtime {
                     is_error: false,
                     diff: None,
                     escalated: false,
+                    images: Vec::new(),
                 });
             }
             _ => {
@@ -4798,6 +4819,7 @@ impl Runtime {
             is_error: false,
             diff,
             escalated: false,
+            images: Vec::new(),
         })
     }
     /// 批次并发安全判定：内置白名单或外部工具的显式并发能力声明。
@@ -5042,6 +5064,7 @@ impl Runtime {
                 is_error: true,
                 diff: None,
                 escalated: false,
+                images: Vec::new(),
             },
         };
         if !cancel.is_cancelled() && !self.session_plan_get(session).await? {
@@ -5280,6 +5303,13 @@ impl Runtime {
             content =
                 format!("{preview}\n\n[完整输出 artifact:{hash}；使用 read_artifact 分块读取]");
         }
+        // 外部工具（MCP）返回的图片：保存为会话附件并在结果文本中登记，字节不进入模型上下文。
+        let mut tool_images = Vec::new();
+        if !result.images.is_empty() {
+            let (metas, note) = self.settle_tool_images(&call.name, &result.images).await?;
+            content.push_str(&note);
+            tool_images = metas;
+        }
         self.append(
             session,
             "tool.result",
@@ -5295,6 +5325,7 @@ impl Runtime {
                 "diff": result_diff,
                 "path": result_path,
                 "escalated": result.escalated,
+                "images": tool_images,
             }),
         )
         .await?;
@@ -5734,6 +5765,7 @@ async fn handoff_shell_to_background(
         is_error: false,
         diff: None,
         escalated: false,
+        images: Vec::new(),
     })
 }
 /// ask_user 挂起等待上限（秒）：与审批 600 秒兜底一致。
@@ -5884,8 +5916,16 @@ fn workspace_context(
     Ok(context)
 }
 pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
+    project_turn(events).0
+}
+/// 投影为消息序列，并返回用户消息附件的图片候选（消息下标, 附件元数据）；
+/// 是否为图片由字节嗅探在结算时判断（旧附件 media_type 可能是 octet-stream）。
+pub fn project_turn(
+    events: &[SessionEvent],
+) -> (Vec<ModelMessage>, Vec<(usize, ArtifactMetadata)>) {
     let mut system = String::new();
     let mut history = Vec::new();
+    let mut image_sources = Vec::<(usize, ArtifactMetadata)>::new();
     let mut pending_tools = HashSet::<String>::new();
     let mut deferred_lsp = Vec::<String>::new();
     let mut lsp_events = Vec::<(u64, String)>::new();
@@ -5900,7 +5940,8 @@ pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
                         if let Ok(meta) =
                             serde_json::from_value::<ArtifactMetadata>(artifact.clone())
                         {
-                            message.push_str(&format!("\n附件：{} ({}，{}字节)，hash={}。使用 read_artifact(hash,offset,length) 读取；文本为UTF-8，二进制为base64，不代表原生图像理解。",meta.name,meta.media_type,meta.size,meta.hash));
+                            message.push_str(&format!("\n附件：{} ({}，{}字节)，hash={}。使用 read_artifact(hash,offset,length) 读取；文本为UTF-8，二进制为base64。支持图片输入的模型会同时以原生图片收到图片附件。",meta.name,meta.media_type,meta.size,meta.hash));
+                            image_sources.push((history.len() + 1, meta));
                         }
                     }
                 }
@@ -5993,7 +6034,157 @@ pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
     }
     let mut messages = vec![ModelMessage::system(system)];
     messages.extend(history);
-    messages
+    (messages, image_sources)
+}
+/// 单次请求携带图片的解码字节预算上限；保守默认，待实测后调整。
+const IMAGE_BUDGET_BYTES: usize = 12 * 1024 * 1024;
+/// 单张工具图片结算落库上限：与会话附件导入一致。
+const IMAGE_SETTLE_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 最新消息图片超预算的可恢复错误：提示压缩或单独发送，而不是静默丢弃。
+fn image_budget_exceeded(name: &str, budget: usize) -> AppError {
+    AppError::new(
+        "IMAGE_BUDGET_EXCEEDED",
+        format!(
+            "图片「{name}」超过单请求图片预算（{} MiB），未随消息发送；请压缩图片或分条发送",
+            (budget / (1024 * 1024)).max(1)
+        ),
+    )
+}
+
+impl Runtime {
+    /// 把图片候选（[`project_turn`] 返回）水合为消息上的原生图片；预算内优先保留更新的图片。
+    /// 作用域外、缺失或非图片的候选跳过（不阻断回合；文本附件说明仍在消息中）。
+    pub async fn hydrate_images(
+        &self,
+        session: &str,
+        messages: &mut [ModelMessage],
+        sources: &[(usize, ArtifactMetadata)],
+    ) -> AppResult<()> {
+        self.hydrate_images_with_budget(session, messages, sources, IMAGE_BUDGET_BYTES)
+            .await
+    }
+    /// 带显式预算的水合（测试与未来策略调整入口）。
+    pub async fn hydrate_images_with_budget(
+        &self,
+        session: &str,
+        messages: &mut [ModelMessage],
+        sources: &[(usize, ArtifactMetadata)],
+        budget: usize,
+    ) -> AppResult<()> {
+        let mut remaining = budget;
+        let mut hydrated: HashMap<usize, Vec<MessageImage>> = HashMap::new();
+        // 最新一条携带图片候选的用户消息受保护：其图片放不下预算时显式报错，
+        // 避免用户刚发送的图片被静默丢弃而毫无感知；旧消息图片超预算仍按丢弃处理。
+        let protected = sources.last().map(|(index, _)| *index);
+        for (index, meta) in sources.iter().rev() {
+            if remaining == 0 {
+                if Some(*index) == protected {
+                    return Err(image_budget_exceeded(&meta.name, budget));
+                }
+                break;
+            }
+            // 会话作用域校验：只接受本会话事件中登记过的附件。
+            if self.artifact_metadata(session, &meta.hash).await.is_err() {
+                continue;
+            }
+            let Ok(bytes) = self.store.blob(&meta.hash).await else {
+                continue;
+            };
+            let Some(media_type) = sniff_image_media_type(&bytes) else {
+                continue;
+            };
+            if bytes.len() > remaining {
+                if Some(*index) == protected {
+                    return Err(image_budget_exceeded(&meta.name, budget));
+                }
+                continue;
+            }
+            remaining -= bytes.len();
+            hydrated.entry(*index).or_default().push(MessageImage {
+                media_type: media_type.to_owned(),
+                data: STANDARD.encode(&bytes),
+            });
+        }
+        for (index, mut images) in hydrated {
+            // 倒序收集后恢复附件原始顺序。
+            images.reverse();
+            if let Some(message) = messages.get_mut(index) {
+                message.images = images;
+            }
+        }
+        Ok(())
+    }
+
+    /// 请求前水合；失败（最新消息图片超预算）时先落 assistant.attempt 再返回，
+    /// 时间线与调用方同时感知，而不是静默吞掉。
+    async fn hydrate_or_report(
+        &self,
+        session: &str,
+        request_id: &str,
+        messages: &mut [ModelMessage],
+        sources: &[(usize, ArtifactMetadata)],
+    ) -> AppResult<()> {
+        if let Err(error) = self.hydrate_images(session, messages, sources).await {
+            self.append(
+                session,
+                "assistant.attempt",
+                json!({"requestId":request_id,"content":"","reasoning":"","error":error}),
+            )
+            .await?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 外部工具（MCP）返回图片的结算：解码、嗅探并落为内容寻址 blob。
+    /// 返回（附件元数据, 附加到工具结果文本的说明行）；事件由结算方合并写入。
+    pub async fn settle_tool_images(
+        &self,
+        tool: &str,
+        images: &[ToolImage],
+    ) -> AppResult<(Vec<ArtifactMetadata>, String)> {
+        let mut metas = Vec::new();
+        let mut note = String::new();
+        for (ordinal, image) in images.iter().enumerate() {
+            let Ok(bytes) = STANDARD.decode(image.data.as_bytes()) else {
+                note.push_str("\n[MCP 图片保存失败：base64 数据无效]");
+                continue;
+            };
+            if bytes.len() > IMAGE_SETTLE_MAX_BYTES {
+                note.push_str("\n[MCP 图片保存失败：超过 20MiB 上限]");
+                continue;
+            }
+            let hash = self.store.put_blob(&bytes).await?;
+            let media_type = sniff_image_media_type(&bytes)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if image.media_type.starts_with("image/") {
+                        image.media_type.clone()
+                    } else {
+                        "application/octet-stream".to_owned()
+                    }
+                });
+            let extension = match media_type.as_str() {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/gif" => ".gif",
+                "image/webp" => ".webp",
+                "image/bmp" => ".bmp",
+                _ => ".bin",
+            };
+            metas.push(ArtifactMetadata {
+                hash: hash.clone(),
+                name: format!("{tool}-image-{}{extension}", ordinal + 1),
+                media_type: media_type.clone(),
+                size: bytes.len() as u32,
+            });
+            note.push_str(&format!(
+                "\n[MCP 图片已保存为会话附件 artifact:{hash}（{media_type}，{}字节）；可用 read_artifact 读取]",
+                bytes.len()
+            ));
+        }
+        Ok((metas, note))
+    }
 }
 /// 从事件流提取最近一次模型请求的总输入 token（压缩点后重置为 None）。
 /// 请求前自动压缩的阈值检查使用：上下文占用 = 全部输入（含缓存读），口径见 [`total_input_tokens`]。

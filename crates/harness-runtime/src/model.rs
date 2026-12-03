@@ -48,11 +48,21 @@ pub struct ProtocolReplay {
     pub route: ModelRoute,
     pub items: Vec<Value>,
 }
+/// 随消息发送的单张图片（base64，无 data: 前缀）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageImage {
+    pub media_type: String,
+    pub data: String,
+}
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMessage {
     pub role: MessageRole,
     pub content: String,
+    /// 随消息原生发送的图片（仅用户消息；仅在模型声明支持图片输入时编码）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<MessageImage>,
     #[serde(default)]
     pub reasoning: String,
     #[serde(default)]
@@ -109,6 +119,10 @@ pub trait ModelProvider: Send + Sync {
     /// 模型上下文窗口（token）：请求前自动压缩的阈值检查用；未知时为 None（不自动压缩）。
     fn context_window(&self) -> Option<u32> {
         None
+    }
+    /// 是否声明支持图片输入（None/未知按不支持处理；编码层据此决定是否携带图片内容）。
+    fn supports_vision(&self) -> bool {
+        false
     }
     async fn complete(
         &self,
@@ -343,6 +357,9 @@ impl HttpModel {
 }
 #[async_trait]
 impl ModelProvider for HttpModel {
+    fn supports_vision(&self) -> bool {
+        self.config.supports_vision == Some(true)
+    }
     fn route(&self) -> Option<ModelRoute> {
         Some(ModelRoute::from(&self.config))
     }

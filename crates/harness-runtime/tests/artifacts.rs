@@ -170,3 +170,114 @@ async fn imports_reject_oversize_and_artifacts_do_not_leak_between_workspaces() 
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn image_imports_sniff_media_type_and_chunk_as_base64() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(dir.path().join("host")).await.unwrap();
+    let w = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let s = runtime.store.create_session(&w.id, "images").await.unwrap();
+    let mut jpeg_bytes = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+    jpeg_bytes.extend_from_slice(&[0u8; 64]);
+    let jpeg = dir.path().join("photo.jpg");
+    std::fs::write(&jpeg, &jpeg_bytes).unwrap();
+    let meta = runtime.artifact_import(&s.id, &jpeg).await.unwrap();
+    assert_eq!(meta.media_type, "image/jpeg");
+    let mut png_bytes = vec![0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png_bytes.extend_from_slice(&[0u8; 64]);
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, &png_bytes).unwrap();
+    assert_eq!(
+        runtime
+            .artifact_import(&s.id, &png)
+            .await
+            .unwrap()
+            .media_type,
+        "image/png"
+    );
+    let mut gif_bytes = b"GIF89a".to_vec();
+    gif_bytes.extend_from_slice(&[0u8; 32]);
+    let gif = dir.path().join("a.gif");
+    std::fs::write(&gif, &gif_bytes).unwrap();
+    assert_eq!(
+        runtime
+            .artifact_import(&s.id, &gif)
+            .await
+            .unwrap()
+            .media_type,
+        "image/gif"
+    );
+    let mut webp_bytes = b"RIFF".to_vec();
+    webp_bytes.extend_from_slice(&[0u8; 4]);
+    webp_bytes.extend_from_slice(b"WEBP");
+    webp_bytes.extend_from_slice(&[0u8; 32]);
+    let webp = dir.path().join("a.webp");
+    std::fs::write(&webp, &webp_bytes).unwrap();
+    assert_eq!(
+        runtime
+            .artifact_import(&s.id, &webp)
+            .await
+            .unwrap()
+            .media_type,
+        "image/webp"
+    );
+    let mut bmp_bytes = b"BM".to_vec();
+    bmp_bytes.extend_from_slice(&[0u8; 32]);
+    let bmp = dir.path().join("a.bmp");
+    std::fs::write(&bmp, &bmp_bytes).unwrap();
+    assert_eq!(
+        runtime
+            .artifact_import(&s.id, &bmp)
+            .await
+            .unwrap()
+            .media_type,
+        "image/bmp"
+    );
+    let chunk = runtime
+        .artifact_read(&s.id, &meta.hash, 0, 8)
+        .await
+        .unwrap();
+    assert_eq!(chunk.encoding, "base64");
+    assert_eq!(chunk.total_size, jpeg_bytes.len() as u32);
+}
+
+#[tokio::test]
+async fn paste_like_bytes_import_sniffs_media_type_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(dir.path().join("host")).await.unwrap();
+    let w = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let s = runtime.store.create_session(&w.id, "paste").await.unwrap();
+    // 剪贴板粘贴的图片没有宿主路径：按字节导入（剪贴板图片通常是 PNG）。
+    let png_bytes = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0xAB, 0xCD];
+    let meta = runtime
+        .artifact_import_bytes(&s.id, "粘贴图片.png", &png_bytes)
+        .await
+        .unwrap();
+    assert_eq!(meta.name, "粘贴图片.png");
+    assert_eq!(meta.media_type, "image/png");
+    assert_eq!(meta.size, png_bytes.len() as u32);
+    let chunk = runtime
+        .artifact_read(&s.id, &meta.hash, 0, 16)
+        .await
+        .unwrap();
+    assert_eq!(chunk.total_size, png_bytes.len() as u32);
+    // 与路径导入同一事件语义：attachment.imported 落库。
+    let imported = runtime
+        .store
+        .events(&s.id, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .any(|event| event.kind == "attachment.imported");
+    assert!(imported);
+}

@@ -41,6 +41,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { command, desktop, errorText, resume, send } from "./api";
+import type { ClipboardEvent } from "react";
+import {
+  extractPastedImages,
+  PASTE_IMAGE_MAX_BYTES,
+  readAsBase64,
+  type ExtractedPasteImage,
+} from "./pasteImage";
 import { BackgroundTasksPanel } from "./BackgroundTasksPanel";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerJobsPanel } from "./ComposerJobsPanel";
@@ -350,7 +357,10 @@ export default function App() {
     sessionRenameSaving = useRef(new Set<string>());
   const [pluginRevision, setPluginRevision] = useState(0);
   // 草稿态暂存附件（宿主路径，仅内存）：会话尚未创建时先收集文件，发送首条消息创建会话后统一导入。
-  const [draftAttachments, setDraftAttachments] = useState<{ path: string; name: string }[]>([]);
+  // 草稿附件两种来源：文件选择（宿主路径，发送时导入）与剪贴板粘贴（字节 base64，发送时导入）。
+  const [draftAttachments, setDraftAttachments] = useState<
+    ({ path: string; name: string } | { name: string; dataBase64: string })[]
+  >([]);
   const [attachments, setAttachments] = useState<ArtifactMetadata[]>([]),
     [importing, setImporting] = useState(false);
   // 消息引用：发送前暂存的选中文字，随消息发给模型（<quote> 标签），UI 上不可编辑只能删除。
@@ -1315,6 +1325,65 @@ export default function App() {
       if (current()) setImporting(false);
     }
   }
+  // 粘贴图片：提取剪贴板里的 image/* 项，字节经 artifact_import_data 落为内容寻址
+  // 缓存（blob 持久化、重启可用）；草稿态没有会话，先暂存 base64，发送创建会话后统一导入。
+  async function handlePasteImages(images: ExtractedPasteImage[]) {
+    if (images.length === 0) return;
+    const id = sessionId,
+      workspace = workspaceId,
+      epoch = attachmentEpoch.current;
+    const current = () =>
+      epoch === attachmentEpoch.current &&
+      activeSessionId.current === id &&
+      activeWorkspaceId.current === workspace;
+    for (const image of images) {
+      if (image.file.size > PASTE_IMAGE_MAX_BYTES) {
+        if (current()) setError(`图片「${image.name}」超过 20MiB 上限，未添加。`);
+        continue;
+      }
+      let dataBase64: string;
+      try {
+        dataBase64 = await readAsBase64(image.file);
+      } catch (err) {
+        if (current()) setError(errorText(err));
+        continue;
+      }
+      if (!id) {
+        if (!drafting) continue;
+        setDraftAttachments((old) => {
+          if (old.length >= 20 || old.some((candidate) => candidate.name === image.name)) {
+            return old;
+          }
+          return [...old, { name: image.name, dataBase64 }];
+        });
+        continue;
+      }
+      try {
+        const artifact = await command<ArtifactMetadata>("artifact_import_data", {
+          sessionId: id,
+          name: image.name,
+          dataBase64,
+        });
+        if (current())
+          setAttachments((old) =>
+            old.some((a) => a.hash === artifact.hash) || old.length >= 20
+              ? old
+              : [...old, artifact],
+          );
+      } catch (e) {
+        if (current()) setError(errorText(e));
+      }
+    }
+  }
+  function pasteImagesIntoComposer(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = event.clipboardData?.items;
+    const images = extractPastedImages(
+      items ? Array.from({ length: items.length }, (_, index) => items[index]!) : [],
+    );
+    if (images.length === 0) return;
+    event.preventDefault();
+    void handlePasteImages(images);
+  }
   // 切换模型：当前档位被新模型支持则保留，否则回落其最高档（默认档位即最高档）；
   // 同时静默持久化默认选择，并在会话流插入临时切换标记（不落库）。
   function chooseModel(id: string) {
@@ -1675,10 +1744,17 @@ export default function App() {
       const draftHashes: string[] = [];
       for (const file of draftAttachments) {
         try {
-          const artifact = await command<ArtifactMetadata>("artifact_import", {
-            sessionId: s.id,
-            path: file.path,
-          });
+          const artifact =
+            "path" in file
+              ? await command<ArtifactMetadata>("artifact_import", {
+                  sessionId: s.id,
+                  path: file.path,
+                })
+              : await command<ArtifactMetadata>("artifact_import_data", {
+                  sessionId: s.id,
+                  name: file.name,
+                  dataBase64: file.dataBase64,
+                });
           draftHashes.push(artifact.hash);
         } catch (err) {
           setDraftAttachments([]);
@@ -2671,19 +2747,18 @@ export default function App() {
                 setComposerText,
               }}
               {...{ setCursor, setSlashIndex, applyCompletion, setDismissedToken }}
+              onPaste={pasteImagesIntoComposer}
             />
             {!sessionId && draftAttachments.length > 0 && (
               <div className="permission-tags">
                 {draftAttachments.map((item) => (
-                  <span key={item.path}>
+                  <span key={item.name}>
                     {item.name}{" "}
                     <button
                       type="button"
                       aria-label={`移除附件 ${item.name}`}
                       onClick={() =>
-                        setDraftAttachments((old) =>
-                          old.filter((candidate) => candidate.path !== item.path),
-                        )
+                        setDraftAttachments((old) => old.filter((candidate) => candidate !== item))
                       }
                     >
                       <X size={12} />

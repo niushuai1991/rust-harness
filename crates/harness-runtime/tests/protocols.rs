@@ -309,3 +309,125 @@ fn effort_levels_map_to_protocol_specific_request_fields() {
         assert!(body.get("enable_thinking").is_none());
     }
 }
+
+fn vision_config(mode: ApiMode, supports_vision: Option<bool>) -> ModelConfig {
+    let mut config = config(mode);
+    config.supports_vision = supports_vision;
+    config
+}
+
+fn image_message() -> ModelMessage {
+    ModelMessage {
+        role: MessageRole::User,
+        content: "看这张图".into(),
+        images: vec![MessageImage {
+            media_type: "image/jpeg".into(),
+            data: "aGVsbG8=".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn chat_completions_encodes_user_images_only_for_vision_models() {
+    let messages = vec![ModelMessage::system("s"), image_message()];
+    // 支持视觉：content 变多部分数组，文本在前，data URI 图片在后。
+    let (_, body) = encode_request(
+        &vision_config(ApiMode::ChatCompletions, Some(true)),
+        &messages,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        body["messages"][1]["content"][0],
+        json!({"type":"text","text":"看这张图"})
+    );
+    assert_eq!(
+        body["messages"][1]["content"][1],
+        json!({"type":"image_url","image_url":{"url":"data:image/jpeg;base64,aGVsbG8="}})
+    );
+    // 能力未知或明确不支持：不发图片，content 保持纯文本。
+    for vision in [None, Some(false)] {
+        let (_, body) = encode_request(
+            &vision_config(ApiMode::ChatCompletions, vision),
+            &messages,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(body["messages"][1]["content"], json!("看这张图"));
+    }
+}
+
+#[test]
+fn responses_encodes_input_image_parts_only_for_vision_models() {
+    let messages = vec![ModelMessage::system("s"), image_message()];
+    let (_, body) = encode_request(
+        &vision_config(ApiMode::Responses, Some(true)),
+        &messages,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"][1]["content"][0],
+        json!({"type":"input_text","text":"看这张图"})
+    );
+    assert_eq!(
+        body["input"][1]["content"][1],
+        json!({"type":"input_image","image_url":"data:image/jpeg;base64,aGVsbG8="})
+    );
+    // 能力未知：不发图片，content 保持纯文本。
+    let (_, body) =
+        encode_request(&vision_config(ApiMode::Responses, None), &messages, &[]).unwrap();
+    assert_eq!(body["input"][1]["content"], json!("看这张图"));
+}
+
+#[test]
+fn anthropic_encodes_base64_image_blocks_only_for_vision_models() {
+    // Anthropic 的 system 不进 messages 数组，用户消息即 messages[0]。
+    let messages = vec![image_message()];
+    // 支持视觉：图片 base64 块放在文本块之前（Anthropic 官方建议）。
+    let (_, body) = encode_request(
+        &vision_config(ApiMode::Anthropic, Some(true)),
+        &messages,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        body["messages"][0]["content"][0],
+        json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGVsbG8="}})
+    );
+    assert_eq!(
+        body["messages"][0]["content"][1],
+        json!({"type":"text","text":"看这张图"})
+    );
+    // 明确不支持：不发图片，仅文本块。
+    let (_, body) = encode_request(
+        &vision_config(ApiMode::Anthropic, Some(false)),
+        &messages,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([{"type":"text","text":"看这张图"}])
+    );
+}
+
+#[test]
+fn provider_supports_vision_reflects_model_config() {
+    let build = |supports_vision: Option<bool>| {
+        let mut config = config(ApiMode::Anthropic);
+        config.supports_vision = supports_vision;
+        HttpModel {
+            config,
+            secret: String::new(),
+            extra_headers: Vec::new(),
+            stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
+            connection_reuse: false,
+        }
+    };
+    assert!(ModelProvider::supports_vision(&build(Some(true))));
+    assert!(!ModelProvider::supports_vision(&build(Some(false))));
+    // 能力未知按不支持处理：绝不把图片发给未核实的模型。
+    assert!(!ModelProvider::supports_vision(&build(None)));
+}
