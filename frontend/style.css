@@ -524,7 +524,7 @@ h1 {
   gap: 10px;
   margin-top: 10px;
 }
-/* 左侧图标组：加号、目标、后台任务、子代理紧挨着靠左。 */
+/* 左侧图标组：加号、计划、目标、后台任务、子代理紧挨着靠左。 */
 .composer-tools {
   display: flex;
   align-items: center;
@@ -1541,16 +1541,6 @@ h1 {
   text-decoration: line-through;
 }
 
-.plan-mode-chip {
-  padding: 4px 7px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-.plan-mode-chip[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--panel);
-}
 .plan-groups {
   display: flex;
   flex-direction: column;
@@ -1755,6 +1745,19 @@ h1 {
   color: var(--accent);
 }
 /* 子代理入口：+号旁的 Bot 图标，运行中数量以右上角小徽标提示；面板向上弹出同 plus-menu。 */
+/* 计划模式：激活（含草稿待启用）后显示在 + 号右侧，点击退出或取消；配色沿用目标模式图标。 */
+.composer-plan {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  border-radius: 8px;
+}
+.composer-plan:hover:not(:disabled) {
+  background: var(--surface);
+}
 /* 目标模式：/goal 激活后显示在子代理左侧，点击取消；配色沿用 composer 图标激活态 */
 .composer-goal {
   width: 34px;

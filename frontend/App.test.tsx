@@ -564,10 +564,13 @@ describe("过程合并组", () => {
   });
 });
 describe("计划模式 composer 入口", () => {
-  it("+ 号立即进入计划模式，chip 可明确退出", async () => {
+  it("+ 号立即进入计划模式，图标可明确退出", async () => {
     await renderOpenA();
-    const chip = await screen.findByRole("button", { name: "计划模式" });
-    await waitFor(() => expect(chip).toHaveAttribute("aria-pressed", "false"));
+    expect(screen.queryByRole("button", { name: "计划模式" })).toBeNull();
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_plan_get", { sessionId: "a" }),
+    );
+    await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "添加内容" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /进入计划模式/ }));
     await waitFor(() =>
@@ -576,26 +579,29 @@ describe("计划模式 composer 入口", () => {
         enabled: true,
       }),
     );
-    await waitFor(() => expect(chip).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
     expect(mocks.send).not.toHaveBeenCalled();
-    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole("button", { name: "计划模式" }));
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("session_plan_set", {
         sessionId: "a",
         enabled: false,
       }),
     );
-    await waitFor(() => expect(chip).toHaveAttribute("aria-pressed", "false"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "计划模式" })).toBeNull());
   });
   it("/plan 带任务先启用再发送原文，无参数切换且不发送", async () => {
     mocks.send.mockResolvedValue(undefined);
     await renderOpenA();
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-        "aria-pressed",
-        "false",
-      ),
+      expect(mocks.command).toHaveBeenCalledWith("session_plan_get", { sessionId: "a" }),
     );
+    await act(async () => {});
     const input = screen.getByLabelText("消息");
     fireEvent.change(input, { target: { value: "/plan 调查导出" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
@@ -633,11 +639,9 @@ describe("计划模式 composer 入口", () => {
     );
     await renderOpenA();
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-        "aria-pressed",
-        "false",
-      ),
+      expect(mocks.command).toHaveBeenCalledWith("session_plan_get", { sessionId: "a" }),
     );
+    await act(async () => {});
     const input = screen.getByLabelText("消息");
     fireEvent.change(input, { target: { value: "/plan 调查导出" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
@@ -661,10 +665,17 @@ describe("计划模式 composer 入口", () => {
     await waitFor(() => expect(resolveA).toBeTypeOf("function"));
     fireEvent.click(screen.getByRole("button", { name: /会话 B/ }));
     await screen.findByText("内容 b");
-    const chip = screen.getByRole("button", { name: "计划模式" });
-    await waitFor(() => expect(chip).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
     await act(async () => resolveA(false));
-    expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });
 describe("计划提交审批", () => {
@@ -687,12 +698,7 @@ describe("计划提交审批", () => {
       );
       await renderOpenA();
       await screen.findByText(/第一步：检查/);
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-          "aria-pressed",
-          "true",
-        ),
-      );
+      await screen.findByRole("button", { name: "计划模式" });
       fireEvent.click(screen.getByLabelText(`选项 ${decision}`));
       fireEvent.click(screen.getByRole("button", { name: "提交答复" }));
       await waitFor(() =>
@@ -759,20 +765,10 @@ describe("计划批准后状态同步", () => {
       }),
     );
     await renderOpenA();
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-        "aria-pressed",
-        "true",
-      ),
-    );
+    await screen.findByRole("button", { name: "计划模式" });
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "请提交计划" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-        "aria-pressed",
-        "false",
-      ),
-    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "计划模式" })).toBeNull());
   });
 });
 describe("计划模式安全边界", () => {
@@ -783,8 +779,7 @@ describe("计划模式安全边界", () => {
     );
     await renderOpenA();
     await screen.findByText("读取失败");
-    expect(screen.getByRole("button", { name: "计划模式" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "计划模式" })).toHaveTextContent("未知");
+    expect(screen.queryByRole("button", { name: "计划模式" })).toBeNull();
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "/plan 任务" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     expect(mocks.send).not.toHaveBeenCalled();
@@ -801,7 +796,10 @@ describe("计划模式安全边界", () => {
         : original(name, args),
     );
     await renderOpenA();
-    await waitFor(() => expect(screen.getByRole("button", { name: "计划模式" })).toBeEnabled());
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_plan_get", { sessionId: "a" }),
+    );
+    await act(async () => {});
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "/plan 任务" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() => expect(resolveSet).toBeTypeOf("function"));
@@ -809,10 +807,7 @@ describe("计划模式安全边界", () => {
     await screen.findByText("内容 b");
     await act(async () => resolveSet());
     expect(mocks.send).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
+    expect(screen.queryByRole("button", { name: "计划模式" })).toBeNull();
   });
   it("接收实时模式事件后更新当前会话状态", async () => {
     mocks.send.mockImplementation(async (_id, _text, _model, receive) =>
@@ -829,7 +824,10 @@ describe("计划模式安全边界", () => {
       }),
     );
     await renderOpenA();
-    await waitFor(() => expect(screen.getByRole("button", { name: "计划模式" })).toBeEnabled());
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_plan_get", { sessionId: "a" }),
+    );
+    await act(async () => {});
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "你好" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() =>
@@ -855,7 +853,10 @@ describe("计划模式草稿安全", () => {
       await screen.findByRole("heading", { name: /你想在/ });
       fireEvent.click(screen.getByRole("button", { name: "添加内容" }));
       fireEvent.click(screen.getByRole("menuitem", { name: /进入计划模式/ }));
-      expect(screen.getByRole("button", { name: "计划模式" })).toHaveTextContent("草稿待启用");
+      expect(screen.getByRole("button", { name: "计划模式" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
       expect(mocks.command.mock.calls.some(([name]) => name === "session_plan_set")).toBe(false);
       fireEvent.change(screen.getByLabelText("消息"), { target: { value: "规划草稿" } });
       fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
