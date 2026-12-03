@@ -21,6 +21,7 @@ wasmtime = { version = "49.0.4", default-features = false, features = ["runtime"
 wasmtime-wasi = { version = "49.0.4", default-features = false, features = ["p2"] }
 rmcp = { version = "3.8.0", features = ["client", "transport-io", "transport-streamable-http-client-reqwest"] }
 bytes.workspace = true
+base64 = { workspace = true }
 futures.workspace = true
 sha2.workspace = true
 

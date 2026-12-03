@@ -9,6 +9,23 @@ use tokio::io::AsyncReadExt;
 fn error(message: impl ToString) -> AppError {
     AppError::new("ARTIFACT", message.to_string())
 }
+/// 按文件头魔数识别常见图片格式；返回标准 MIME 类型。
+pub(crate) fn sniff_image_media_type(bytes: &[u8]) -> Option<&'static str> {
+    const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&PNG) {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
 pub(crate) fn is_text(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(|s| {
         !s.chars()
@@ -37,12 +54,15 @@ impl Runtime {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            media_type: if is_text(&bytes) {
-                "text/plain; charset=utf-8"
-            } else {
-                "application/octet-stream"
-            }
-            .into(),
+            media_type: sniff_image_media_type(&bytes)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if is_text(&bytes) {
+                        "text/plain; charset=utf-8".to_owned()
+                    } else {
+                        "application/octet-stream".to_owned()
+                    }
+                }),
             size: bytes.len() as u32,
         };
         self.append(session, "attachment.imported", json!({"artifact":metadata}))
@@ -57,7 +77,13 @@ impl Runtime {
         self.store.session(session).await?;
         for event in self.store.events(session, 0).await? {
             let values: Vec<_> = match event.kind.as_str() {
-                "attachment.imported" | "tool.result" => vec![&event.data["artifact"]],
+                "attachment.imported" | "tool.result" => {
+                    let mut values = vec![&event.data["artifact"]];
+                    if let Some(images) = event.data["images"].as_array() {
+                        values.extend(images.iter());
+                    }
+                    values
+                }
                 "user.message" => event.data["attachments"]
                     .as_array()
                     .map(|a| a.iter().collect())

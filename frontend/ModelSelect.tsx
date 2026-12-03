@@ -170,7 +170,10 @@ export default function ModelSelect({
                         {model.id === modelId && <Check size={13} aria-hidden />}
                       </span>
                       <span className="mm-name">{model.name || model.model}</span>
-                      <span className="mm-meta" title="模型能力参考；当前应用不支持原生图片输入">
+                      <span
+                        className="mm-meta"
+                        title="模型能力参考；仅「支持图片输入」的模型会随消息原生携带图片"
+                      >
                         {visionLabel(model.supportsVision)}
                         {enabled ? "" : " · 已停用"}
                       </span>

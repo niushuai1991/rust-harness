@@ -19,6 +19,7 @@
 | [P2 后台任务桌面可视化](specs/p2-background-tasks.md) | 后台 Shell/子代理/定时任务事件卡片渲染与会话级任务面板，宿主查询/取消/删除命令。 |
 | [计划/目标管理面板](specs/plan-goal-panel.md) | 右侧只读抽屉汇总跨会话计划、目标与待办，提供 `plan_overview` 与会话跳转。 |
 | [模型设置两级选择与 effort](specs/model-settings.md) | 模型设置供应商→模型两级结构、内置模型目录与启停、effort 档位与发送框级联选择。 |
+| [原生图片输入](specs/native-image-input.md) | 用户消息图片附件按模型能力开关随消息原生携带（三协议编码与预算），MCP 图片结算为会话附件。 |
 | [输入框斜杠快捷指令](specs/slash-commands.md) | CLI chat 斜杠命令、行编辑与 `/` 补全弹窗；桌面端 composer 菜单与加号添加菜单。 |
 | [PTY 执行世界（本地沙箱终端）](specs/pty-execution-world.md) | 沙箱内 ConPTY 持久终端与 `terminal_open/write/read/close` 工具组，自研 ConPTY + 受限 token spawn。 |
 | [智谱 Coding Plan 剩余额度与模型设置布局](specs/coding-plan-usage.md) | 智谱套餐名与三张剩余额度卡，模型设置左栏分组导航/右栏详情/模型编辑弹窗化。 |
