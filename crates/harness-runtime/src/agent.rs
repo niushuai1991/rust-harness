@@ -3351,11 +3351,11 @@ impl Runtime {
             if plan_mode {
                 messages[0].content.push_str(PLAN_MODE_HINT);
             }
+            let request_id = new_id();
             if provider.supports_vision() {
-                self.hydrate_images(session, &mut messages, &image_sources)
+                self.hydrate_or_report(session, &request_id, &mut messages, &image_sources)
                     .await?;
             }
-            let request_id = new_id();
             // —— 请求前自动压缩：输入接近窗口阈值时，先压缩投影再继续原请求 ——
             if !auto_compaction_tried
                 && self.auto_compaction_enabled().await?
@@ -3406,8 +3406,13 @@ impl Runtime {
                                 messages[0].content.push_str(PLAN_MODE_HINT);
                             }
                             if provider.supports_vision() {
-                                self.hydrate_images(session, &mut messages, &projected.1)
-                                    .await?;
+                                self.hydrate_or_report(
+                                    session,
+                                    &request_id,
+                                    &mut messages,
+                                    &projected.1,
+                                )
+                                .await?;
                             }
                         }
                         Err(error) => {
@@ -6035,6 +6040,16 @@ pub fn project_turn(
 const IMAGE_BUDGET_BYTES: usize = 12 * 1024 * 1024;
 /// 单张工具图片结算落库上限：与会话附件导入一致。
 const IMAGE_SETTLE_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// 最新消息图片超预算的可恢复错误：提示压缩或单独发送，而不是静默丢弃。
+fn image_budget_exceeded(name: &str, budget: usize) -> AppError {
+    AppError::new(
+        "IMAGE_BUDGET_EXCEEDED",
+        format!(
+            "图片「{name}」超过单请求图片预算（{} MiB），未随消息发送；请压缩图片或分条发送",
+            (budget / (1024 * 1024)).max(1)
+        ),
+    )
+}
 
 impl Runtime {
     /// 把图片候选（[`project_turn`] 返回）水合为消息上的原生图片；预算内优先保留更新的图片。
@@ -6058,8 +6073,14 @@ impl Runtime {
     ) -> AppResult<()> {
         let mut remaining = budget;
         let mut hydrated: HashMap<usize, Vec<MessageImage>> = HashMap::new();
+        // 最新一条携带图片候选的用户消息受保护：其图片放不下预算时显式报错，
+        // 避免用户刚发送的图片被静默丢弃而毫无感知；旧消息图片超预算仍按丢弃处理。
+        let protected = sources.last().map(|(index, _)| *index);
         for (index, meta) in sources.iter().rev() {
             if remaining == 0 {
+                if Some(*index) == protected {
+                    return Err(image_budget_exceeded(&meta.name, budget));
+                }
                 break;
             }
             // 会话作用域校验：只接受本会话事件中登记过的附件。
@@ -6073,6 +6094,9 @@ impl Runtime {
                 continue;
             };
             if bytes.len() > remaining {
+                if Some(*index) == protected {
+                    return Err(image_budget_exceeded(&meta.name, budget));
+                }
                 continue;
             }
             remaining -= bytes.len();
@@ -6087,6 +6111,27 @@ impl Runtime {
             if let Some(message) = messages.get_mut(index) {
                 message.images = images;
             }
+        }
+        Ok(())
+    }
+
+    /// 请求前水合；失败（最新消息图片超预算）时先落 assistant.attempt 再返回，
+    /// 时间线与调用方同时感知，而不是静默吞掉。
+    async fn hydrate_or_report(
+        &self,
+        session: &str,
+        request_id: &str,
+        messages: &mut [ModelMessage],
+        sources: &[(usize, ArtifactMetadata)],
+    ) -> AppResult<()> {
+        if let Err(error) = self.hydrate_images(session, messages, sources).await {
+            self.append(
+                session,
+                "assistant.attempt",
+                json!({"requestId":request_id,"content":"","reasoning":"","error":error}),
+            )
+            .await?;
+            return Err(error);
         }
         Ok(())
     }

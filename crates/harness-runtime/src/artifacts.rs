@@ -44,20 +44,32 @@ impl Runtime {
             .read_to_end(&mut bytes)
             .await
             .map_err(error)?;
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.artifact_import_bytes(session, &name, &bytes).await
+    }
+    /// 按字节导入（剪贴板粘贴等没有宿主路径的来源）：与路径导入共用
+    /// 20MiB 上限、图片魔数嗅探、blob 存储与会话事件语义。
+    pub async fn artifact_import_bytes(
+        &self,
+        session: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> AppResult<ArtifactMetadata> {
+        self.store.session(session).await?;
         if bytes.len() > 20 * 1024 * 1024 {
             return Err(error("附件不能超过20MiB"));
         }
         let metadata = ArtifactMetadata {
-            hash: self.store.put_blob(&bytes).await?,
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            media_type: sniff_image_media_type(&bytes)
+            hash: self.store.put_blob(bytes).await?,
+            name: name.to_owned(),
+            media_type: sniff_image_media_type(bytes)
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
-                    if is_text(&bytes) {
+                    if is_text(bytes) {
                         "text/plain; charset=utf-8".to_owned()
                     } else {
                         "application/octet-stream".to_owned()

@@ -72,13 +72,79 @@ async fn user_attachments_hydrate_as_native_images_within_budget() {
         messages[1].images[0].data,
         base64::engine::general_purpose::STANDARD.encode(jpeg)
     );
-    // 预算不足时整图丢弃，不发送截断的半个图片。
+}
+
+#[tokio::test]
+async fn old_messages_media_is_dropped_when_budget_is_short() {
+    let (_dir, runtime, _workspace, session) = fixture().await;
+    let first = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x01, 0x01, 0x01];
+    let second = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x02, 0x02, 0x02];
+    let old_meta = metadata(
+        runtime.store.put_blob(&first).await.unwrap(),
+        "old.jpg",
+        "image/jpeg",
+        first.len(),
+    );
+    let new_meta = metadata(
+        runtime.store.put_blob(&second).await.unwrap(),
+        "new.jpg",
+        "image/jpeg",
+        second.len(),
+    );
+    for (content, meta) in [("older", &old_meta), ("newer", &new_meta)] {
+        runtime
+            .store
+            .append(
+                &session,
+                "user.message",
+                json!({"content":content,"attachments":[json!(meta.clone())],"quotes":[]}),
+            )
+            .await
+            .unwrap();
+    }
+    let events = runtime.store.events(&session, 0).await.unwrap();
     let (mut messages, sources) = project_turn(&events);
+    // 预算只够最新一张：旧消息图片整图丢弃（不发送截断的半个图片），最新的保留。
     runtime
-        .hydrate_images_with_budget(&session, &mut messages, &sources, 2)
+        .hydrate_images_with_budget(&session, &mut messages, &sources, 8)
         .await
         .unwrap();
     assert!(messages[1].images.is_empty());
+    assert_eq!(messages[2].images.len(), 1);
+    assert_eq!(
+        messages[2].images[0].data,
+        base64::engine::general_purpose::STANDARD.encode(second)
+    );
+}
+
+#[tokio::test]
+async fn latest_message_over_budget_fails_the_request_explicitly() {
+    let (_dir, runtime, _workspace, session) = fixture().await;
+    let fresh = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x03, 0x03, 0x03];
+    let meta = metadata(
+        runtime.store.put_blob(&fresh).await.unwrap(),
+        "刚粘贴的图.png",
+        "image/png",
+        fresh.len(),
+    );
+    runtime
+        .store
+        .append(
+            &session,
+            "user.message",
+            json!({"content":"看图","attachments":[json!(meta.clone())],"quotes":[]}),
+        )
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session, 0).await.unwrap();
+    let (mut messages, sources) = project_turn(&events);
+    // 最新消息的图片放不下预算：显式报错（不静默丢弃），让用户感知图片未送达。
+    let error = runtime
+        .hydrate_images_with_budget(&session, &mut messages, &sources, 5)
+        .await
+        .err()
+        .expect("expected IMAGE_BUDGET_EXCEEDED");
+    assert_eq!(error.code, "IMAGE_BUDGET_EXCEEDED");
 }
 
 #[tokio::test]
