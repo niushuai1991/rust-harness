@@ -31,10 +31,11 @@
 
 ### 前端（`frontend/`）
 
+- `todo_write` 工具入参采用三态待办约定（harness-runtime `builtin_tools`）：`items` 数组条目必填 `content`/`status`/`activeForm`，`status` 枚举 `pending`/`in_progress`/`completed`，`additionalProperties: false`；执行层 `validate_todo_arguments` 复核（错误码 `TODO_INVALID`，非法入参返回 is_error 结果且不落 `todo.state`，JSON Schema 校验层先行拦截）；空 `items` 合法（整体清空）。工具描述约定一次仅一条 `in_progress`、每次写入为全量快照。
 - `types.ts` 增加 `PlanStateOverview` 手写镜像。
 - `frontend/PlansPanel.tsx` 作为右侧「计划」视图内容，迁移及验证仍在进行：
   - 打开时 `command('plan_overview')` 加载，按会话分组渲染（复用 `.plugin-list`/`.section-label` 等样式）；每会话块显示标题与更新时间。
-  - `todo.state` 复用清单渲染（text/content/title + done/completed/status 完成态划线，与 `EventCard` 同规则）；为避免两处维护，把清单渲染从 `EventCard` 提取为共享导出组件 `TodoList`。
+  - `todo.state` 清单渲染采用三态待办约定：条目字段为 `content`（必填描述）、`status`（`pending`/`in_progress`/`completed` 三态）、`activeForm`（进行时标签，进行中行优先展示）；状态判定优先三态 `status`，旧事件回落 `done`/`completed` 布尔与 `text`/`title` 文本以保证历史回放兼容。清单渲染收敛为共享组件 `TodoList`（`todoStatus` 判定随组件导出），消息流折叠卡、右侧计划抽屉与输入框待办浮层共用。
   - `plan.state`/`goal.state` 复用 Markdown 渲染规则。
   - 每会话「查看演变历史」按钮：懒加载最多最近 3 页时间线并过滤三种 kind，逐条显示时间、类型与摘要。
   - 「查看会话」按钮回调 `onOpenSession(sessionId, workspaceId)`；同工作区走既有 `openSession`，跨工作区由 App 先切换工作区并在会话列表加载完成后定位目标会话（`pendingJump` ref）。
