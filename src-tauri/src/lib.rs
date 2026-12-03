@@ -19,7 +19,7 @@ pub fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn run() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("harness_runtime=info")
+        .with_env_filter("harness_runtime=info,rust_harness_desktop=info")
         .try_init();
     let commands = commands::builder();
     let app = tauri::Builder::default()
@@ -67,32 +67,7 @@ pub fn run() {
         // 桌面端注入可视浏览器后端：browser_* 工具直接驱动「网页」面板的 WebView2；
         // 非 Windows（无 WebView2）保持 headless CDP 后端。
         #[cfg(windows)]
-        {
-            // 面板「忽略证书错误」用户偏好跨重启保留（面板设置菜单持久化，默认关闭）。
-            let ignore_certificate_errors = tauri::async_runtime::block_on(async {
-                runtime
-                    .store
-                    .get(web_panel::IGNORE_CERTIFICATE_ERRORS_KEY)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false)
-            });
-            let bridge =
-                browser_backend::new_bridge(app.handle().clone(), ignore_certificate_errors);
-            let screenshots_dir = runtime
-                .workspaces
-                .data_dir()
-                .join("browser")
-                .join("screenshots");
-            let factory = browser_backend::WebView2Factory::new(bridge, screenshots_dir);
-            app.manage(factory.backend());
-            let browser = tauri::async_runtime::block_on(async {
-                harness_browser::install_with(runtime.clone(), factory)
-            })?;
-            app.manage(browser);
-        }
+        install_web_panel_browser(app.handle(), &runtime)?;
         #[cfg(not(windows))]
         {
             let browser = tauri::async_runtime::block_on(async {
@@ -138,6 +113,40 @@ pub fn run() {
     })
     .run(context)
     .expect("无法启动 Rust Harness");
+}
+
+/// 桌面端可视浏览器装配：WebView2 后端（内持面板桥）注册为应用状态并挂给
+/// browser_* 工具（install_with）。面板监听与面板命令均经此后端状态取桥，
+/// 后端缺失会导致浏览器工具不可用，不会再出现桥静默失效。
+#[cfg(windows)]
+fn install_web_panel_browser(
+    app: &tauri::AppHandle,
+    runtime: &std::sync::Arc<harness_runtime::Runtime>,
+) -> harness_contracts::AppResult<()> {
+    // 面板「忽略证书错误」用户偏好跨重启保留（面板设置菜单持久化，默认关闭）。
+    let ignore_certificate_errors = tauri::async_runtime::block_on(async {
+        runtime
+            .store
+            .get(web_panel::IGNORE_CERTIFICATE_ERRORS_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    });
+    let bridge = browser_backend::new_bridge(app.clone(), ignore_certificate_errors);
+    let screenshots_dir = runtime
+        .workspaces
+        .data_dir()
+        .join("browser")
+        .join("screenshots");
+    let factory = browser_backend::WebView2Factory::new(bridge, screenshots_dir);
+    app.manage(factory.backend());
+    let browser = tauri::async_runtime::block_on(async {
+        harness_browser::install_with(runtime.clone(), factory)
+    })?;
+    app.manage(browser);
+    Ok(())
 }
 
 /// 去掉 WebView2 自带的浏览器外壳行为：默认右键菜单（刷新、打印等）和
@@ -237,4 +246,31 @@ mod web_link_tests {
             assert!(super::web_panel::validated_url(url).is_err());
         }
     }
+}
+
+/// 忽略证书错误用户偏好 KV 读写契约（面板菜单持久化）：布尔值原样往返。
+#[test]
+fn certificate_error_preference_roundtrips_through_store() {
+    let temp = tempfile::tempdir().expect("临时目录");
+    let runtime = tauri::async_runtime::block_on(async {
+        harness_runtime::Runtime::open(temp.path().join("host"))
+            .await
+            .expect("Runtime 构建失败")
+    });
+    tauri::async_runtime::block_on(async {
+        runtime
+            .store
+            .set(
+                web_panel::IGNORE_CERTIFICATE_ERRORS_KEY,
+                &serde_json::json!(true),
+            )
+            .await
+            .unwrap();
+        let stored = runtime
+            .store
+            .get(web_panel::IGNORE_CERTIFICATE_ERRORS_KEY)
+            .await
+            .unwrap();
+        assert_eq!(stored, Some(serde_json::json!(true)));
+    });
 }

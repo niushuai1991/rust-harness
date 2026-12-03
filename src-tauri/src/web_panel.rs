@@ -64,7 +64,10 @@ pub(crate) async fn create_panel_webview(
     }
     let window = app.get_window("main").ok_or("找不到主窗口")?;
     let handle = app.clone();
-    let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(parsed))
+    // 先以 about:blank 创建：创建即导航会让首次导航的证书错误等事件发生在
+    // 事件监听注册之前，导致首航放行失效；注册完成后再导航到目标地址。
+    let initial = validated_url("about:blank").expect("about:blank 是合法网址");
+    let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(initial))
         .on_navigation(|url| validated_url(url.as_str()).is_ok())
         .on_new_window(move |url, _| {
             if validated_url(url.as_str()).is_ok() {
@@ -86,7 +89,13 @@ pub(crate) async fn create_panel_webview(
         .map_err(|e| e.to_string())?;
     view.hide().map_err(|e| e.to_string())?;
     #[cfg(windows)]
-    crate::browser_backend::register_panel_listeners(&view, app);
+    match app.try_state::<Arc<crate::browser_backend::WebView2Backend>>() {
+        Some(backend) => {
+            crate::browser_backend::register_panel_listeners(&view, backend.bridge());
+        }
+        None => tracing::warn!("可视浏览器后端未就绪，跳过面板事件监听"),
+    }
+    view.navigate(parsed).map_err(|e| e.to_string())?;
     Ok(view)
 }
 
@@ -174,10 +183,10 @@ pub async fn web_panel_set_ignore_certificate_errors(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let bridge = app
-            .try_state::<Arc<crate::browser_backend::BrowserBridge>>()
+        let backend = app
+            .try_state::<Arc<crate::browser_backend::WebView2Backend>>()
             .ok_or("可视浏览器后端未就绪")?;
-        bridge.set_ignore_certificate_errors(enabled);
+        backend.bridge().set_ignore_certificate_errors(enabled);
         state
             .store
             .set(IGNORE_CERTIFICATE_ERRORS_KEY, &serde_json::json!(enabled))
