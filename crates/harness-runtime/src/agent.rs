@@ -4573,6 +4573,9 @@ impl Runtime {
             }
             "web_fetch" => fetch(arg(a, "url")?, cancel).await?,
             "todo_write" | "plan_write" | "goal_write" => {
+                if call.name == "todo_write" {
+                    validate_todo_arguments(a)?;
+                }
                 self.append(
                     &session,
                     &format!("{}.state", call.name.trim_end_matches("_write")),
@@ -6218,6 +6221,38 @@ impl CompactionTrigger {
         }
     }
 }
+/// todo_write 入参校验：每条待办必须提供非空 content、
+/// 三态 status（pending | in_progress | completed）与非空 activeForm；空 items 合法（清空清单）。
+fn validate_todo_arguments(args: &Value) -> AppResult<()> {
+    let Some(items) = args.get("items").and_then(Value::as_array) else {
+        return Err(AppError::new("TODO_INVALID", "缺少 items 待办清单数组"));
+    };
+    for item in items {
+        let Some(item) = item.as_object() else {
+            return Err(AppError::new("TODO_INVALID", "清单项必须是对象"));
+        };
+        let non_empty = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| AppError::new("TODO_INVALID", format!("清单项缺少非空 {key}")))
+        };
+        non_empty("content")?;
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::new("TODO_INVALID", "清单项缺少 status"))?;
+        if !matches!(status, "pending" | "in_progress" | "completed") {
+            return Err(AppError::new(
+                "TODO_INVALID",
+                "status 必须是 pending | in_progress | completed",
+            ));
+        }
+        non_empty("activeForm")?;
+    }
+    Ok(())
+}
 pub fn builtin_tools() -> Vec<ToolDefinition> {
     fn def(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolDefinition {
         ToolDefinition {
@@ -6273,8 +6308,8 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         ),
         def(
             "todo_write",
-            "记录待办清单",
-            json!({"items":{"type":"array","items":{"type":"object"}}}),
+            "记录待办清单。规则：一次只保留一条 in_progress，开工前先置为 in_progress，完成立即置为 completed；每次写入为全量快照，整体清空传空数组；避免重复或遗漏时先回顾现有清单。",
+            json!({"items":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string","minLength":1,"description":"任务描述（祈使句）"},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"任务状态"},"activeForm":{"type":"string","minLength":1,"description":"进行时标签（如「运行测试中」），in_progress 期间展示"}},"required":["content","status","activeForm"],"additionalProperties":false}}}),
             &["items"],
         ),
         def(
@@ -6397,5 +6432,68 @@ mod lsp_scope_tests {
             lsp_scope("workspace", &first),
             lsp_scope("workspace", &second)
         );
+    }
+}
+
+#[cfg(test)]
+mod todo_write_tests {
+    use super::*;
+
+    fn todo_item_schema() -> Value {
+        builtin_tools()
+            .iter()
+            .find(|tool| tool.name == "todo_write")
+            .expect("todo_write 工具应存在")
+            .parameters["properties"]["items"]["items"]
+            .clone()
+    }
+
+    #[test]
+    fn todo_write_schema_follows_claude_code_convention() {
+        let item = todo_item_schema();
+        assert_eq!(item["additionalProperties"], false);
+        let required: Vec<&str> = item["required"]
+            .as_array()
+            .expect("条目应有 required")
+            .iter()
+            .map(|value| value.as_str().expect("required 应为字符串数组"))
+            .collect();
+        assert_eq!(required, ["content", "status", "activeForm"]);
+        assert_eq!(
+            item["properties"]["status"]["enum"],
+            json!(["pending", "in_progress", "completed"])
+        );
+        assert_eq!(item["properties"]["content"]["type"], "string");
+        assert_eq!(item["properties"]["activeForm"]["type"], "string");
+    }
+
+    #[test]
+    fn validate_accepts_all_statuses_and_empty_list() {
+        validate_todo_arguments(&json!({"items": [
+            {"content": "写测试", "status": "completed", "activeForm": "编写测试中"},
+            {"content": "跑构建", "status": "in_progress", "activeForm": "运行构建中"},
+            {"content": "写文档", "status": "pending", "activeForm": "整理文档中"}
+        ]}))
+        .unwrap();
+        // 空清单合法：用于整体清空。
+        validate_todo_arguments(&json!({"items": []})).unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_missing_or_invalid_fields() {
+        let rejected = |args: Value| {
+            let error = validate_todo_arguments(&args).expect_err("非法输入应被拒绝");
+            assert_eq!(error.code, "TODO_INVALID");
+        };
+        rejected(json!({}));
+        rejected(json!({"items": {}}));
+        rejected(json!({"items": ["x"]}));
+        rejected(json!({"items": [{"status": "pending", "activeForm": "x"}]}));
+        rejected(json!({"items": [{"content": "  ", "status": "pending", "activeForm": "x"}]}));
+        rejected(json!({"items": [{"content": 1, "status": "pending", "activeForm": "x"}]}));
+        rejected(json!({"items": [{"content": "a", "activeForm": "x"}]}));
+        rejected(json!({"items": [{"content": "a", "status": "done", "activeForm": "x"}]}));
+        rejected(json!({"items": [{"content": "a", "status": "pending"}]}));
+        rejected(json!({"items": [{"content": "a", "status": "pending", "activeForm": ""}]}));
     }
 }

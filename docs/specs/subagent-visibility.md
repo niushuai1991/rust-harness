@@ -45,7 +45,7 @@
 - `EventCard` 新增分支（props 改为 `EventCardExtras` 透传 `onOpenSession`/`activeIds`）：
   - `subagent.created`：卡片「已创建子代理」，附「查看会话」跳转按钮（`openSession` 会话缺失时经 `session_list` 补齐并校验同工作区）；运行中显示 live-dot；`historyOnly=true`（fork 副本内的历史记录）不提供跳转并说明来源。
   - `subagent.message_sent`：「已向子代理投递任务」+ 内容预览 + 同上跳转。
-  - `todo.state`：待办清单卡片（逐项渲染 text/content/title 与 done/completed/status 完成态，完成项划线）。
+  - `todo.state`：待办清单卡片（逐项渲染 content/status/activeForm 三态约定，完成项划线、进行项高亮并优先展示进行时标签；旧事件回落 text/title 与 done/completed 布尔）。
   - `plan.state`/`goal.state`：计划/目标文本卡片（Markdown 渲染）。
 - 样式追加 `subagent-row`、`subagent-card`、`todo-list`；列表徽标样式 `subagent-badge`、`session-row.child` 随列表展示移除，新增 `composer-tools`、`composer-bottom-right`、`composer-subagent*`、`subagent-panel*`。
 

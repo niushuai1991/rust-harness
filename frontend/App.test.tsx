@@ -3919,6 +3919,42 @@ describe("输入框待办清单浮层", () => {
     expect(overviewCalls).toBeGreaterThan(1);
   });
 });
+describe("todo.state 新约定渲染", () => {
+  it("按 content/status/activeForm 渲染：当前项取 in_progress 并展示进行时标签", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) =>
+      name === "session_timeline_page"
+        ? timeline(args.sessionId, [
+            {
+              id: "t1",
+              sessionId: "a",
+              seq: "1",
+              kind: "todo.state",
+              data: {
+                items: [
+                  { content: "梳理结构", status: "completed", activeForm: "梳理结构中" },
+                  { content: "补充测试", status: "in_progress", activeForm: "补充测试中" },
+                  { content: "写文档", status: "pending", activeForm: "整理文档中" },
+                ],
+              },
+              createdAt: "",
+            },
+          ])
+        : original(name, args),
+    );
+    const { container } = render(<App />);
+    await openSidebarSession(/会话 A/);
+    fireEvent.click(await screen.findByText("待办清单"));
+    // 折叠头：当前项取 in_progress 的 activeForm，完成计数 1/3。
+    expect(container.querySelector(".zc-card summary .zc-primary")?.textContent).toContain(
+      "补充测试中",
+    );
+    expect(container.querySelector(".zc-card summary .zc-meta")?.textContent).toContain("1/3");
+    expect(container.querySelectorAll(".zc-row.done").length).toBe(1);
+    expect(container.querySelector(".zc-row.current")?.textContent).toContain("补充测试");
+    expect(container.querySelector(".zc-row.pending")?.textContent).toContain("写文档");
+  });
+});
 describe("计划与目标面板", () => {
   it("侧边栏入口打开面板并跨会话汇总，可跳转同工作区会话", async () => {
     const original = mocks.command.getMockImplementation()!;

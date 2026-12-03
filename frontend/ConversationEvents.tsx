@@ -31,6 +31,7 @@ import { ToolCard } from "./ToolCard";
 import { ShellCommandCard } from "./ShellCommandCard";
 import { PluginResultCards } from "./PluginResultCards";
 import { JOB_STATUS, SCHEDULE_STATUS } from "./BackgroundTasksPanel";
+import { todoStatus } from "./TodoList";
 import { useSidePanel } from "./sidePanelStore";
 import type { SessionEvent, TimelineTurn, ArtifactMetadata } from "./types";
 
@@ -631,8 +632,7 @@ export function noteLiveStateEvent(event: SessionEvent) {
   if (liveTodoIds.size >= 64) liveTodoIds.clear();
   liveTodoIds.add(event.id);
 }
-const todoDone = (item: Record<string, unknown>) =>
-  item.done === true || item.completed === true || item.status === "completed";
+const todoDone = (item: Record<string, unknown>) => todoStatus(item) === "completed";
 function TodoStateCard({
   event,
   items,
@@ -641,8 +641,16 @@ function TodoStateCard({
   items: Record<string, unknown>[];
 }) {
   const done = items.filter(todoDone).length;
-  const current = items.findIndex((item) => !todoDone(item));
-  const active = String(items[current]?.text ?? items.at(-1)?.text ?? "当前任务");
+  // 当前项优先取 status === "in_progress"；旧事件无三态字段时回落第一个未完成项。
+  const current = items.findIndex((item) => todoStatus(item) === "in_progress");
+  const fallback = items.findIndex((item) => !todoDone(item));
+  const activeIndex = current >= 0 ? current : fallback >= 0 ? fallback : items.length - 1;
+  const active = String(
+    items[activeIndex]?.activeForm ??
+      items[activeIndex]?.content ??
+      items[activeIndex]?.text ??
+      "当前任务",
+  );
   return (
     <details className="zc-card" open={liveTodoIds.has(event.id)}>
       <summary>
@@ -665,7 +673,7 @@ function TodoStateCard({
                 <span className="zc-ico ok">
                   <CircleCheck size={14} />
                 </span>
-              ) : index === current ? (
+              ) : index === activeIndex ? (
                 <span className="zc-ico cur">
                   <ArrowRight size={14} />
                 </span>
@@ -677,10 +685,10 @@ function TodoStateCard({
               return (
                 <div
                   key={index}
-                  className={`zc-row ${isDone ? "done" : index === current ? "current" : "pending"}`}
+                  className={`zc-row ${isDone ? "done" : index === activeIndex ? "current" : "pending"}`}
                 >
                   {ico}
-                  <span>{String(item.text ?? "")}</span>
+                  <span>{String(item.content ?? item.text ?? "")}</span>
                 </div>
               );
             })}

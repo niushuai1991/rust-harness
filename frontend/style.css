@@ -1536,6 +1536,11 @@ h1 {
   padding: 4px 0;
   color: var(--text);
 }
+/* 进行中的待办行：加粗强调；完成行保持既有划线样式。 */
+.todo-list li.current {
+  color: var(--text);
+  font-weight: 550;
+}
 .todo-list li.done {
   color: var(--muted);
   text-decoration: line-through;

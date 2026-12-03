@@ -4665,3 +4665,104 @@ async fn failed_edit_result_has_no_diff() {
     assert_eq!(edit.data["status"], "error");
     assert!(edit.data["diff"].is_null(), "失败结果不应携带 diff");
 }
+
+#[tokio::test]
+async fn todo_write_rejects_invalid_items_without_persisting_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "todo")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "todo-1",
+                "todo_write",
+                json!({"items": [{"content": "缺少状态与进行时标签"}]}),
+            ),
+            ModelAnswer {
+                content: "已收到校验失败".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "记录待办".into(), provider.clone())
+        .await
+        .unwrap();
+
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    // 校验失败：不落 todo.state，模型收到可自愈的 is_error 结果，回合正常结束。
+    assert!(!events.iter().any(|event| event.kind == "todo.state"));
+    let failed = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["isError"] == true)
+        .expect("应有 is_error 的工具结果");
+    assert_eq!(failed.data["status"], "error");
+    // 拦截可能发生在 schema 校验层或执行层校验，两条防线都算修复生效。
+    let message = failed.data["content"].as_str().unwrap();
+    assert!(message.contains("JSON Schema") || message.contains("TODO_INVALID"));
+}
+
+#[tokio::test]
+async fn todo_write_persists_claude_code_style_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "todo")
+        .await
+        .unwrap();
+    let items = json!({
+        "items": [
+            {"content": "梳理结构", "status": "completed", "activeForm": "梳理结构中"},
+            {"content": "补充测试", "status": "in_progress", "activeForm": "补充测试中"},
+            {"content": "写文档", "status": "pending", "activeForm": "整理文档中"}
+        ]
+    });
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("todo-1", "todo_write", items.clone()),
+            ModelAnswer {
+                content: "清单已更新".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "记录待办".into(), provider.clone())
+        .await
+        .unwrap();
+
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let state = events
+        .iter()
+        .find(|event| event.kind == "todo.state")
+        .expect("合法清单应落 todo.state");
+    assert_eq!(state.data, items);
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["name"] == "todo_write")
+        .expect("应有 todo_write 结果");
+    assert_eq!(result.data["isError"], false);
+}
