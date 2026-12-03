@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -41,15 +41,19 @@ pub struct BrowserBridge {
     refs: Mutex<HashMap<String, String>>,
     /// 最近一次导航完成时的页面 URL（`NavigationCompleted` 时刷新）。
     current: Mutex<Option<String>>,
+    /// 「忽略证书错误」开关：`ServerCertificateErrorDetected` 事件实时读取，
+    /// 用户偏好（面板菜单）跨重启持久，agent 经 browser_configure 的修改仅会话级。
+    ignore_certificate_errors: AtomicBool,
 }
 
-pub fn new_bridge(app: tauri::AppHandle) -> Arc<BrowserBridge> {
+pub fn new_bridge(app: tauri::AppHandle, ignore_certificate_errors: bool) -> Arc<BrowserBridge> {
     let (nav_tx, _) = tokio::sync::watch::channel(0);
     Arc::new(BrowserBridge {
         app,
         nav_tx,
         refs: Mutex::new(HashMap::new()),
         current: Mutex::new(None),
+        ignore_certificate_errors: AtomicBool::new(ignore_certificate_errors),
     })
 }
 
@@ -60,6 +64,18 @@ impl BrowserBridge {
 
     fn nav_current(&self) -> u64 {
         self.nav_tx.borrow().clone()
+    }
+
+    /// 当前「忽略证书错误」开关状态。
+    pub(crate) fn ignore_certificate_errors(&self) -> bool {
+        self.ignore_certificate_errors.load(Ordering::Relaxed)
+    }
+
+    /// 修改「忽略证书错误」开关并向前端广播（面板菜单与 agent 修改共用此路径）。
+    pub(crate) fn set_ignore_certificate_errors(&self, enabled: bool) {
+        self.ignore_certificate_errors
+            .store(enabled, Ordering::Relaxed);
+        let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-cert-ignore", enabled);
     }
 
     /// 等待下一次导航完成（`NavigationCompleted`）；超时返回 false，不视为失败。
@@ -162,6 +178,12 @@ pub(crate) fn panel_current_url(app: &tauri::AppHandle) -> Option<String> {
         .and_then(|bridge| bridge.current.lock().unwrap().clone())
 }
 
+/// 面板「忽略证书错误」开关当前状态（仅 Windows；桥未就绪时为 None）。
+pub(crate) fn certificate_errors_flag(app: &tauri::AppHandle) -> Option<bool> {
+    app.try_state::<Arc<BrowserBridge>>()
+        .map(|bridge| bridge.ignore_certificate_errors())
+}
+
 /// 导航白名单（契约层 + 应用内部地址防护）；`about:blank` 仅用于面板初始化。
 fn check_url(url: &str) -> AppResult<()> {
     if !is_allowed_url(url) {
@@ -221,6 +243,7 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, app: &tauri::AppHa
         let apply = || -> windows::core::Result<()> {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+                COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
                 COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
             };
             use windows::core::Interface;
@@ -327,6 +350,35 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, app: &tauri::AppHa
             let mut escape_token = 0;
             unsafe {
                 controller.add_AcceleratorKeyPressed(&escape_handler, &mut escape_token)?;
+            }
+            // 证书错误：开关打开时放行当次请求（事件每次实时读开关，切换即时生效）。
+            // 需要 WebView2 Runtime ≥ 1.0.2210.55；旧运行时 cast 失败仅记日志，其余功能不受影响。
+            let cert_bridge = bridge.clone();
+            let cert_handler = webview2_com::ServerCertificateErrorDetectedEventHandler::create(
+                Box::new(move |_core, args| {
+                    if let Some(args) = args {
+                        if cert_bridge.ignore_certificate_errors() {
+                            unsafe {
+                                args.SetAction(
+                                    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+                                )?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }),
+            );
+            match core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_14>() {
+                Ok(core14) => {
+                    let mut cert_token = 0;
+                    unsafe {
+                        core14
+                            .add_ServerCertificateErrorDetected(&cert_handler, &mut cert_token)?;
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    "WebView2 运行时过旧（需 1.0.2210.55+），忽略证书错误不可用：{error}"
+                ),
             }
             Ok(())
         };
@@ -716,6 +768,23 @@ impl BrowserBackend for WebView2Backend {
             BrowserCommand::Press { key } => self.press(&key).await,
             BrowserCommand::Screenshot { full_page } => self.screenshot(full_page).await,
             BrowserCommand::Evaluate { expression } => self.evaluate(&expression).await,
+            BrowserCommand::Configure {
+                ignore_certificate_errors,
+            } => {
+                // 开关在 bridge 上，面板 webview 未创建也可设置；
+                // 实际拦截靠 ServerCertificateErrorDetected 事件实时读开关。
+                if let Some(enabled) = ignore_certificate_errors {
+                    self.bridge.set_ignore_certificate_errors(enabled);
+                }
+                let state = self.bridge.ignore_certificate_errors();
+                Ok(CommandOutcome {
+                    summary: format!(
+                        "忽略证书错误：{}（会话内有效）",
+                        if state { "已开启" } else { "已关闭" }
+                    ),
+                    ..Default::default()
+                })
+            }
             BrowserCommand::Close => {
                 self.bridge.refs.lock().unwrap().clear();
                 Ok(CommandOutcome {

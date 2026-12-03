@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Ellipsis, RotateCw } from "lucide-react";
 import { command, errorText } from "./api";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -18,10 +18,17 @@ function enqueue(action: () => Promise<unknown>, onError?: (error: unknown) => v
 }
 export function WebPanel({ url }: { url: string | null }) {
   const area = useRef<HTMLDivElement>(null),
+    settingsButton = useRef<HTMLButtonElement>(null),
     [error, setError] = useState("");
   const [liveUrl, setLiveUrl] = useState<string | null>(url),
     [canBack, setCanBack] = useState(false),
     [canForward, setCanForward] = useState(false);
+  // 「...」设置菜单与忽略证书错误开关：状态读取失败（非 Windows 或可视后端
+  // 不可用）时整个设置入口不渲染。agent 经 browser_configure 的修改通过
+  // web-panel-cert-ignore 事件同步到这里。
+  const [certSettings, setCertSettings] = useState(false),
+    [certIgnore, setCertIgnore] = useState(false),
+    [certMenu, setCertMenu] = useState<{ x: number; y: number } | null>(null);
   // 已应用的地址：load-status 回显后跳过重复打开，避免 open→事件→open 循环。
   const applied = useRef<string | null>(null);
   async function history(action: string) {
@@ -31,6 +38,39 @@ export function WebPanel({ url }: { url: string | null }) {
       setError(errorText(e));
     }
   }
+  // 设置入口初始状态（用户偏好跨重启持久，默认关闭）。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    // Promise.resolve 兜底：测试中 restoreAllMocks 后 command 可能返回 undefined。
+    Promise.resolve(command<boolean>("web_panel_ignore_certificate_errors"))
+      .then((enabled) => {
+        if (!active) return;
+        setCertSettings(true);
+        setCertIgnore(Boolean(enabled));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  // 设置菜单：外部按下或 Escape 关闭（同链接右键菜单模式）。
+  useEffect(() => {
+    if (!certMenu) return;
+    const dismiss = () => setCertMenu(null);
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setCertMenu(null);
+      }
+    };
+    document.addEventListener("mousedown", dismiss);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("mousedown", dismiss);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [certMenu]);
   // 打开/换页：web_panel_open 幂等（webview 已存在则导航，不重建）。
   useEffect(() => {
     if (!url || applied.current === url) return;
@@ -67,6 +107,10 @@ export function WebPanel({ url }: { url: string | null }) {
             if (!active) return;
             setCanBack(event.payload[0]);
             setCanForward(event.payload[1]);
+          }),
+          listen<boolean>("web-panel-cert-ignore", (event) => {
+            if (!active) return;
+            setCertIgnore(event.payload);
           }),
         ]).then((stops) => {
           if (active) unlisteners = stops;
@@ -124,6 +168,25 @@ export function WebPanel({ url }: { url: string | null }) {
       setError(errorText(e));
     }
   }
+  function openSettings() {
+    const rect = settingsButton.current?.getBoundingClientRect();
+    if (!rect) return;
+    setCertMenu({
+      x: Math.max(4, Math.min(rect.right - 190, window.innerWidth - 196)),
+      y: Math.min(rect.bottom + 6, window.innerHeight - 80),
+    });
+  }
+  async function toggleCertIgnore() {
+    const next = !certIgnore;
+    try {
+      await command("web_panel_set_ignore_certificate_errors", { enabled: next });
+      setCertIgnore(next);
+      // 开关对新加载生效：开启后刷新一次，重试刚才证书失败的页面。
+      if (next && (liveUrl ?? url)) await history("reload");
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
   return (
     <div className="web-panel">
       <div className="web-panel-address">
@@ -152,10 +215,41 @@ export function WebPanel({ url }: { url: string | null }) {
             浏览器打开
           </button>
         )}
+        {certSettings && (
+          <button
+            type="button"
+            ref={settingsButton}
+            aria-label="浏览器设置"
+            aria-haspopup="menu"
+            aria-expanded={certMenu !== null}
+            onClick={openSettings}
+          >
+            <Ellipsis size={15} />
+          </button>
+        )}
       </div>
       {error && (
         <div role="alert" className="inline-error">
           网页无法打开：{error}
+        </div>
+      )}
+      {certMenu && (
+        <div
+          className="session-context-menu link-context-menu web-panel-menu"
+          role="menu"
+          aria-label="浏览器设置"
+          style={{ left: certMenu.x, top: certMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={certIgnore}
+            title="忽略自签名/无效证书（对模型 browser_configure 同一生效；开启后自动刷新当前页）"
+            onClick={() => void toggleCertIgnore()}
+          >
+            忽略证书错误
+          </button>
         </div>
       )}
       <div className="web-panel-content" ref={area} />

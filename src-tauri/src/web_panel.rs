@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use harness_runtime::Runtime;
 use tauri::{
     LogicalPosition, LogicalSize, Manager, WebviewUrl,
     webview::{NewWindowResponse, WebviewBuilder},
@@ -5,6 +8,10 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 
 pub(crate) const LABEL: &str = "session-link-web";
+
+/// 「忽略证书错误」用户偏好的 KV 键（跨重启保留；agent 经 browser_configure
+/// 的修改是会话级，不写此键）。
+pub(crate) const IGNORE_CERTIFICATE_ERRORS_KEY: &str = "web_panel.ignore_certificate_errors";
 
 pub(crate) fn external_url(raw: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(raw).map_err(|_| "无效的网址".to_string())?;
@@ -137,5 +144,50 @@ pub async fn web_panel_history(app: tauri::AppHandle, action: String) -> Result<
     {
         let _ = (app, action);
         Err("网页面板历史导航仅支持 Windows".into())
+    }
+}
+
+/// 读取面板「忽略证书错误」开关当前状态（Windows 可视后端）。
+#[tauri::command]
+#[specta::specta]
+pub async fn web_panel_ignore_certificate_errors(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::browser_backend::certificate_errors_flag(&app)
+            .ok_or_else(|| "可视浏览器后端未就绪".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("忽略证书错误仅支持 Windows".into())
+    }
+}
+
+/// 设置面板「忽略证书错误」开关：改后端当前值（广播前端事件）并持久化用户偏好。
+/// 开启后已失败的页面需重新加载才会生效（前端在切换成功后自动刷新一次）。
+#[tauri::command]
+#[specta::specta]
+pub async fn web_panel_set_ignore_certificate_errors(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Runtime>>,
+    enabled: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let bridge = app
+            .try_state::<Arc<crate::browser_backend::BrowserBridge>>()
+            .ok_or("可视浏览器后端未就绪")?;
+        bridge.set_ignore_certificate_errors(enabled);
+        state
+            .store
+            .set(IGNORE_CERTIFICATE_ERRORS_KEY, &serde_json::json!(enabled))
+            .await
+            .map_err(|e| e.message)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, enabled);
+        Err("忽略证书错误仅支持 Windows".into())
     }
 }

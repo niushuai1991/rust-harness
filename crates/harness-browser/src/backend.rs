@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,14 +39,18 @@ pub struct CdpBackend {
     session: tokio::sync::Mutex<Option<LiveSession>>,
     screenshots_dir: PathBuf,
     counter: AtomicU64,
+    /// 会话级设置：忽略证书错误（`Security.setIgnoreCertificateErrors`）。
+    /// 与工厂共享，浏览器进程回收重建后依然保留。
+    ignore_certificate_errors: Arc<AtomicBool>,
 }
 
 impl CdpBackend {
-    pub fn new(screenshots_dir: PathBuf) -> Self {
+    pub fn new(screenshots_dir: PathBuf, ignore_certificate_errors: Arc<AtomicBool>) -> Self {
         Self {
             session: tokio::sync::Mutex::new(None),
             screenshots_dir,
             counter: AtomicU64::new(0),
+            ignore_certificate_errors,
         }
     }
 
@@ -61,8 +68,55 @@ impl CdpBackend {
                 cdp,
                 refs: HashMap::new(),
             });
+            self.apply_certificate_setting(slot.as_mut().expect("session ensured"))
+                .await;
         }
         Ok(slot.as_mut().expect("session ensured"))
+    }
+
+    /// 连接建立后按开关下发证书错误忽略；新浏览器默认即不忽略，仅在开启时下发。
+    /// 失败不阻断会话（记日志，后续 browser_configure 可重试）。
+    async fn apply_certificate_setting(&self, session: &LiveSession) {
+        if !self.ignore_certificate_errors.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Err(error) = session
+            .cdp
+            .call(
+                "Security.setIgnoreCertificateErrors",
+                json!({"ignore": true}),
+            )
+            .await
+        {
+            tracing::warn!("下发忽略证书错误设置失败：{error}");
+        }
+    }
+
+    /// 查看/修改忽略证书错误开关；浏览器已启动时立即生效，未启动时
+    /// 不触发懒启动（留到下次连接建立时应用）。
+    async fn configure(
+        &self,
+        guard: &mut Option<LiveSession>,
+        ignore_certificate_errors: Option<bool>,
+    ) -> AppResult<CommandOutcome> {
+        if let Some(enabled) = ignore_certificate_errors {
+            self.ignore_certificate_errors
+                .store(enabled, Ordering::Relaxed);
+            if let Some(session) = guard.as_mut() {
+                session
+                    .cdp
+                    .call(
+                        "Security.setIgnoreCertificateErrors",
+                        json!({"ignore": enabled}),
+                    )
+                    .await?;
+            }
+        }
+        let state = self.ignore_certificate_errors.load(Ordering::Relaxed);
+        Ok(CommandOutcome {
+            summary: format!("忽略证书错误：{}", if state { "已开启" } else { "已关闭" }),
+            ..Default::default()
+        })
     }
 
     async fn navigate(&self, session: &mut LiveSession, url: &str) -> AppResult<CommandOutcome> {
@@ -367,7 +421,45 @@ impl CdpBackend {
 impl BrowserBackend for CdpBackend {
     async fn execute(&self, command: BrowserCommand) -> AppResult<CommandOutcome> {
         let mut guard = self.session.lock().await;
-        let session = self.ensure_session(&mut guard).await?;
+        // configure/close 不经 ensure_session：configure 无会话时仅改状态（避免无谓
+        // 懒启动），close 直接回收已持有的会话锁，不能再进 run 二次加锁。
+        match command {
+            BrowserCommand::Configure {
+                ignore_certificate_errors,
+            } => {
+                return self.configure(&mut guard, ignore_certificate_errors).await;
+            }
+            BrowserCommand::Close => {
+                if let Some(mut live) = guard.take() {
+                    live.browser.shutdown().await;
+                }
+                return Ok(CommandOutcome {
+                    summary: "浏览器已关闭".into(),
+                    ..Default::default()
+                });
+            }
+            other => {
+                let session = self.ensure_session(&mut guard).await?;
+                return self.run(other, session).await;
+            }
+        }
+    }
+
+    async fn close(&self) -> AppResult<()> {
+        if let Some(mut live) = self.session.lock().await.take() {
+            live.browser.shutdown().await;
+        }
+        Ok(())
+    }
+}
+
+impl CdpBackend {
+    /// 导航/快照/交互类命令：都要求浏览器会话已建立。
+    async fn run(
+        &self,
+        command: BrowserCommand,
+        session: &mut LiveSession,
+    ) -> AppResult<CommandOutcome> {
         match command {
             BrowserCommand::Navigate { url } => self.navigate(session, &url).await,
             BrowserCommand::Back => self.back(session).await,
@@ -391,23 +483,10 @@ impl BrowserBackend for CdpBackend {
             BrowserCommand::Press { key } => self.press(session, &key).await,
             BrowserCommand::Screenshot { full_page } => self.screenshot(session, full_page).await,
             BrowserCommand::Evaluate { expression } => self.evaluate(session, &expression).await,
-            BrowserCommand::Close => {
-                if let Some(mut live) = guard.take() {
-                    live.browser.shutdown().await;
-                }
-                Ok(CommandOutcome {
-                    summary: "浏览器已关闭".into(),
-                    ..Default::default()
-                })
+            BrowserCommand::Configure { .. } | BrowserCommand::Close => {
+                unreachable!("execute 已分发 configure/close")
             }
         }
-    }
-
-    async fn close(&self) -> AppResult<()> {
-        if let Some(mut live) = self.session.lock().await.take() {
-            live.browser.shutdown().await;
-        }
-        Ok(())
     }
 }
 

@@ -2,6 +2,7 @@
 //! 环境未安装 Edge/Chrome 时打印原因并跳过（不视为失败）。
 use harness_browser::backend::{BrowserBackend, CdpBackend};
 use harness_browser::command::{BrowserCommand, SnapshotView};
+use std::sync::{Arc, atomic::AtomicBool};
 
 const PAGE: &str = r#"<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>浏览器集成测试页</title></head><body>
@@ -83,7 +84,7 @@ async fn full_flow_against_real_headless_browser() {
     }
     let base = spawn_test_page().await;
     let dir = tempfile::tempdir().unwrap();
-    let backend = CdpBackend::new(dir.path().to_path_buf());
+    let backend = CdpBackend::new(dir.path().to_path_buf(), Arc::new(AtomicBool::new(false)));
 
     let navigated = backend
         .execute(BrowserCommand::Navigate { url: base.clone() })
@@ -179,6 +180,79 @@ async fn full_flow_against_real_headless_browser() {
     );
     assert!(info.width > 0 && info.height > 0);
 
+    backend
+        .execute(BrowserCommand::Close)
+        .await
+        .expect("关闭失败");
+}
+
+/// 忽略证书错误开关：无会话时 configure 仅改状态，不懒启动浏览器。
+#[tokio::test]
+async fn configure_without_session_only_updates_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = CdpBackend::new(dir.path().to_path_buf(), Arc::new(AtomicBool::new(false)));
+    let query = backend
+        .execute(BrowserCommand::Configure {
+            ignore_certificate_errors: None,
+        })
+        .await
+        .expect("查询失败");
+    assert!(
+        query.summary.contains("已关闭"),
+        "查询结果：{}",
+        query.summary
+    );
+    let enabled = backend
+        .execute(BrowserCommand::Configure {
+            ignore_certificate_errors: Some(true),
+        })
+        .await
+        .expect("开启失败");
+    assert!(
+        enabled.summary.contains("已开启"),
+        "开启结果：{}",
+        enabled.summary
+    );
+    let disabled = backend
+        .execute(BrowserCommand::Configure {
+            ignore_certificate_errors: Some(false),
+        })
+        .await
+        .expect("关闭失败");
+    assert!(
+        disabled.summary.contains("已关闭"),
+        "关闭结果：{}",
+        disabled.summary
+    );
+}
+
+/// 真实浏览器：连接即按开关下发 Security.setIgnoreCertificateErrors，
+/// 运行中切换关闭后状态同步（Security 域调用被拒绝时本用例失败）。
+#[tokio::test]
+async fn configure_applies_security_domain_on_real_browser() {
+    if let Err(e) = harness_browser::launcher::find_executable(None) {
+        eprintln!("跳过：{e}");
+        return;
+    }
+    let base = spawn_test_page().await;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = CdpBackend::new(dir.path().to_path_buf(), Arc::new(AtomicBool::new(true)));
+    let navigated = backend
+        .execute(BrowserCommand::Navigate { url: base })
+        .await
+        .expect("导航失败");
+    assert!(
+        navigated.summary.contains("浏览器集成测试页"),
+        "导航结果：{}",
+        navigated.summary
+    );
+    let off = backend
+        .execute(BrowserCommand::Configure {
+            ignore_certificate_errors: Some(false),
+        })
+        .await
+        .expect("运行中关闭失败");
+    assert!(off.summary.contains("已关闭"), "关闭结果：{}", off.summary);
     backend
         .execute(BrowserCommand::Close)
         .await

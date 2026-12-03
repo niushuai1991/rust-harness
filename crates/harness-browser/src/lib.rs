@@ -17,12 +17,12 @@ use harness_runtime::{ExternalTool, Registration, Runtime, ToolContext};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
-const TOOL_NAMES: [&str; 8] = [
+const TOOL_NAMES: [&str; 9] = [
     "browser_navigate",
     "browser_snapshot",
     "browser_click",
@@ -30,6 +30,7 @@ const TOOL_NAMES: [&str; 8] = [
     "browser_press",
     "browser_screenshot",
     "browser_evaluate",
+    "browser_configure",
     "browser_close",
 ];
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -41,12 +42,19 @@ pub trait BackendFactory: Send + Sync {
 
 struct CdpFactory {
     screenshots_dir: PathBuf,
+    /// 会话级设置：忽略证书错误。放在工厂层跨浏览器进程回收保留，
+    /// 每个新 CdpBackend 实例连接建立后按它重新应用。
+    ignore_certificate_errors: Arc<AtomicBool>,
 }
 
 impl BackendFactory for CdpFactory {
     fn create(&self) -> BoxFuture<'_, AppResult<Arc<dyn BrowserBackend>>> {
         let dir = self.screenshots_dir.clone();
-        Box::pin(async move { Ok(Arc::new(CdpBackend::new(dir)) as Arc<dyn BrowserBackend>) })
+        let ignore_certificate_errors = self.ignore_certificate_errors.clone();
+        Box::pin(async move {
+            Ok(Arc::new(CdpBackend::new(dir, ignore_certificate_errors))
+                as Arc<dyn BrowserBackend>)
+        })
     }
 }
 
@@ -113,6 +121,7 @@ pub fn install(runtime: Arc<Runtime>) -> AppResult<Installed> {
         runtime,
         CdpFactory {
             screenshots_dir: dir,
+            ignore_certificate_errors: Arc::default(),
         },
     )
 }
@@ -207,6 +216,11 @@ fn definition(name: &str) -> ToolDefinition {
             vec!["expression"],
             "在当前页面执行只读 JavaScript 表达式并返回 JSON 结果（读取页面状态用）",
         ),
+        "browser_configure" => (
+            json!({"ignoreCertificateErrors": {"type": "boolean"}}),
+            vec![],
+            "查看或修改内置浏览器会话设置：ignoreCertificateErrors 为布尔值时开启/关闭忽略证书错误（自签名证书站点用，会话内有效），不传参数返回当前状态",
+        ),
         "browser_close" => (json!({}), vec![], "关闭浏览器会话"),
         other => unreachable!("未注册的浏览器工具 {other}"),
     };
@@ -254,6 +268,21 @@ fn build_command(name: &str, args: &Value) -> AppResult<BrowserCommand> {
         "browser_evaluate" => BrowserCommand::Evaluate {
             expression: text("expression")?,
         },
+        "browser_configure" => {
+            let flag = match args.get("ignoreCertificateErrors") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(enabled)) => Some(*enabled),
+                Some(_) => {
+                    return Err(AppError::new(
+                        "TOOL_ARGUMENTS",
+                        "ignoreCertificateErrors 需为布尔值",
+                    ));
+                }
+            };
+            BrowserCommand::Configure {
+                ignore_certificate_errors: flag,
+            }
+        }
         "browser_close" => BrowserCommand::Close,
         other => {
             return Err(AppError::new(
@@ -286,5 +315,60 @@ impl ExternalTool for Tool {
             diff: None,
             escalated: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configure_parses_optional_flag_and_query() {
+        assert_eq!(
+            build_command("browser_configure", &json!({})).unwrap(),
+            BrowserCommand::Configure {
+                ignore_certificate_errors: None
+            }
+        );
+        assert_eq!(
+            build_command(
+                "browser_configure",
+                &json!({"ignoreCertificateErrors": true})
+            )
+            .unwrap(),
+            BrowserCommand::Configure {
+                ignore_certificate_errors: Some(true)
+            }
+        );
+        assert_eq!(
+            build_command(
+                "browser_configure",
+                &json!({"ignoreCertificateErrors": false})
+            )
+            .unwrap(),
+            BrowserCommand::Configure {
+                ignore_certificate_errors: Some(false)
+            }
+        );
+        let err = build_command(
+            "browser_configure",
+            &json!({"ignoreCertificateErrors": "yes"}),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "TOOL_ARGUMENTS");
+    }
+
+    #[test]
+    fn configure_definition_documents_flag() {
+        let def = definition("browser_configure");
+        assert!(
+            def.description.contains("ignoreCertificateErrors"),
+            "描述应说明参数：{}",
+            def.description
+        );
+        assert!(
+            def.parameters["properties"]["ignoreCertificateErrors"].is_object(),
+            "缺少 ignoreCertificateErrors 参数定义"
+        );
     }
 }

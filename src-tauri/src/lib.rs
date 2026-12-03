@@ -68,7 +68,19 @@ pub fn run() {
         // 非 Windows（无 WebView2）保持 headless CDP 后端。
         #[cfg(windows)]
         {
-            let bridge = browser_backend::new_bridge(app.handle().clone());
+            // 面板「忽略证书错误」用户偏好跨重启保留（面板设置菜单持久化，默认关闭）。
+            let ignore_certificate_errors = tauri::async_runtime::block_on(async {
+                runtime
+                    .store
+                    .get(web_panel::IGNORE_CERTIFICATE_ERRORS_KEY)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+            });
+            let bridge =
+                browser_backend::new_bridge(app.handle().clone(), ignore_certificate_errors);
             let screenshots_dir = runtime
                 .workspaces
                 .data_dir()

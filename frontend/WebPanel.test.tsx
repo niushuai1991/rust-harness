@@ -132,3 +132,93 @@ it("工具栏按历史状态禁用，并调用 web_panel_history", async () => {
     expect(mocks.command).toHaveBeenCalledWith("web_panel_history", { action: "reload" }),
   );
 });
+
+it("挂载时读取忽略证书错误状态，设置菜单展示勾选态", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") return true;
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  (await screen.findByRole("button", { name: "浏览器设置" })).click();
+  const item = await screen.findByRole("menuitemcheckbox", { name: "忽略证书错误" });
+  expect(item).toHaveAttribute("aria-checked", "true");
+});
+
+it("状态读取失败（非 Windows）时不显示设置入口", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") throw new Error("仅支持 Windows");
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith("web_panel_ignore_certificate_errors"),
+  );
+  expect(screen.queryByRole("button", { name: "浏览器设置" })).toBeNull();
+});
+
+it("开启忽略证书错误时保存偏好并自动刷新当前页", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") return false;
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  (await screen.findByRole("button", { name: "浏览器设置" })).click();
+  const item = await screen.findByRole("menuitemcheckbox", { name: "忽略证书错误" });
+  expect(item).toHaveAttribute("aria-checked", "false");
+  item.click();
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith("web_panel_set_ignore_certificate_errors", {
+      enabled: true,
+    }),
+  );
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith("web_panel_history", { action: "reload" }),
+  );
+  await waitFor(() => expect(item).toHaveAttribute("aria-checked", "true"));
+});
+
+it("关闭忽略证书错误时不自动刷新", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") return true;
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  (await screen.findByRole("button", { name: "浏览器设置" })).click();
+  const item = await screen.findByRole("menuitemcheckbox", { name: "忽略证书错误" });
+  item.click();
+  await waitFor(() =>
+    expect(mocks.command).toHaveBeenCalledWith("web_panel_set_ignore_certificate_errors", {
+      enabled: false,
+    }),
+  );
+  await waitFor(() => expect(item).toHaveAttribute("aria-checked", "false"));
+  expect(mocks.command.mock.calls.some(([name]) => name === "web_panel_history")).toBe(false);
+});
+
+it("保存失败时显示错误且勾选态不变", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") return false;
+    if (name === "web_panel_set_ignore_certificate_errors") throw new Error("保存失败");
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  (await screen.findByRole("button", { name: "浏览器设置" })).click();
+  const item = await screen.findByRole("menuitemcheckbox", { name: "忽略证书错误" });
+  item.click();
+  expect(await screen.findByRole("alert")).toHaveTextContent("保存失败");
+  expect(item).toHaveAttribute("aria-checked", "false");
+});
+
+it("agent 修改开关经 web-panel-cert-ignore 事件同步勾选态", async () => {
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "web_panel_ignore_certificate_errors") return false;
+    return undefined;
+  });
+  render(<WebPanel url="https://example.com" />);
+  await waitFor(() => expect(mocks.handlers.has("web-panel-cert-ignore")).toBe(true));
+  (await screen.findByRole("button", { name: "浏览器设置" })).click();
+  const item = await screen.findByRole("menuitemcheckbox", { name: "忽略证书错误" });
+  expect(item).toHaveAttribute("aria-checked", "false");
+  act(() => mocks.handlers.get("web-panel-cert-ignore")!({ payload: true }));
+  expect(item).toHaveAttribute("aria-checked", "true");
+});
