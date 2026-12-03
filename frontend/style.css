@@ -2450,6 +2450,12 @@ h1 {
   font-weight: 550;
   box-shadow: 0 1px 3px rgba(32, 33, 36, 0.14);
 }
+.side-panel-tabs .plan-tab {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .side-panel-tabs .tab-dot {
   width: 6px;
   height: 6px;

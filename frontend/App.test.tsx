@@ -3654,16 +3654,20 @@ describe("子代理与任务状态可视化", () => {
       within(planCard).getByRole("heading", { name: "分三步走", level: 2 }),
     ).toBeInTheDocument();
     expect(within(planCard).getByRole("button", { name: "复制计划" })).toBeInTheDocument();
-    // 历史回放不自动弹抽屉；点击「查看完整计划」打开右侧计划视图并加载数据
+    // 历史回放不自动弹抽屉；点击「查看完整计划」打开该会话的独立计划标签页
     expect(useSidePanel.getState().open).toBe(false);
     fireEvent.click(within(planCard).getByRole("button", { name: /查看完整计划/ }));
     const drawer = await screen.findByRole("complementary", { name: "文件面板" });
-    expect(within(drawer).getByRole("tab", { name: "计划" })).toHaveAttribute(
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: "a" });
+    expect(await within(drawer).findByText("完整计划")).toBeInTheDocument();
+    expect(within(drawer).getByRole("tab", { name: "会话 A" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans" });
-    expect(await within(drawer).findByText("完整计划")).toBeInTheDocument();
+    expect(within(drawer).getByRole("tab", { name: "计划" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
   });
   it("实时写入计划后自动打开右侧计划抽屉并刷新面板数据", async () => {
     const original = mocks.command.getMockImplementation()!;
@@ -3704,9 +3708,9 @@ describe("子代理与任务状态可视化", () => {
     await renderOpenA();
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "写个计划" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
-    // plan_write 实时事件 → 右侧抽屉自动弹出「计划」视图
+    // plan_write 实时事件 → 右侧抽屉自动弹出该会话的独立计划标签页
     await waitFor(() =>
-      expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans" }),
+      expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: "a" }),
     );
     const drawer = await screen.findByRole("complementary", { name: "文件面板" });
     expect(await within(drawer).findByText("实时计划")).toBeInTheDocument();

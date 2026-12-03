@@ -1,5 +1,9 @@
 import { create } from "zustand";
 export type SideView = "changes" | "preview" | "web" | "plans" | "pdf" | "chat";
+export interface PlanTab {
+  sessionId: string;
+  title: string;
+}
 export interface ChatInitial {
   sessionId: string;
   text: string;
@@ -11,6 +15,8 @@ interface SidePanelState {
   webUrl: string | null;
   pdfPath: string | null;
   pdfRevision: number;
+  planTabs: PlanTab[];
+  planTabId: string | null;
   chatSessionId: string | null;
   chatParentSessionId: string | null;
   chatDrafts: Record<string, string>;
@@ -20,6 +26,9 @@ interface SidePanelState {
   openPreview: (path: string) => void;
   openWeb: (url: string) => void;
   openPlans: () => void;
+  openPlanDetail: (sessionId: string, title?: string) => void;
+  setPlanTabTitle: (sessionId: string, title: string) => void;
+  closePlanTab: (sessionId: string) => void;
   openChat: (sessionId: string, parentSessionId: string | null, initialText?: string) => void;
   setChatDraft: (sessionId: string, text: string) => void;
   consumeChatInitial: (sessionId: string) => string | null;
@@ -37,6 +46,8 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
   webUrl: null,
   pdfPath: null,
   pdfRevision: 0,
+  planTabs: [],
+  planTabId: null,
   chatSessionId: null,
   chatParentSessionId: null,
   chatDrafts: {},
@@ -46,7 +57,29 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
   openChanges: () => set({ open: true, view: "changes" }),
   openPreview: (path) => set({ open: true, view: "preview", previewPath: path }),
   openWeb: (url) => set({ open: true, view: "web", webUrl: url }),
-  openPlans: () => set({ open: true, view: "plans" }),
+  // 「计划」tab 显示跨会话索引；激活中的计划 tab 由 planTabId 指定。
+  openPlans: () => set({ open: true, view: "plans", planTabId: null }),
+  // 每个会话的计划一个独立标签页：重复打开只激活，不重复追加。
+  openPlanDetail: (sessionId, title) =>
+    set((s) => ({
+      open: true,
+      view: "plans",
+      planTabId: sessionId,
+      planTabs: s.planTabs.some((t) => t.sessionId === sessionId)
+        ? s.planTabs.map((t) => (t.sessionId === sessionId && title ? { ...t, title } : t))
+        : [...s.planTabs, { sessionId, title: title ?? "计划" }],
+    })),
+  // 详情加载到真实会话标题后回填 tab 标签。
+  setPlanTabTitle: (sessionId, title) =>
+    set((s) => ({
+      planTabs: s.planTabs.map((t) => (t.sessionId === sessionId ? { ...t, title } : t)),
+    })),
+  // 关闭激活中的计划 tab 时回到计划索引，其余 tab 保留。
+  closePlanTab: (sessionId) =>
+    set((s) => ({
+      planTabs: s.planTabs.filter((t) => t.sessionId !== sessionId),
+      planTabId: s.planTabId === sessionId ? null : s.planTabId,
+    })),
   // 侧聊：一次只承载一个会话；带首条文字时由侧聊视图在时间线激活后消费，
   // 避免实时事件早于 timeline 建立被 useChat 丢弃。
   openChat: (sessionId, parentSessionId, initialText) =>
@@ -85,6 +118,8 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       previewPath: null,
       webUrl: null,
       pdfPath: null,
+      planTabs: [],
+      planTabId: null,
       chatSessionId: null,
       chatParentSessionId: null,
       chatDrafts: {},

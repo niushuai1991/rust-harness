@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ListTodo, MessageSquare, RefreshCw, Target } from "lucide-react";
 import { SessionMarkdown } from "./SessionLinks";
 import { command, errorText } from "./api";
+import { useSidePanel } from "./sidePanelStore";
 import { TodoList } from "./TodoList";
 import type { PlanStateOverview, SessionEvent, TimelinePage } from "./types";
 
@@ -171,6 +172,16 @@ export function PlansPanel({
                   {e.kind === "todo.state" ? <ListTodo size={15} /> : <Target size={15} />}
                   <strong>{KIND_LABEL[e.kind] ?? e.kind}</strong>
                   <small className="muted">{localTime(e.updatedAt)}</small>
+                  {e.kind === "plan.state" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        useSidePanel.getState().openPlanDetail(e.sessionId, e.sessionTitle)
+                      }
+                    >
+                      标签页打开
+                    </button>
+                  )}
                 </div>
                 {e.kind === "todo.state" ? (
                   <TodoList items={todoItems(e.data)} />
@@ -184,6 +195,78 @@ export function PlansPanel({
           </article>
         ))}
       </div>
+    </div>
+  );
+}
+
+// 单会话计划标签页内容：每个计划 tab 只显示该会话的最新计划（plan.state）。
+export function PlanDetailPanel({
+  sessionId,
+  revision = 0,
+}: {
+  sessionId: string;
+  revision?: number;
+}) {
+  const [entry, setEntry] = useState<PlanStateOverview | null>(null),
+    [error, setError] = useState(""),
+    [loaded, setLoaded] = useState(false);
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const entries = await command<PlanStateOverview[]>("plan_overview");
+      setEntry(entries.find((e) => e.sessionId === sessionId && e.kind === "plan.state") ?? null);
+      setLoaded(true);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, [sessionId]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  // 事件驱动自动刷新：revision 变化时重拉该会话最新计划（与索引面板同通道）。
+  useEffect(() => {
+    if (revision > 0) void load();
+  }, [revision]);
+  // 加载到真实会话标题后回填 tab 标签（打开时可能只知道会话 id）。
+  useEffect(() => {
+    if (entry) useSidePanel.getState().setPlanTabTitle(sessionId, entry.sessionTitle);
+  }, [entry, sessionId]);
+  return (
+    <div className="plans-panel">
+      <div className="diff-intro">
+        <p className="muted">该会话的最新计划，由模型经工具写入，这里只读查看。</p>
+        <button disabled={!loaded} onClick={() => void load()}>
+          <RefreshCw size={15} />
+          刷新
+        </button>
+        <button type="button" onClick={() => useSidePanel.getState().closePlanTab(sessionId)}>
+          关闭标签页
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="inline-error">
+          {error}
+        </p>
+      )}
+      {loaded && !entry && (
+        <div className="diff-empty">
+          <Target size={28} />
+          <h3>该会话还没有计划</h3>
+          <p className="muted">会话中让模型记录计划后，会在这里显示最新内容。</p>
+        </div>
+      )}
+      {entry && (
+        <article className="plan-group">
+          <header className="plan-group-heading">
+            <MessageSquare size={16} />
+            <strong>{entry.sessionTitle}</strong>
+            <small className="muted">更新于 {localTime(entry.updatedAt)}</small>
+          </header>
+          <div className="prose">
+            <SessionMarkdown sessionLinks={false} content={String(entry.data.content ?? "")} />
+          </div>
+        </article>
+      )}
     </div>
   );
 }
