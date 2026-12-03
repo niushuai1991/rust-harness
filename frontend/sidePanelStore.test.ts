@@ -100,3 +100,49 @@ describe("右侧面板状态", () => {
     expect(useSidePanel.getState().chatDrafts).toEqual({});
   });
 });
+
+describe("计划标签页", () => {
+  it("openPlanDetail 打开独立计划 tab，重复打开只激活不重复追加", () => {
+    useSidePanel.getState().reset();
+    useSidePanel.getState().openPlanDetail("s1", "会话一");
+    expect(useSidePanel.getState()).toMatchObject({
+      open: true,
+      view: "plans",
+      planTabId: "s1",
+    });
+    expect(useSidePanel.getState().planTabs).toEqual([{ sessionId: "s1", title: "会话一" }]);
+    useSidePanel.getState().openPlanDetail("s2");
+    expect(useSidePanel.getState().planTabs).toEqual([
+      { sessionId: "s1", title: "会话一" },
+      { sessionId: "s2", title: "计划" },
+    ]);
+    useSidePanel.getState().openPlanDetail("s1", "会话一新名");
+    expect(useSidePanel.getState().planTabs).toEqual([
+      { sessionId: "s1", title: "会话一新名" },
+      { sessionId: "s2", title: "计划" },
+    ]);
+    expect(useSidePanel.getState().planTabId).toBe("s1");
+  });
+  it("closePlanTab 移除标签；关闭激活 tab 回到计划索引", () => {
+    useSidePanel.getState().reset();
+    useSidePanel.getState().openPlanDetail("s1");
+    useSidePanel.getState().openPlanDetail("s2");
+    useSidePanel.getState().openPlanDetail("s1");
+    useSidePanel.getState().closePlanTab("s2");
+    expect(useSidePanel.getState().planTabs.map((t) => t.sessionId)).toEqual(["s1"]);
+    expect(useSidePanel.getState().planTabId).toBe("s1");
+    useSidePanel.getState().closePlanTab("s1");
+    expect(useSidePanel.getState().planTabs).toEqual([]);
+    expect(useSidePanel.getState().planTabId).toBeNull();
+    expect(useSidePanel.getState().view).toBe("plans");
+  });
+  it("openPlans 显示计划索引并清除激活计划 tab，reset 清空", () => {
+    useSidePanel.getState().reset();
+    useSidePanel.getState().openPlanDetail("s1");
+    useSidePanel.getState().openPlans();
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: null });
+    useSidePanel.getState().reset();
+    expect(useSidePanel.getState().planTabs).toEqual([]);
+    expect(useSidePanel.getState().planTabId).toBeNull();
+  });
+});

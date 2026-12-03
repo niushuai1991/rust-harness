@@ -4,7 +4,7 @@ import { useSidePanel } from "./sidePanelStore";
 import { ChangesView } from "./ChangesView";
 import { PreviewView } from "./PreviewView";
 import { WebPanel } from "./WebPanel";
-import { PlansPanel } from "./PlansPanel";
+import { PlanDetailPanel, PlansPanel } from "./PlansPanel";
 import { SideChatView, type SideChatViewProps } from "./SideChatView";
 const PdfView = lazy(() => import("./PdfView").then((module) => ({ default: module.PdfView })));
 import type { ExecutionMode } from "./types";
@@ -37,6 +37,8 @@ export function SidePanel({
     webUrl = useSidePanel((s) => s.webUrl),
     pdfPath = useSidePanel((s) => s.pdfPath),
     pdfRevision = useSidePanel((s) => s.pdfRevision),
+    planTabs = useSidePanel((s) => s.planTabs),
+    planTabId = useSidePanel((s) => s.planTabId),
     chatSessionId = useSidePanel((s) => s.chatSessionId),
     chatParentSessionId = useSidePanel((s) => s.chatParentSessionId),
     setView = useSidePanel((s) => s.setView),
@@ -121,11 +123,24 @@ export function SidePanel({
           <button
             type="button"
             role="tab"
-            aria-selected={view === "plans"}
-            onClick={() => setView("plans")}
+            aria-selected={view === "plans" && planTabId === null}
+            onClick={() => useSidePanel.getState().openPlans()}
           >
             计划
           </button>
+          {planTabs.map((tab) => (
+            <button
+              key={tab.sessionId}
+              type="button"
+              role="tab"
+              className="plan-tab"
+              title={tab.title}
+              aria-selected={view === "plans" && planTabId === tab.sessionId}
+              onClick={() => useSidePanel.getState().openPlanDetail(tab.sessionId)}
+            >
+              {tab.title}
+            </button>
+          ))}
           {chatSessionId && sideChat && (
             <button
               type="button"
@@ -186,11 +201,15 @@ export function SidePanel({
               <PdfView key={pdfRevision} path={pdfPath} sessionId={pdfSession.current.sessionId} />
             </Suspense>
           ) : view === "plans" ? (
-            <PlansPanel
-              currentSessionId={currentSessionId}
-              revision={planRevision}
-              onOpenSession={onOpenSession}
-            />
+            planTabId ? (
+              <PlanDetailPanel sessionId={planTabId} revision={planRevision} />
+            ) : (
+              <PlansPanel
+                currentSessionId={currentSessionId}
+                revision={planRevision}
+                onOpenSession={onOpenSession}
+              />
+            )
           ) : (
             <WebPanel url={webUrl} />
           ))}

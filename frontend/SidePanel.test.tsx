@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SidePanel } from "./SidePanel";
 import { useSidePanel } from "./sidePanelStore";
+vi.mock("./PlansPanel", () => ({
+  PlansPanel: () => <div>计划索引视图</div>,
+  PlanDetailPanel: ({ sessionId }: { sessionId: string }) => <div>计划详情 {sessionId}</div>,
+}));
 vi.mock("./ChangesView", () => ({
   ChangesView: ({ workspaceId }: { workspaceId: string }) => <div>更改视图 {workspaceId}</div>,
 }));
@@ -66,13 +70,33 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("右侧面板容器", () => {
+  it("每个计划独立标签页：只显示单会话计划，可切换与关闭", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openPlanDetail("s1", "会话一"));
+    expect(screen.getByRole("tab", { name: "会话一" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("计划详情 s1")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "计划" })).toHaveAttribute("aria-selected", "false");
+    fireEvent.click(screen.getByRole("tab", { name: "计划" }));
+    expect(screen.getByText("计划索引视图")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "会话一" })).toHaveAttribute("aria-selected", "false");
+    act(() => useSidePanel.getState().openPlanDetail("s2", "会话二"));
+    expect(screen.getByRole("tab", { name: "会话二" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("计划详情 s2")).toBeInTheDocument();
+    // 计划 tab 在其他视图保留，可随时切回
+    fireEvent.click(screen.getByRole("tab", { name: "更改" }));
+    expect(screen.getByRole("tab", { name: "会话一" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "会话一" }));
+    expect(screen.getByText("计划详情 s1")).toBeInTheDocument();
+    act(() => useSidePanel.getState().closePlanTab("s1"));
+    expect(screen.queryByRole("tab", { name: "会话一" })).not.toBeInTheDocument();
+  });
   it("计划 tab 可切换且计划内容不再是弹窗", async () => {
     const onOpenSession = vi.fn();
     render(<SidePanel workspaceId="w" currentSessionId="s1" onOpenSession={onOpenSession} />);
     act(() => useSidePanel.getState().openChanges());
     fireEvent.click(screen.getByRole("tab", { name: "计划" }));
     expect(screen.getByRole("tab", { name: "计划" })).toHaveAttribute("aria-selected", "true");
-    expect(await screen.findByText(/所有会话的最新待办/)).toBeInTheDocument();
+    expect(await screen.findByText("计划索引视图")).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "计划与目标" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "预览" }));
     expect(screen.getByText("预览视图 空")).toBeInTheDocument();

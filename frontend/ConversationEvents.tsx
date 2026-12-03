@@ -692,10 +692,22 @@ function TodoStateCard({
 }
 // 计划/目标 Markdown 卡（对齐 zcode switch-mode 形态）：白卡预览 + 渐隐 + 悬浮「查看完整计划」；
 // 整卡点击打开右侧「计划」抽屉（onOpenPlanDetail 语义映射到 openPlans）。
-function PlanStateCard({ kind, content }: { kind: string; content: string }) {
+function PlanStateCard({
+  kind,
+  sessionId,
+  content,
+}: {
+  kind: string;
+  sessionId: string;
+  content: string;
+}) {
   const isGoal = kind === "goal.state";
   const [copied, setCopied] = useState(false);
-  const openPlans = () => useSidePanel.getState().openPlans();
+  // 计划卡打开该会话的独立计划标签页；目标卡仍打开跨会话索引。
+  const openPlan = () =>
+    isGoal
+      ? useSidePanel.getState().openPlans()
+      : useSidePanel.getState().openPlanDetail(sessionId);
   const copyPlan = () => {
     navigator.clipboard
       ?.writeText(content)
@@ -710,11 +722,11 @@ function PlanStateCard({ kind, content }: { kind: string; content: string }) {
       className="zc-plan"
       tabIndex={0}
       aria-label={isGoal ? "目标卡片，查看完整目标" : "计划卡片，查看完整计划"}
-      onClick={openPlans}
+      onClick={openPlan}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          openPlans();
+          openPlan();
         }
       }}
     >
@@ -745,7 +757,7 @@ function PlanStateCard({ kind, content }: { kind: string; content: string }) {
           className="zc-plan-full"
           onClick={(e) => {
             e.stopPropagation();
-            openPlans();
+            openPlan();
           }}
         >
           查看完整计划 <ArrowRight size={15} />
@@ -823,7 +835,9 @@ export function EventCard({
     return <TodoStateCard event={event} items={items} />;
   }
   if (kind === "plan.state" || kind === "goal.state")
-    return <PlanStateCard kind={kind} content={printable(data.content)} />;
+    return (
+      <PlanStateCard kind={kind} sessionId={event.sessionId} content={printable(data.content)} />
+    );
   if (kind === "user.message")
     return (
       <article className="message user" data-message-id={event.id}>

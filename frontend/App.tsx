@@ -1479,7 +1479,8 @@ export default function App() {
     // 待办/目标只驱动刷新。事件仅来自当前交互会话（session_send 按会话过滤）。
     if (event.type === "durable" && PLAN_STATE_KINDS.includes(event.event.kind)) {
       if (event.event.kind === "todo.state") noteLiveStateEvent(event.event);
-      if (event.event.kind === "plan.state") useSidePanel.getState().openPlans();
+      if (event.event.kind === "plan.state")
+        useSidePanel.getState().openPlanDetail(event.event.sessionId);
       setPlanPanelRevision((v) => v + 1);
     }
   }

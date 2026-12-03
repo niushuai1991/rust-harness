@@ -824,7 +824,7 @@ impl Store {
              JOIN (SELECT session_id,kind,MAX(seq) AS seq FROM events \
                    WHERE kind IN ('todo.state','plan.state','goal.state') GROUP BY session_id,kind) m \
              ON e.session_id=m.session_id AND e.kind=m.kind AND e.seq=m.seq \
-             JOIN sessions s ON s.id=e.session_id \
+             JOIN sessions s ON s.id=e.session_id AND s.archived=0 \
              ORDER BY s.updated_at DESC,e.kind",
         )
         .fetch_all(&self.pool)

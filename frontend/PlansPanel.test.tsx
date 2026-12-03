@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { PlansPanel } from "./PlansPanel";
+import { PlanDetailPanel, PlansPanel } from "./PlansPanel";
+import { useSidePanel } from "./sidePanelStore";
 const mocks = vi.hoisted(() => ({ command: vi.fn() }));
 vi.mock("./api", () => ({
   desktop: () => true,
@@ -9,6 +10,7 @@ vi.mock("./api", () => ({
 }));
 beforeEach(() => {
   mocks.command.mockReset();
+  useSidePanel.getState().reset();
 });
 afterEach(cleanup);
 const entry = (over: Partial<Record<string, unknown>> = {}) =>
@@ -132,5 +134,41 @@ describe("计划与目标面板", () => {
     rerender(<PlansPanel currentSessionId="s1" onOpenSession={vi.fn()} revision={1} />);
     expect(await screen.findByText("第二版")).toBeInTheDocument();
     expect(mocks.command.mock.calls.filter(([name]) => name === "plan_overview")).toHaveLength(2);
+  });
+  it("计划条目可在独立标签页打开", async () => {
+    mocks.command.mockResolvedValue([entry()]);
+    render(<PlansPanel currentSessionId="s1" onOpenSession={vi.fn()} />);
+    await screen.findByText("会话一");
+    fireEvent.click(screen.getByRole("button", { name: "标签页打开" }));
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: "s1" });
+    expect(useSidePanel.getState().planTabs).toEqual([{ sessionId: "s1", title: "会话一" }]);
+  });
+  it("todo 与 goal 条目不提供标签页打开按钮", async () => {
+    mocks.command.mockResolvedValue([
+      entry({ kind: "todo.state", data: { items: [] } }),
+      entry({ kind: "goal.state", data: { content: "目标" } }),
+    ]);
+    render(<PlansPanel currentSessionId="" onOpenSession={vi.fn()} />);
+    await screen.findByText("会话一");
+    expect(screen.queryByRole("button", { name: "标签页打开" })).not.toBeInTheDocument();
+  });
+});
+
+describe("计划详情标签页", () => {
+  it("只显示该会话的最新计划并回填 tab 标题", async () => {
+    mocks.command.mockResolvedValue([
+      entry({ sessionId: "s1", sessionTitle: "会话一" }),
+      entry({ sessionId: "s2", data: { content: "别的计划" } }),
+    ]);
+    useSidePanel.getState().openPlanDetail("s1");
+    render(<PlanDetailPanel sessionId="s1" />);
+    expect(await screen.findByText("最新计划")).toBeInTheDocument();
+    expect(screen.queryByText("别的计划")).not.toBeInTheDocument();
+    expect(useSidePanel.getState().planTabs).toEqual([{ sessionId: "s1", title: "会话一" }]);
+  });
+  it("会话没有计划时显示空态", async () => {
+    mocks.command.mockResolvedValue([]);
+    render(<PlanDetailPanel sessionId="s1" />);
+    expect(await screen.findByText("该会话还没有计划")).toBeInTheDocument();
   });
 });

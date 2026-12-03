@@ -71,3 +71,22 @@ async fn latest_states_skips_plain_sessions_and_orders_by_session_recency() {
     assert_eq!(rows[1].session_id, older.id);
     assert!(rows.iter().all(|r| r.session_id != plain.id));
 }
+#[tokio::test]
+async fn latest_states_hides_archived_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(&dir.path().join("events.db")).await.unwrap();
+    let archived = db.create_session("work-a", "归档会话").await.unwrap();
+    db.append(&archived.id, "plan.state", json!({"content":"归档计划"}))
+        .await
+        .unwrap();
+    db.archive_session(&archived.id).await.unwrap();
+    let active = db.create_session("work-a", "活跃会话").await.unwrap();
+    db.append(&active.id, "plan.state", json!({"content":"活跃计划"}))
+        .await
+        .unwrap();
+    let rows = db.latest_states().await.unwrap();
+    assert_eq!(rows.len(), 1, "已归档会话的状态不出现在面板汇总中");
+    assert_eq!(rows[0].session_id, active.id);
+    assert_eq!(rows[0].session_title, "活跃会话");
+    assert_eq!(rows[0].data["content"], "活跃计划");
+}
