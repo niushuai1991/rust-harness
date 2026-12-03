@@ -37,7 +37,7 @@
 
 - `types.ts` 的 `SessionInfo` 镜像增加 `parentId?:string|null`。
 - 侧栏会话列表（项目视图与最近视图）**不展示**子代理会话：`sessionList.withoutSubagents` 在标题搜索过滤后统一剔除 `parentId` 非空的会话，含搜索结果与 `ws-count` 计数；列表内缩进、「子任务」徽标及右键重命名/存档入口随之移除。
-- 输入框下方 `composer-bottom` 行分左右两组（2026-12-02）：左侧图标组 `composer-tools` 依次为加号、目标、后台任务、子代理图标，紧挨着靠左排列；右侧控件组 `composer-bottom-right`（模型选择、用量环形、发送按钮）靠右，窄到放不下时整组换到下一行。
+- 输入框下方 `composer-bottom` 行分左右两组（2026-12-02）：左侧图标组 `composer-tools` 依次为加号、计划模式（Target，激活时显示）、目标模式（Goal，激活时显示）、待办清单（ListTodo，当前会话有待办时显示）、后台任务（Terminal，会话内显示）、子代理图标，紧挨着靠左排列；右侧控件组 `composer-bottom-right`（模型选择、用量环形、发送按钮）靠右，窄到放不下时整组换到下一行。
 - 子代理入口收敛到输入框下方 `composer-bottom` 左侧图标组的 Bot 图标（`composer-subagent-wrap`）：运行中子代理数量以右上角小徽标提示；点击向上弹出 `SubagentPanel`（外点/Esc/收起按钮关闭）：
   - 数据为**当前会话**的子代理会话（`parentId` 等于当前会话 id，会话未创建时为空；运行中子代理徽标与面板同源），运行中的排前面，live-dot 复用 `session_active_list` 既有 2 秒轮询（`activeIds`）；
   - 点击行跳转对应会话（`openFromSidebar`）；运行中的行提供「停止」，经既有 `session_cancel` 命令中断该会话；

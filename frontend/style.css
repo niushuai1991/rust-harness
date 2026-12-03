@@ -1988,6 +1988,75 @@ h1 {
   padding: 3px 8px;
   font-size: 11px;
 }
+/* 待办清单入口：目标模式右侧的清单图标，当前会话有任务时显示、空清单隐藏；浮层卡片同 subagent-panel 形态。 */
+.composer-todo-wrap {
+  position: relative;
+}
+.composer-todo {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.composer-todo:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.composer-todo[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--accent);
+}
+.composer-todo-panel {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: 300px;
+  max-width: 78vw;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(32, 33, 36, 0.14);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 15;
+  transform-origin: bottom left;
+  animation: plus-menu-in 0.13s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-todo-panel {
+    animation: none;
+  }
+}
+.composer-todo-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px 5px;
+  font-size: 12px;
+  color: var(--text);
+}
+.composer-todo-head strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.composer-todo-head .icon-button {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+}
+.composer-todo-panel .todo-list {
+  margin: 2px 4px 6px;
+  padding: 0 10px;
+}
 .composer-jobs-panel .empty-small {
   padding: 4px 10px 8px;
 }

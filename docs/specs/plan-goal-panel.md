@@ -42,6 +42,7 @@
   - 实时联动仅覆盖当前交互会话（`session_send` 通道按会话过滤）；子代理/自动化会话的写入在抽屉打开时经重拉获得，不做实时推送（详见[右侧面板规范](side-panel.md) 2026-11-20 修订）。
   - 计划独立标签页（2026-12-03 修订）：`sidePanelStore` 增加 `planTabs`/`planTabId`；`openPlanDetail(sessionId, title?)` 打开（重复打开只激活，不重复追加），`closePlanTab` 关闭（关闭激活标签页回落索引），详情加载后 `setPlanTabTitle` 回填真实会话标题。`PlanDetailPanel` 只渲染该会话最新 `plan.state` 内容，与索引面板共用 `revision` 事件驱动重拉通道。`SidePanel` 在「计划」tab 后按 `planTabs` 渲染动态标签页；索引 `plan.state` 条目提供「标签页打开」按钮。
 - `App.tsx` 的「计划与目标」入口打开右侧「计划」视图；视图集成与容器行为见[右侧面板规范](side-panel.md)。
+- 输入框待办浮层（`frontend/ComposerTodoPanel.tsx`）：左侧图标组在目标模式之后新增待办清单图标（ListTodo），当前会话存在非空待办时显示、清单为空或无记录时隐藏；点击向上弹出只读浮层卡片，复用 `TodoList` 渲染（完成项划线），外点/Esc/收起按钮关闭。数据取 `plan_overview` 过滤当前会话 `todo.state`；刷新通道与「计划」抽屉同源——`receiveEvent` 收到当前会话 `todo.state` 时递增独立 revision 重拉，切换会话时随 `sessionId` 重拉，无轮询。图标语义约定：计划模式=Target、待办清单=ListTodo。
 - 消息流事件卡（2026-11-20 修订；2026-12-03 调整跳转目标）：`plan.state`/`goal.state` 渲染为 zcode 式计划 Markdown 卡（白卡预览渐隐 + 复制 + 悬浮「查看完整计划」）；`plan.state` 卡整卡点击打开该会话的独立计划标签页，`goal.state` 卡仍打开「计划」索引；`todo.state` 渲染为折叠待办卡（当前项 + `完成/总数` 折叠头 + 状态行），实时新卡默认展开。形态定义见[右侧面板规范](side-panel.md)。
 
 ## 边界

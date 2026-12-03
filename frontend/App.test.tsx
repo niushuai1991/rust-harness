@@ -3833,6 +3833,92 @@ describe("子代理与任务状态可视化", () => {
     expect(await within(drawer).findByText("实时计划")).toBeInTheDocument();
   });
 });
+describe("输入框待办清单浮层", () => {
+  it("当前会话有待办时显示清单图标，点击弹出浮层并区分完成状态，再点收起", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) =>
+      name === "plan_overview"
+        ? [
+            {
+              sessionId: "a",
+              sessionTitle: "会话 A",
+              workspaceId: "w",
+              kind: "todo.state",
+              data: { items: [{ text: "已完成项", done: true }, { text: "进行中项" }] },
+              updatedAt: "",
+            },
+          ]
+        : original(name, args),
+    );
+    const { container } = render(<App />);
+    await openSessionA();
+    fireEvent.click(screen.getByRole("button", { name: "待办清单" }));
+    await screen.findByRole("region", { name: "待办清单" });
+    expect(container.querySelector(".todo-list li.done")?.textContent).toContain("已完成项");
+    expect(container.querySelector(".todo-list li:not(.done)")?.textContent).toContain("进行中项");
+    fireEvent.click(screen.getByRole("button", { name: "待办清单" }));
+    expect(screen.queryByRole("region", { name: "待办清单" })).not.toBeInTheDocument();
+  });
+
+  it("清单为空或无待办记录时不显示入口图标", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) =>
+      name === "plan_overview" ? [] : original(name, args),
+    );
+    render(<App />);
+    await openSessionA();
+    await waitFor(() =>
+      expect(
+        mocks.command.mock.calls.filter((c) => c[0] === "plan_overview").length,
+      ).toBeGreaterThan(0),
+    );
+    expect(screen.queryByRole("button", { name: "待办清单" })).not.toBeInTheDocument();
+  });
+
+  it("运行中收到 todo.state 实时事件后重拉清单并显示入口图标", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    let overviewCalls = 0;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "plan_overview") {
+        overviewCalls++;
+        return overviewCalls === 1
+          ? []
+          : [
+              {
+                sessionId: "a",
+                sessionTitle: "会话 A",
+                workspaceId: "w",
+                kind: "todo.state",
+                data: { items: [{ text: "新任务" }] },
+                updatedAt: "",
+              },
+            ];
+      }
+      return original(name, args);
+    });
+    mocks.send.mockImplementation(
+      async (_id: string, _text: string, _model: string, onEvent: (e: LiveEvent) => void) => {
+        onEvent({
+          type: "durable",
+          event: {
+            id: "lt1",
+            sessionId: "a",
+            seq: "9",
+            kind: "todo.state",
+            data: { items: [{ text: "新任务" }] },
+            createdAt: "",
+          },
+        });
+      },
+    );
+    await renderOpenA();
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "开始任务" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    // todo.state 实时事件 → revision 递增 → plan_overview 重拉（第 2 次返回清单）→ 图标显示
+    expect(await screen.findByRole("button", { name: "待办清单" })).toBeInTheDocument();
+    expect(overviewCalls).toBeGreaterThan(1);
+  });
+});
 describe("计划与目标面板", () => {
   it("侧边栏入口打开面板并跨会话汇总，可跳转同工作区会话", async () => {
     const original = mocks.command.getMockImplementation()!;
