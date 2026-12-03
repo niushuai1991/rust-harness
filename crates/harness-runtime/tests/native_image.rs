@@ -142,8 +142,7 @@ async fn latest_message_over_budget_fails_the_request_explicitly() {
     let error = runtime
         .hydrate_images_with_budget(&session, &mut messages, &sources, 5)
         .await
-        .err()
-        .expect("expected IMAGE_BUDGET_EXCEEDED");
+        .expect_err("expected IMAGE_BUDGET_EXCEEDED");
     assert_eq!(error.code, "IMAGE_BUDGET_EXCEEDED");
 }
 

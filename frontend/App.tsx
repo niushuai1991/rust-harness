@@ -51,6 +51,7 @@ import {
 import { BackgroundTasksPanel } from "./BackgroundTasksPanel";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerJobsPanel } from "./ComposerJobsPanel";
+import { ComposerTodoPanel } from "./ComposerTodoPanel";
 import {
   ConversationEvents,
   Markdown,
@@ -123,6 +124,7 @@ import type {
   SessionInfo,
   SkillInfo,
   TimelinePage,
+  PlanStateOverview,
   WorkspaceInfo,
   WorkspaceMergeSummary,
   WorkspaceRemovalSummary,
@@ -267,6 +269,31 @@ export default function App() {
   const [draftExecOverride, setDraftExecOverride] = useState<ExecutionMode | null>(null);
   // 计划抽屉联动：收到 todo/plan/goal 状态事件时递增，驱动打开中的「计划」视图重新拉取汇总。
   const [planPanelRevision, setPlanPanelRevision] = useState(0);
+  // 输入框待办浮层：当前会话最新 todo.state 的 items（plan_overview 过滤）。
+  // 收到 todo.state 事件或切换会话时重拉；清单为空时入口图标隐藏。
+  const [composerTodoItems, setComposerTodoItems] = useState<Record<string, unknown>[]>([]);
+  const [composerTodoRevision, setComposerTodoRevision] = useState(0);
+  useEffect(() => {
+    if (!sessionId) {
+      setComposerTodoItems([]);
+      return;
+    }
+    let stale = false;
+    command<PlanStateOverview[]>("plan_overview")
+      .then((entries) => {
+        if (stale) return;
+        const todo = entries.find((e) => e.sessionId === sessionId && e.kind === "todo.state");
+        setComposerTodoItems(
+          todo && Array.isArray(todo.data.items)
+            ? (todo.data.items as Record<string, unknown>[])
+            : [],
+        );
+      })
+      .catch(() => {}); // 入口图标与浮层均为可选信息，拉取失败静默不打扰主流程。
+    return () => {
+      stale = true;
+    };
+  }, [sessionId, composerTodoRevision]);
   const planRevision = useRef(0),
     planPending = useRef(new Set<string>());
   const exportNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -369,6 +396,7 @@ export default function App() {
   const [plusOpen, setPlusOpen] = useState(false);
   // 输入框下方的子代理面板：承载从侧栏列表移走的子代理会话（当前工作区）。
   const [subagentOpen, setSubagentOpen] = useState(false),
+    [todoOpen, setTodoOpen] = useState(false),
     [jobsOpen, setJobsOpen] = useState(false),
     [goalPending, setGoalPending] = useState(false); // 目标模式：/goal 激活，下一条发送的消息展开为 GOAL_PROMPT 目标，发送或切换会话后退出
   // 新会话草稿态：点「新建聊天」不立即创建会话，composer 上方项目 chip 选定落点，发送首条消息时才真正 session_create。
@@ -1581,7 +1609,10 @@ export default function App() {
     // 计划抽屉联动：plan_write 写入计划后自动弹出「计划」视图（仿网页视图先例）；
     // 待办/目标只驱动刷新。事件仅来自当前交互会话（session_send 按会话过滤）。
     if (event.type === "durable" && PLAN_STATE_KINDS.includes(event.event.kind)) {
-      if (event.event.kind === "todo.state") noteLiveStateEvent(event.event);
+      if (event.event.kind === "todo.state") {
+        noteLiveStateEvent(event.event);
+        setComposerTodoRevision((v) => v + 1);
+      }
       if (event.event.kind === "plan.state")
         useSidePanel.getState().openPlanDetail(event.event.sessionId);
       setPlanPanelRevision((v) => v + 1);
@@ -2842,7 +2873,7 @@ export default function App() {
                             void setPlanMode(sessionId, true);
                         }}
                       >
-                        <ListTodo size={15} />
+                        <Target size={15} />
                         <span>
                           <strong>进入计划模式</strong>
                           <small>为当前会话启用计划模式</small>
@@ -2853,7 +2884,7 @@ export default function App() {
                         role="menuitem"
                         onClick={() => insertPlusCommand("goal")}
                       >
-                        <Target size={15} />
+                        <Goal size={15} />
                         <span>
                           <strong>目标</strong>
                           <small>插入 /goal，为本会话设定一个目标</small>
@@ -2878,7 +2909,7 @@ export default function App() {
                     }
                     onClick={() => void togglePlanMode()}
                   >
-                    <ListTodo size={17} />
+                    <Target size={17} />
                   </button>
                 )}
                 {goalPending && (
@@ -2894,6 +2925,28 @@ export default function App() {
                   >
                     <Goal size={17} />
                   </button>
+                )}
+                {sessionId && composerTodoItems.length > 0 && (
+                  <div className="composer-todo-wrap">
+                    <button
+                      type="button"
+                      className="composer-todo"
+                      aria-label="待办清单"
+                      title="待办清单：当前会话的任务进度"
+                      aria-haspopup="dialog"
+                      aria-controls="todo-popover"
+                      aria-expanded={todoOpen}
+                      onClick={() => setTodoOpen((v) => !v)}
+                    >
+                      <ListTodo size={17} />
+                    </button>
+                    {todoOpen && (
+                      <ComposerTodoPanel
+                        items={composerTodoItems}
+                        onClose={() => setTodoOpen(false)}
+                      />
+                    )}
+                  </div>
                 )}
                 {sessionId && (
                   <div className="composer-jobs-wrap">
