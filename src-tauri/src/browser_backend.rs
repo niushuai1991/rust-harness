@@ -172,16 +172,18 @@ impl BrowserBridge {
     }
 }
 
-/// 面板 webview 当前页面 URL（供去重导航判断；无面板或桥未就绪时为 None）。
+/// 面板 webview 当前页面 URL（供去重导航判断；无面板或后端未就绪时为 None）。
+/// 经已注册的 `Arc<WebView2Backend>` 取桥，不再依赖单独注册的 bridge 状态。
 pub(crate) fn panel_current_url(app: &tauri::AppHandle) -> Option<String> {
-    app.try_state::<Arc<BrowserBridge>>()
-        .and_then(|bridge| bridge.current.lock().unwrap().clone())
+    app.try_state::<Arc<WebView2Backend>>()
+        .and_then(|backend| backend.bridge().current.lock().unwrap().clone())
 }
 
-/// 面板「忽略证书错误」开关当前状态（仅 Windows；桥未就绪时为 None）。
+/// 面板「忽略证书错误」开关当前状态（仅 Windows；后端未就绪时为 None）。
+/// 经已注册的 `Arc<WebView2Backend>` 取桥，不再依赖单独注册的 bridge 状态。
 pub(crate) fn certificate_errors_flag(app: &tauri::AppHandle) -> Option<bool> {
-    app.try_state::<Arc<BrowserBridge>>()
-        .map(|bridge| bridge.ignore_certificate_errors())
+    app.try_state::<Arc<WebView2Backend>>()
+        .map(|backend| backend.bridge().ignore_certificate_errors())
 }
 
 /// 导航白名单（契约层 + 应用内部地址防护）；`about:blank` 仅用于面板初始化。
@@ -231,14 +233,7 @@ pub(crate) async fn panel_history(app: &tauri::AppHandle, action: &str) -> Resul
 
 /// 注册面板 webview 的监听：加载状态/当前 URL、前进后退可用性、ESC 关闭；
 /// 同时禁用右键菜单与浏览器快捷键（同主窗口处理，避免 F5 绕过 ref 失效逻辑）。
-pub(crate) fn register_panel_listeners(view: &tauri::Webview, app: &tauri::AppHandle) {
-    let Some(bridge) = app
-        .try_state::<Arc<BrowserBridge>>()
-        .map(|s| s.inner().clone())
-    else {
-        tracing::warn!("可视浏览器桥未就绪，跳过面板事件监听");
-        return;
-    };
+pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<BrowserBridge>) {
     let result = view.with_webview(move |platform| {
         let apply = || -> windows::core::Result<()> {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -421,6 +416,11 @@ impl WebView2Backend {
             screenshots_dir,
             counter: AtomicU64::new(0),
         }
+    }
+
+    /// 面板桥（面板命令经已注册的后端状态取用，避免依赖独立注册的全局状态）。
+    pub(crate) fn bridge(&self) -> Arc<BrowserBridge> {
+        self.bridge.clone()
     }
 
     async fn page_info(&self) -> AppResult<(String, String)> {

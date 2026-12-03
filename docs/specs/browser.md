@@ -1,6 +1,6 @@
 # 内置浏览器集成规范
 
-- 日期：2026-11-06（计划批准）；2026-11-16（命令契约新增 forward、后端复用面公开；桌面可视后端落地）修订；2026-11-30（新增 browser_configure 与忽略证书错误开关：面板「...」设置菜单持久化用户偏好，agent 修改会话级）修订
+- 日期：2026-11-06（计划批准）；2026-11-16（命令契约新增 forward、后端复用面公开；桌面可视后端落地）修订；2026-11-30（新增 browser_configure 与忽略证书错误开关：面板「...」设置菜单持久化用户偏好，agent 修改会话级）修订；2026-12-03（修复 WebView2 面板路径忽略证书错误静默失效：面板事件监听经已注册的后端状态显式取桥，面板创建改为 about:blank 起步、监听就位后再导航目标）修订
 - 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
 - 范围：Agent 会话内的浏览器工具组（导航、快照、点击、输入、按键、截图、评估、配置、关闭），系统 Edge/Chrome headless 内核与自研轻量 CDP 客户端；桌面端另含 WebView2 可视后端（内嵌浏览器人机共用一个实例）；CLI 调试子命令、多标签页不在范围，协议层为其留位。
 
@@ -63,6 +63,7 @@ Agent 会话
 - 生命周期：面板 webview 持久、归 UI 层所有——面板关闭仅隐藏不销毁；`browser_close` 与空闲回收只清 ref 映射，不销毁页面。webview 缺失时后端以 `about:blank`（或目标 URL）创建，并发事件自动弹出「网页」视图。
 - 面板工具栏：后退/前进/刷新（`web_panel_history` 命令与模型命令共用同一后端路径，ref 映射一致失效）；地址栏实时跟随实际导航（`NavigationCompleted` 上报当前 URL）。`web_panel_open` 幂等：webview 已存在时不重建、目标与当前页一致时不重复导航。
 - 面板设置：禁用右键菜单与浏览器快捷键（同主窗口处理），避免 F5 等绕过 ref 失效逻辑；ESC 关闭面板语义不变。工具栏「...」设置菜单（2026-11-30 新增）承载「忽略证书错误」开关：WebView2 路径经 `ServerCertificateErrorDetected`（`ICoreWebView2_14`，运行时 ≥ 1.0.2210.55，旧运行时降级为开关无效并记日志）每次事件实时读开关、打开则 `ALWAYS_ALLOW` 放行当次请求；headless 路径为 CDP `Security.setIgnoreCertificateErrors`。不采用 `--ignore-certificate-errors` 启动参数：面板与主窗口共用 user data folder，参数不同会导致第二次 WebView2 环境创建失败（ERROR_INVALID_STATE），且无法运行时切换。用户偏好（面板菜单修改）写 KV 键 `web_panel.ignore_certificate_errors` 跨重启保留；agent 经 `browser_configure` 的修改仅会话级不落 KV；两端修改都经 `BrowserBridge::set_ignore_certificate_errors` 向前端广播 `web-panel-cert-ignore` 事件保持菜单勾选态同步。菜单打开期间面板 webview 隐藏（复用 `.link-context-menu` 隐藏逻辑）。
+- 面板事件监听（导航完成、历史、ESC、证书放行）于面板创建时经已注册的 `Arc<WebView2Backend>` 显式取桥注册（2026-12-03 修订：此前经独立注册的桥状态 `try_state` 取用，而桥从未注册进应用状态，导致整条监听链路静默失效、忽略证书错误开关无效果且无日志可见）；面板创建顺序为 `about:blank` 起步 → 注册监听 → 导航目标地址，首次导航的证书错误事件不再发生在监听注册之前。
 - 安全边界差异：可视后端与主窗口共用 WebView2 user data folder，用户在内嵌浏览器登录的站点登录态对 `browser_evaluate`/`browser_click` 等工具可见——与 headless 的临时目录隔离不同，以 browser_* 工具逐次审批把守，此为已知并接受的边界。
 - 并发与共享：browser_* 命令经 `ManagerState` 全局串行；面板工具栏动作与模型命令可并行，以页面最终状态为准；多会话共享同一浏览器实例（与 headless 行为一致）。审批浮层打开期间 webview 隐藏，模型在审批通过后才实际操作。
 - 降级策略：非 Windows（无 WebView2）回落 headless 后端；WebView2 创建失败直接报错返回给模型，不静默降级。
