@@ -1357,6 +1357,11 @@ export default function App() {
         setPlanState((old) => (old.id === id ? { ...old, busy: false } : old));
     }
   }
+  // 计划模式入口图标：仅在计划模式激活（含新会话草稿的「待启用」）时显示，点击图标退出或取消。
+  const planIconVisible =
+    (!sessionId && drafting && draftPlan) ||
+    (!!sessionId && planState.id === sessionId && planState.enabled === true);
+  const planIconDraft = !sessionId;
   async function togglePlanMode() {
     if (!sessionId) {
       if (drafting) {
@@ -2698,6 +2703,25 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                {planIconVisible && (
+                  <button
+                    type="button"
+                    className="composer-plan"
+                    aria-label="计划模式"
+                    aria-pressed="true"
+                    title={
+                      planIconDraft
+                        ? "计划模式：草稿待启用，点击取消"
+                        : "计划模式：已开启，点击退出"
+                    }
+                    disabled={
+                      sessionCreating || (!!sessionId && (planState.busy || !!running[sessionId]))
+                    }
+                    onClick={() => void togglePlanMode()}
+                  >
+                    <ListTodo size={17} />
+                  </button>
+                )}
                 {goalPending && (
                   <button
                     type="button"
@@ -2774,36 +2798,6 @@ export default function App() {
               </div>
               <div className="composer-bottom-right">
                 <div className="model-select">
-                  <button
-                    type="button"
-                    className="plan-mode-chip"
-                    aria-label="计划模式"
-                    aria-pressed={
-                      sessionId && planState.id === sessionId && planState.enabled !== null
-                        ? planState.enabled
-                        : undefined
-                    }
-                    disabled={
-                      sessionCreating ||
-                      !!running[sessionId] ||
-                      (!sessionId && !drafting) ||
-                      (!!sessionId &&
-                        (planState.id !== sessionId ||
-                          planState.enabled === null ||
-                          planState.busy))
-                    }
-                    onClick={() => void togglePlanMode()}
-                  >
-                    {!sessionId
-                      ? draftPlan
-                        ? "计划模式（草稿待启用）"
-                        : "计划模式（草稿）"
-                      : planState.id !== sessionId || planState.enabled === null
-                        ? "计划模式（未知）"
-                        : planState.enabled
-                          ? "计划模式：已开启"
-                          : "计划模式：已关闭"}
-                  </button>
                   <div className="mode-select">
                     <select
                       aria-label="权限模式"

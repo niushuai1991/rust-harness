@@ -245,8 +245,8 @@ it("回复完成刷新最新消息时保留正在阅读的历史", async () => {
     return original(name, args);
   });
   await openA();
-  await waitFor(() => expect(screen.getByRole("button", { name: "计划模式" })).not.toBeDisabled());
   fireEvent.change(screen.getByLabelText("消息"), { target: { value: "继续任务" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   fireEvent.click(await screen.findByRole("button", { name: "跳转到：旧问题" }));
