@@ -3525,6 +3525,122 @@ describe("附件与完整输出", () => {
   });
 });
 
+describe("草稿态附件", () => {
+  const draftAttachment = {
+    hash: "c".repeat(64),
+    name: "说明.txt",
+    mediaType: "text/plain",
+    size: 12,
+  };
+  function mockDraftCommands(importAttachment: () => unknown = () => draftAttachment) {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list") return [];
+      if (name === "session_create")
+        return { id: "first", workspaceId: "w", title: "新会话", createdAt: "", updatedAt: "" };
+      if (name === "artifact_import") return importAttachment();
+      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      return original(name, args);
+    });
+  }
+  async function renderDraftAndAddAttachment(path: string) {
+    render(<App />);
+    await screen.findByRole("button", { name: "选择项目" });
+    vi.mocked(open).mockResolvedValueOnce(path);
+    fireEvent.click(screen.getByRole("button", { name: "添加内容" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^附件/ }));
+    await screen.findByText(path.split("/").at(-1)!);
+  }
+  it("草稿态选择附件先暂存，发送首条消息时创建会话并导入", async () => {
+    mockDraftCommands();
+    await renderDraftAndAddAttachment("C:/private/说明.txt");
+    expect(mocks.command).not.toHaveBeenCalledWith("artifact_import", expect.anything());
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "读取附件" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("artifact_import", {
+        sessionId: "first",
+        path: "C:/private/说明.txt",
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.send).toHaveBeenCalledWith(
+        "first",
+        "读取附件",
+        "m",
+        expect.any(Function),
+        [draftAttachment.hash],
+        "high",
+      ),
+    );
+    expect(mocks.command).toHaveBeenCalledWith(
+      "session_title_generate",
+      expect.objectContaining({ attachmentNames: ["说明.txt"] }),
+    );
+  });
+  it("草稿态纯附件消息可直接发送", async () => {
+    mockDraftCommands();
+    await renderDraftAndAddAttachment("C:/private/说明.txt");
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() =>
+      expect(mocks.send).toHaveBeenCalledWith(
+        "first",
+        "",
+        "m",
+        expect.any(Function),
+        [draftAttachment.hash],
+        "high",
+      ),
+    );
+  });
+  it("草稿附件导入失败时中止发送、保留输入并提示重新添加", async () => {
+    mockDraftCommands(() => {
+      throw new Error("附件不能超过20MiB");
+    });
+    await renderDraftAndAddAttachment("C:/private/大文件.zip");
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "帮我分析" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    expect(await screen.findByText(/导入失败/)).toBeVisible();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.command).not.toHaveBeenCalledWith("session_title_generate", expect.anything());
+    expect(screen.getByLabelText("消息")).toHaveValue("帮我分析");
+    expect(screen.queryByText("大文件.zip")).not.toBeInTheDocument();
+  });
+  it("草稿态附件沿用20个上限", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) =>
+      name === "session_list"
+        ? []
+        : name === "session_timeline_page"
+          ? timeline(args.sessionId, [])
+          : original(name, args),
+    );
+    render(<App />);
+    await screen.findByRole("button", { name: "选择项目" });
+    for (let i = 0; i < 20; i++) {
+      vi.mocked(open).mockResolvedValueOnce(`C:/f/${i}.txt`);
+      fireEvent.click(screen.getByRole("button", { name: "添加内容" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^附件/ }));
+      await screen.findByText(`${i}.txt`);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "添加内容" }));
+    expect(screen.getByRole("menuitem", { name: /^附件/ })).toBeDisabled();
+  });
+  it("切换会话后草稿附件清空", async () => {
+    await renderDraftAndAddAttachment("C:/private/说明.txt");
+    await openSidebarSession(/会话 A/);
+    await screen.findByText("内容 a");
+    expect(screen.queryByText("说明.txt")).not.toBeInTheDocument();
+  });
+  it("草稿附件可单独移除", async () => {
+    await renderDraftAndAddAttachment("C:/private/说明.txt");
+    fireEvent.click(screen.getByRole("button", { name: "移除附件 说明.txt" }));
+    expect(screen.queryByText("说明.txt")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeDisabled();
+  });
+});
+
 describe("子代理与任务状态可视化", () => {
   it("子代理事件渲染卡片并跳转子会话；列表隐藏子代理，由输入框下方面板承载", async () => {
     const original = mocks.command.getMockImplementation()!;
