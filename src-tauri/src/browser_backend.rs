@@ -44,6 +44,27 @@ pub struct BrowserBridge {
     /// 「忽略证书错误」开关：`ServerCertificateErrorDetected` 事件实时读取，
     /// 用户偏好（面板菜单）跨重启持久，agent 经 browser_configure 的修改仅会话级。
     ignore_certificate_errors: AtomicBool,
+    /// 最近一次 `NavigationCompleted` 的结果（导航命令等待后判定成败）。
+    last_nav: Mutex<Option<NavOutcome>>,
+}
+
+/// 最近一次 `NavigationCompleted` 的结果；供导航命令等待后判定成败。
+#[derive(Clone, Debug)]
+pub(crate) struct NavOutcome {
+    pub(crate) success: bool,
+    pub(crate) error_status: i32,
+    pub(crate) url: Option<String>,
+}
+
+/// `ensure_webview` 的导航职责：调用方据此决定是否发导航、是否等待完成。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NavDemand {
+    /// 面板刚创建，目标导航已在创建流程内发起。
+    AlreadyStarted,
+    /// 面板已存在，调用方需要自行发起导航。
+    Issue,
+    /// 面板已在目标页，无需导航与等待。
+    OnTarget,
 }
 
 pub fn new_bridge(app: tauri::AppHandle, ignore_certificate_errors: bool) -> Arc<BrowserBridge> {
@@ -53,6 +74,7 @@ pub fn new_bridge(app: tauri::AppHandle, ignore_certificate_errors: bool) -> Arc
         nav_tx,
         refs: Mutex::new(HashMap::new()),
         current: Mutex::new(None),
+        last_nav: Mutex::new(None),
         ignore_certificate_errors: AtomicBool::new(ignore_certificate_errors),
     })
 }
@@ -93,20 +115,90 @@ impl BrowserBridge {
         }
     }
 
-    /// 确保面板 webview 存在；不存在时以 `initial` 创建并通知前端弹出抽屉。
-    async fn ensure_webview(&self, initial: Option<&str>) -> AppResult<tauri::Webview> {
+    /// 等待下一次导航完成并判定成败；超时不视为失败（与既有语义一致）。
+    async fn wait_nav_and_clear(&self, before: u64) -> AppResult<()> {
+        let arrived = self.wait_navigation(before, LOAD_TIMEOUT).await;
+        self.refs.lock().unwrap().clear();
+        if arrived
+            && let Some(outcome) = self.last_nav.lock().unwrap().take()
+            && !outcome.success
+        {
+            return Err(AppError::new(
+                "NAVIGATION_FAILED",
+                format!(
+                    "导航失败：{}",
+                    describe_web_error_status(outcome.error_status)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 在主线程对面板 webview 的 CoreWebView2 执行一次 COM 调用并等待结果。
+    pub(crate) async fn with_core<T, F>(&self, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+            ) -> windows::core::Result<T>
+            + Send
+            + 'static,
+    {
+        let view = self
+            .webview()
+            .ok_or_else(|| AppError::new("WEBVIEW_UNAVAILABLE", "网页面板尚未创建"))?;
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<T, String>>();
+        let slot = Arc::new(Mutex::new(Some(tx)));
+        let handler_slot = slot.clone();
+        let dispatched = view.with_webview(move |platform| {
+            let exec = || -> windows::core::Result<T> {
+                let core = unsafe { platform.controller().CoreWebView2()? };
+                f(&core)
+            };
+            if let Some(tx) = handler_slot.lock().unwrap().take() {
+                // 接收端已丢弃（调用超时/取消）时结果自然作废。
+                let _ = tx.send(exec().map_err(|e| e.to_string()));
+            }
+        });
+        if dispatched.is_err()
+            && let Some(tx) = slot.lock().unwrap().take()
+        {
+            let _ = tx.send(Err("无法访问面板 webview".into()));
+        }
+        let result = tokio::time::timeout(CALL_TIMEOUT, rx)
+            .await
+            .map_err(|_| AppError::new("WEBVIEW_TIMEOUT", "CoreWebView2 调用超时"))?
+            .map_err(|_| AppError::new("WEBVIEW_CDP", "调用通道已关闭"))?
+            .map_err(|e| AppError::new("WEBVIEW_CDP", e))?;
+        Ok(result)
+    }
+
+    /// 确保面板 webview 存在，返回面板与导航职责；不存在时以 `initial` 创建
+    /// （创建流程内已导航到目标）并通知前端弹出抽屉。
+    async fn ensure_webview(
+        &self,
+        initial: Option<&str>,
+    ) -> AppResult<(tauri::Webview, NavDemand)> {
         if let Some(view) = self.webview() {
-            return Ok(view);
+            let on_target = initial.is_some() && self.current.lock().unwrap().as_deref() == initial;
+            return Ok((
+                view,
+                if on_target {
+                    NavDemand::OnTarget
+                } else {
+                    NavDemand::Issue
+                },
+            ));
         }
         let url = initial.unwrap_or("about:blank").to_string();
         let view = crate::web_panel::create_panel_webview(&self.app, &url)
             .await
             .map_err(|e| AppError::new("WEBVIEW_UNAVAILABLE", e))?;
-        // 预置当前 URL：后端随后的 Page.navigate 完成前，前端经 agent-open 弹出
-        // 面板时不会再对同一 URL 发起第二次导航。
+        // 预置当前 URL：后端随后的导航完成前，前端经 agent-open 弹出面板时
+        // 不会再对同一 URL 发起第二次导航。
         *self.current.lock().unwrap() = Some(url.clone());
         let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-agent-open", url);
-        Ok(view)
+        Ok((view, NavDemand::AlreadyStarted))
     }
 
     /// 在面板 webview 上发起一次进程内 CDP 调用并等待完成。
@@ -275,6 +367,11 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
                             nav_bridge.refs.lock().unwrap().clear();
                             let url = core.as_ref().and_then(source_url);
                             *nav_bridge.current.lock().unwrap() = url.clone();
+                            *nav_bridge.last_nav.lock().unwrap() = Some(NavOutcome {
+                                success: ok,
+                                error_status: status.0,
+                                url: url.clone(),
+                            });
                             let _ = tauri::Emitter::emit_to(
                                 &nav_bridge.app,
                                 "main",
@@ -384,6 +481,35 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
     if let Err(error) = result {
         tracing::warn!("无法访问面板 webview：{error}");
     }
+}
+
+/// `COREWEBVIEW2_WEB_ERROR_STATUS` → 可读描述（导航失败信息用）。
+fn describe_web_error_status(status: i32) -> String {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    let text = if status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID.0 {
+        "证书无效（自签名或不受信任的证书）"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED.0 {
+        "证书已过期"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT.0 {
+        "证书域名不匹配"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED.0 {
+        "证书已被吊销"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED.0 {
+        "域名无法解析"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT.0 {
+        "无法连接服务器"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0 {
+        "连接被中止"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET.0 {
+        "连接被重置"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT.0 {
+        "连接超时"
+    } else if status == COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE.0 {
+        "服务器不可达"
+    } else {
+        "未知错误"
+    };
+    format!("{text}（WebErrorStatus {status}）")
 }
 
 /// 读取当前页面 URL（COM 分配的字符串用后须释放）。
@@ -528,17 +654,20 @@ impl WebView2Backend {
 
     async fn navigate(&self, url: &str) -> AppResult<CommandOutcome> {
         check_url(url)?;
-        let view = self.bridge.ensure_webview(Some(url)).await?;
+        // 在面板创建/导航发起前采样导航计数，避免错过 NavigationCompleted。
         let before = self.bridge.nav_current();
-        let result = self
-            .bridge
-            .cdp_on(&view, "Page.navigate", json!({"url": url}), CALL_TIMEOUT)
-            .await?;
-        if let Some(error) = result["errorText"].as_str().filter(|s| !s.is_empty()) {
-            return Err(AppError::new("NAVIGATION_FAILED", error.to_string()));
+        let (view, demand) = self.bridge.ensure_webview(Some(url)).await?;
+        if demand == NavDemand::Issue {
+            // 工具导航走 WebView2 普通导航层：证书错误才会触发
+            // ServerCertificateErrorDetected（CDP 发起的导航不走该事件）。
+            let target = tauri::Url::parse(url)
+                .map_err(|e| AppError::new("URL_FORBIDDEN", e.to_string()))?;
+            view.navigate(target)
+                .map_err(|e| AppError::new("NAVIGATION_FAILED", e.to_string()))?;
         }
-        self.bridge.wait_navigation(before, LOAD_TIMEOUT).await;
-        self.bridge.refs.lock().unwrap().clear();
+        if demand != NavDemand::OnTarget {
+            self.bridge.wait_nav_and_clear(before).await?;
+        }
         let (current, title) = self.page_info().await?;
         Ok(CommandOutcome {
             summary: format!("已打开 {current}（{title}）"),
@@ -552,17 +681,39 @@ impl WebView2Backend {
         } else {
             "已前进到"
         };
-        let view = self.bridge.ensure_webview(None).await?;
+        self.bridge.ensure_webview(None).await?;
         let before = self.bridge.nav_current();
-        let history = self
+        // 历史导航同样走普通导航层（COM GoBack/GoForward），与证书放行语义一致。
+        let moved = self
             .bridge
-            .cdp_on(&view, "Page.getNavigationHistory", json!({}), CALL_TIMEOUT)
+            .with_core(move |core| {
+                let (mut back, mut forward) = (
+                    windows::core::BOOL::default(),
+                    windows::core::BOOL::default(),
+                );
+                unsafe {
+                    core.CanGoBack(&mut back)?;
+                    core.CanGoForward(&mut forward)?;
+                }
+                let can = if offset < 0 {
+                    back.as_bool()
+                } else {
+                    forward.as_bool()
+                };
+                if !can {
+                    return Ok(false);
+                }
+                unsafe {
+                    if offset < 0 {
+                        core.GoBack()?;
+                    } else {
+                        core.GoForward()?;
+                    }
+                }
+                Ok(true)
+            })
             .await?;
-        let index = history["currentIndex"].as_i64().unwrap_or(0);
-        let entries = history["entries"].as_array();
-        let last = entries.map_or(0, |e| e.len() as i64 - 1);
-        let target = index + offset;
-        if target < 0 || target > last {
+        if !moved {
             return Err(AppError::new(
                 "NAVIGATION_END",
                 if offset < 0 {
@@ -572,19 +723,7 @@ impl WebView2Backend {
                 },
             ));
         }
-        let entry_id = entries
-            .and_then(|e| e[target as usize]["id"].as_i64())
-            .ok_or_else(|| AppError::new("NAVIGATION_END", "历史记录不可用"))?;
-        self.bridge
-            .cdp_on(
-                &view,
-                "Page.navigateToHistoryEntry",
-                json!({"entryId": entry_id}),
-                CALL_TIMEOUT,
-            )
-            .await?;
-        self.bridge.wait_navigation(before, LOAD_TIMEOUT).await;
-        self.bridge.refs.lock().unwrap().clear();
+        self.bridge.wait_nav_and_clear(before).await?;
         let (current, title) = self.page_info().await?;
         Ok(CommandOutcome {
             summary: format!("{label} {current}（{title}）"),
@@ -593,18 +732,11 @@ impl WebView2Backend {
     }
 
     async fn reload(&self) -> AppResult<CommandOutcome> {
-        let view = self.bridge.ensure_webview(None).await?;
+        let (view, _) = self.bridge.ensure_webview(None).await?;
         let before = self.bridge.nav_current();
-        self.bridge
-            .cdp_on(
-                &view,
-                "Page.reload",
-                json!({"ignoreCache": false}),
-                CALL_TIMEOUT,
-            )
-            .await?;
-        self.bridge.wait_navigation(before, LOAD_TIMEOUT).await;
-        self.bridge.refs.lock().unwrap().clear();
+        view.reload()
+            .map_err(|e| AppError::new("NAVIGATION_FAILED", e.to_string()))?;
+        self.bridge.wait_nav_and_clear(before).await?;
         let (current, title) = self.page_info().await?;
         Ok(CommandOutcome {
             summary: format!("已刷新 {current}（{title}）"),
@@ -888,6 +1020,21 @@ mod tests {
             let err = check_url(url).unwrap_err();
             assert_eq!(err.code, "URL_FORBIDDEN", "{url}");
         }
+    }
+
+    #[test]
+    fn describe_web_error_status_reports_certificate_problem() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+            COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+        };
+        let text =
+            describe_web_error_status(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID.0);
+        assert!(text.contains("证书无效"), "{text}");
+        assert!(text.contains("WebErrorStatus"), "{text}");
+        let text = describe_web_error_status(COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT.0);
+        assert!(text.contains("连接超时"), "{text}");
+        assert!(describe_web_error_status(-99_999).contains("未知错误"));
     }
 
     #[test]
