@@ -33,6 +33,11 @@ pub enum BrowserCommand {
     Screenshot { full_page: bool },
     /// 在页面执行 JavaScript 表达式并返回结果。
     Evaluate { expression: String },
+    /// 查看/修改浏览器会话设置；`ignore_certificate_errors` 为 None 时仅查询当前状态。
+    Configure {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignore_certificate_errors: Option<bool>,
+    },
     /// 关闭浏览器会话。
     Close,
 }

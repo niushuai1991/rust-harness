@@ -1936,6 +1936,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::web_panel::web_panel_bounds,
         crate::web_panel::web_panel_close,
         crate::web_panel::web_panel_history,
+        crate::web_panel::web_panel_ignore_certificate_errors,
+        crate::web_panel::web_panel_set_ignore_certificate_errors,
         workspace_list,
         workspace_open,
         workspace_remove,

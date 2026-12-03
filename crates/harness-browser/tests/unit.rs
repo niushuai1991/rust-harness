@@ -141,4 +141,23 @@ fn commands_serialize_with_action_tag() {
         submit,
         serde_json::json!({"action":"type","ref":"e2","text":"hello","submit":true})
     );
+
+    // configure：无参查询不携带字段，设置时携带布尔（契约字段为 snake_case，
+    // 模型入参的 camelCase 由 build_command 解析，与 full_page 一致）。
+    let query: serde_json::Value = serde_json::to_value(BrowserCommand::Configure {
+        ignore_certificate_errors: None,
+    })
+    .unwrap();
+    assert_eq!(query, serde_json::json!({"action":"configure"}));
+    let decoded: BrowserCommand = serde_json::from_value(serde_json::json!({
+        "action": "configure",
+        "ignore_certificate_errors": true
+    }))
+    .unwrap();
+    assert_eq!(
+        decoded,
+        BrowserCommand::Configure {
+            ignore_certificate_errors: Some(true)
+        }
+    );
 }

@@ -149,7 +149,7 @@ async fn browser_tools_are_registered_and_go_through_approval() {
     task.await.unwrap().unwrap();
 
     assert_eq!(commands.lock().unwrap().len(), 1);
-    // 八个浏览器工具全部出现在模型可见的工具定义里
+    // 九个浏览器工具全部出现在模型可见的工具定义里
     let names = model.tool_names.lock().unwrap();
     for name in [
         "browser_navigate",
@@ -159,6 +159,7 @@ async fn browser_tools_are_registered_and_go_through_approval() {
         "browser_press",
         "browser_screenshot",
         "browser_evaluate",
+        "browser_configure",
         "browser_close",
     ] {
         assert!(names.iter().any(|n| n == name), "缺少工具 {name}");

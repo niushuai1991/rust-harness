@@ -3838,6 +3838,10 @@ button.run-session:hover {
   width: 100%;
   justify-content: flex-start;
 }
+/* 网页面板设置菜单：勾选态用警示色提示这是安全相关开关。 */
+.web-panel-menu button[aria-checked="true"] {
+  color: #a53e3a;
+}
 .ask-option {
   display: flex;
   gap: 9px;
