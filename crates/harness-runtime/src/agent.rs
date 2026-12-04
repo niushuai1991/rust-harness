@@ -4460,10 +4460,11 @@ impl Runtime {
                     } else {
                         None
                     };
-                    harness_platform::write_file(&root, &path, &content)?;
-                    reads.lock().unwrap().insert(path.clone(), content.clone());
+                    // 全量写回保留原文件行尾与 UTF-8 BOM；返回实际落盘的无 BOM 文本。
+                    let written = harness_platform::write_file_preserving(&root, &path, &content)?;
+                    reads.lock().unwrap().insert(path.clone(), written.clone());
                     let write_diff =
-                        harness_platform::diffview::from_texts(&path, before.as_deref(), &content);
+                        harness_platform::diffview::from_texts(&path, before.as_deref(), &written);
                     Ok::<_, AppError>((
                         format!("已写入{} {path}", if replica { "副本" } else { "" }),
                         write_diff,
@@ -4485,21 +4486,29 @@ impl Runtime {
                     if !reads.lock().unwrap().contains_key(&path) {
                         return Err(AppError::new("READ_BEFORE_EDIT", "edit前必须read"));
                     }
-                    let content = harness_platform::read_file(&root, &path)?;
+                    let (content, bom) = harness_platform::read_file_with_bom(&root, &path)?;
                     if reads.lock().unwrap().get(&path) != Some(&content) {
                         return Err(AppError::new(
                             "EDIT_CONFLICT",
                             "读取后文件已改变，请重新read",
                         ));
                     }
-                    if old.is_empty() || content.matches(&old).count() != 1 {
-                        return Err(AppError::new(
-                            "EDIT_CONFLICT",
-                            "待替换文本必须在当前文件中恰好出现一次",
-                        ));
+                    if old.is_empty() {
+                        return Err(AppError::new("EDIT_CONFLICT", "待替换文本不能为空"));
                     }
-                    let updated = content.replacen(&old, &new, 1);
-                    harness_platform::write_file(&root, &path, &updated)?;
+                    // 待替换文本按行内容匹配（行尾差异不影响命中），替换行遵循文件
+                    // 自身的行尾风格，写回时保留原文件的 UTF-8 BOM。
+                    let updated = harness_platform::text::apply_text_edit(&content, &old, &new)
+                        .map_err(|error| match error {
+                            harness_platform::text::EditTextError::NotFound => {
+                                AppError::new("EDIT_CONFLICT", "未在文件中找到待替换文本")
+                            }
+                            harness_platform::text::EditTextError::Ambiguous => AppError::new(
+                                "EDIT_CONFLICT",
+                                "待替换文本在文件中出现多处，必须恰好出现一处",
+                            ),
+                        })?;
+                    harness_platform::write_file_with_bom(&root, &path, &updated, bom)?;
                     reads.lock().unwrap().insert(path.clone(), updated.clone());
                     let edit_diff =
                         harness_platform::diffview::from_texts(&path, Some(&content), &updated);
