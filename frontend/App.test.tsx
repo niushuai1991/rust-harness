@@ -1963,7 +1963,7 @@ describe("侧栏会话入口", () => {
     expect(screen.getByText("想把什么变成现实？")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "发送消息" })).toBeDisabled();
   });
-  it("项目组头的新建按钮为该项目新建会话并自动切换", async () => {
+  it("项目组头的新建按钮进入草稿态，发送首条消息后在该项目创建会话并切换", async () => {
     localStorage.clear();
     let createdSession: { id: string; workspaceId: string; title: string } | null = null;
     const original = mocks.command.getMockImplementation()!;
@@ -1988,6 +1988,12 @@ describe("侧栏会话入口", () => {
     await renderOpenA();
     fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
     fireEvent.click(screen.getByRole("button", { name: "在 B 新建聊天" }));
+    // 与「新建聊天」一致：先进入落点为 B 的草稿态，不立即创建会话
+    expect(screen.getByRole("heading", { name: /你想在 B 中构建什么/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择项目" })).toHaveTextContent("B");
+    expect(mocks.command.mock.calls.filter(([name]) => name === "session_create")).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "在 B 开始任务" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("session_create", {
         workspaceId: "other",
@@ -1995,9 +2001,10 @@ describe("侧栏会话入口", () => {
         executionMode: "replica",
       }),
     );
+    // 发送后经 pendingJump 切换到 B 工作区并定位新会话
     await screen.findByText("内容 created-other");
   });
-  it("当前项目组头的新建按钮直接新建会话", async () => {
+  it("当前项目组头的新建按钮进入草稿态，发送首条消息时才创建会话", async () => {
     localStorage.clear();
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
@@ -2008,6 +2015,10 @@ describe("侧栏会话入口", () => {
     await renderOpenA();
     fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
     fireEvent.click(screen.getByRole("button", { name: "在 project 新建聊天" }));
+    expect(screen.getByRole("heading", { name: /你想在 project 中构建什么/ })).toBeInTheDocument();
+    expect(mocks.command.mock.calls.filter(([name]) => name === "session_create")).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "新任务" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() =>
       expect(mocks.command).toHaveBeenCalledWith("session_create", {
         workspaceId: "w",
@@ -2016,6 +2027,26 @@ describe("侧栏会话入口", () => {
       }),
     );
     await screen.findByText("内容 new-w");
+  });
+  it("无项目组头的新建按钮进入落点为无项目的草稿态", async () => {
+    localStorage.clear();
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list")
+        return [
+          { id: "a", workspaceId: "w", title: "会话 A" },
+          { id: "np", workspaceId: "", title: "无项目会话" },
+        ];
+      return original(name, args);
+    });
+    render(<App />);
+    await openSidebarSession(/会话 A/);
+    await screen.findByText("内容 a");
+    fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
+    fireEvent.click(screen.getByRole("button", { name: "在 无项目 新建聊天" }));
+    expect(screen.getByRole("heading", { name: /你想在 无项目 中构建什么/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择项目" })).toHaveTextContent("无项目");
+    expect(mocks.command.mock.calls.filter(([name]) => name === "session_create")).toHaveLength(0);
   });
 });
 describe("同步审阅（右侧面板）", () => {
@@ -3381,40 +3412,6 @@ describe("工作区的首次会话", () => {
     expect(screen.getByText("A 迟到的会话")).toBeInTheDocument();
     expect(screen.getByLabelText("消息")).toBeEnabled();
     expect(screen.getByText("内容 other-session")).toBeInTheDocument();
-  });
-  it("组头新建挂起期间重复点击复用同一创建请求", async () => {
-    let resolveCreation!: (value: unknown) => void;
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(async (name, args) => {
-      if (name === "workspace_list")
-        return [
-          { id: "other", sourcePath: "D:/B", name: "B" },
-          { id: "w", sourcePath: "D:/A", name: "A" },
-        ];
-      if (name === "session_list") return [{ id: "b1", workspaceId: "other", title: "B 的旧会话" }];
-      if (name === "session_create")
-        return new Promise((resolve) => {
-          resolveCreation = resolve;
-        });
-      return original(name, args);
-    });
-    localStorage.clear();
-    render(<App />);
-    await screen.findByText("B 的旧会话");
-    fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
-    fireEvent.click(screen.getByRole("button", { name: "在 B 新建聊天" }));
-    await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("session_create", {
-        workspaceId: "other",
-        title: "新会话",
-        executionMode: "replica",
-      }),
-    );
-    // 挂起期间重复点击：复用同一创建请求，不重复调 session_create
-    fireEvent.click(screen.getByRole("button", { name: "在 B 新建聊天" }));
-    await act(async () => resolveCreation({ id: "b2", workspaceId: "other", title: "B 的新会话" }));
-    expect(mocks.command.mock.calls.filter(([name]) => name === "session_create")).toHaveLength(1);
-    await waitFor(() => expect(screen.getAllByText("B 的新会话").length).toBeGreaterThanOrEqual(1));
   });
 });
 

@@ -42,7 +42,7 @@ type SidebarProps = {
   setWsContextMenu: (value: { workspaceId: string; x: number; y: number }) => void;
   toggleCollapsed: (id: string) => void;
   duplicateSourcePaths: Set<string>;
-  newSessionIn: (id: string) => Promise<void>;
+  newSessionIn: (id: string) => void;
   togglePinned: (ws: WorkspaceInfo) => Promise<void>;
   workspaceId: string;
   openWorkspace: () => void;
@@ -216,7 +216,7 @@ export function SessionSidebar({
                         aria-label={`在 ${ws.name} 新建聊天`}
                         title="新建聊天"
                         disabled={sessionCreating}
-                        onClick={() => void newSessionIn(ws.id)}
+                        onClick={() => newSessionIn(ws.id)}
                       >
                         <Plus size={13} />
                       </button>
