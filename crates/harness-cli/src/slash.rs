@@ -121,6 +121,12 @@ pub static SLASH_COMMANDS: &[SlashSpec] = &[
         arg_hint: None,
     },
     SlashSpec {
+        name: "memory",
+        aliases: &[],
+        description: "查看或开关工作区自动记忆",
+        arg_hint: Some("[on|off]"),
+    },
+    SlashSpec {
         name: "quit",
         aliases: &["exit", "q"],
         description: "退出 chat",
@@ -172,6 +178,7 @@ pub enum ChatCommand<'a> {
     Diff,
     Apply,
     Approval(Option<&'a str>),
+    Memory(Option<&'a str>),
     Skills,
     Unknown(&'a str),
     Message,
@@ -204,6 +211,7 @@ pub fn parse_command(line: &str) -> ChatCommand<'_> {
         "diff" => ChatCommand::Diff,
         "apply" => ChatCommand::Apply,
         "approval" => ChatCommand::Approval(rest),
+        "memory" => ChatCommand::Memory(rest),
         "skills" => ChatCommand::Skills,
         _ => ChatCommand::Unknown(name),
     }
@@ -220,7 +228,8 @@ mod tests {
             names,
             [
                 "help", "model", "effort", "status", "clear", "side", "compact", "init", "plan",
-                "goal", "resume", "sessions", "diff", "apply", "approval", "skills", "quit"
+                "goal", "resume", "sessions", "diff", "apply", "approval", "skills", "memory",
+                "quit"
             ]
         );
     }
@@ -318,6 +327,8 @@ mod tests {
             ChatCommand::Approval(Some("never"))
         );
         assert_eq!(parse_command("/nope"), ChatCommand::Unknown("/nope"));
+        assert_eq!(parse_command("/memory"), ChatCommand::Memory(None));
+        assert_eq!(parse_command("/memory on"), ChatCommand::Memory(Some("on")));
     }
 
     #[test]

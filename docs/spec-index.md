@@ -43,6 +43,7 @@
 | [同源重复项目检测与合并](specs/workspace-merge.md) | 检测同一源目录的重复项目记录并支持合并：会话、自动化与定时任务改挂保留项目。 |
 | [Agent 执行性能优化](specs/agent-execution-performance.md) | 工具批次并发调度、请求前自动压缩与模型 HTTP 连接复用，设置入口在桌面「性能」选项卡。 |
 | [全局指令文件](specs/global-agents-md.md) | 数据目录（默认 `~/.RustHarness`）下的 `AGENTS.md` 自动注入所有会话系统提示，缺失静默跳过。 |
+| [工作区记忆（自动记忆）](specs/workspace-memory.md) | 按项目的自动记忆（MEMORY.md）：缺省开启的开关、系统提示注入与 `memory_write` 工具，桌面设置页与 CLI `/memory` 接入。 |
 | [无项目会话与无项目自动化](specs/no-project-sessions.md) | 桌面端允许不选择项目创建会话与自动化（`workspace_id` 空串哨兵）：会话独立 scratch 执行根，草稿态「无项目」落点与侧栏「无项目」分组。 |
 | [会话回合导航](specs/turn-navigator.md) | 用户消息摘要导航、自适应宽度、悬停预览及跨页历史跳转。 |
 | [运行中插话](specs/turn-steering.md) | 桌面向运行中的回合补充输入，按模型请求边界持久化并处理。 |

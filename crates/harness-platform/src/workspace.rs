@@ -612,6 +612,14 @@ impl WorkspaceManager {
         Ok(root)
     }
 
+    /// 工作区记忆文件路径（自动记忆）：`<数据目录>/workspaces/<id>/memory/MEMORY.md`。
+    /// 与隔离副本/备份同级，由宿主数据目录托管：不进入副本差异、分支或源项目。
+    /// 只校验 workspace_id 是 UUID（dir 内部校验），不检查记录存在；调用方保证
+    /// 会话的工作区已登记。
+    pub fn memory_file(&self, workspace_id: &str) -> AppResult<PathBuf> {
+        Ok(self.dir(workspace_id)?.join("memory").join("MEMORY.md"))
+    }
+
     /// 读取会话 worktree 登记；未登记返回 None。
     pub fn session_worktree(
         &self,
