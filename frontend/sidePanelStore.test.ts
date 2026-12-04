@@ -61,6 +61,15 @@ describe("右侧面板状态", () => {
     useSidePanel.getState().reset();
     expect(useSidePanel.getState().webUrl).toBeNull();
   });
+  it("openHome 打开面板并显示主页视图，close 只隐藏", () => {
+    useSidePanel.getState().reset();
+    useSidePanel.getState().openHome();
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "home" });
+    useSidePanel.getState().close();
+    expect(useSidePanel.getState()).toMatchObject({ open: false, view: "home" });
+    useSidePanel.getState().reset();
+    expect(useSidePanel.getState().view).toBe("changes");
+  });
   it("openChat 打开侧聊视图并记录会话与父会话，首条文字只消费一次", () => {
     useSidePanel.getState().reset();
     useSidePanel.getState().openChat("side-1", "a", "顺便问个问题");

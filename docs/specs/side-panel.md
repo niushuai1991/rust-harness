@@ -1,8 +1,8 @@
 # 右侧面板（文件预览、改动审阅、网页浏览、计划抽屉与侧聊）规范
 
-- 日期：2026-11-07（计划拟制）；2026-11-12（网页浏览）修订；2026-11-16（网页视图承载可视浏览器）修订；2026-11-20（计划视图联动与消息流计划卡）修订；2026-11-23（本地 PDF 预览）修订；2026-11-24（侧聊抽屉）修订；2026-12-03（计划独立标签页）修订
+- 日期：2026-11-07（计划拟制）；2026-11-12（网页浏览）修订；2026-11-16（网页视图承载可视浏览器）修订；2026-11-20（计划视图联动与消息流计划卡）修订；2026-11-23（本地 PDF 预览）修订；2026-11-24（侧聊抽屉）修订；2026-12-03（计划独立标签页）修订；2026-12-04（面板主页与右上角开关）修订
 - 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
-- 范围：主界面右侧面板统一承载「更改审阅」、工作副本文件预览、会话网页浏览、只读计划抽屉与 `/side` 侧聊聊天；计划模式与抽屉改动的实现和验证仍在进行。
+- 范围：主界面右侧面板统一承载「主页」（搜索输入框与常用入口）、更改审阅、工作副本文件预览、会话网页浏览、只读计划抽屉与 `/side` 侧聊聊天；计划模式与抽屉改动的实现和验证仍在进行。
 
 ## 背景与范围
 
@@ -39,8 +39,8 @@
 
 ### 前端
 
-- `sidePanelStore.ts`：独立 zustand store `useSidePanel`（`open`/`view: 'changes'|'preview'|'web'|'plans'|'pdf'|'chat'`/`previewPath`/`webUrl`/`pdfPath`/`planTabs`/`planTabId`/`chatSessionId`/`chatParentSessionId`/`chatDrafts`/`chatInitial` + `openChanges`/`openPreview`/`openWeb`/`openPlans`/`openPlanDetail`/`setPlanTabTitle`/`closePlanTab`/`openPdf`/`openChat`/`setChatDraft`/`consumeChatInitial`/`closeChat`/`setView`/`toggle`/`close`/`reset`）。预览路径与侧聊会话由深层 EventCard 触发，故独立于 App 局部 state；切换工作区时 `reset()`。
-- `SidePanel.tsx`：容器。宽度手写 pointer 拖拽（`--panel` 左缘 6px 热区，280px ~ 60vw），`localStorage['side-panel-width']` 记忆；Escape 关闭（忽略来自输入框/文本域的按键与已 `defaultPrevented` 的事件）；header 为「更改/预览/计划」及有 PDF、网页、侧聊时的对应 tab、已打开计划标签页（2026-12-03 修订）+ 关闭按钮；关闭即卸载（数据重挂载重拉）。「计划」tab 显示跨会话索引；每个计划标签页只显示单会话最新计划（`PlanDetailPanel`，2026-12-03 修订）。
+- `sidePanelStore.ts`：独立 zustand store `useSidePanel`（`open`/`view: 'home'|'changes'|'preview'|'web'|'plans'|'pdf'|'chat'`/`previewPath`/`webUrl`/`pdfPath`/`planTabs`/`planTabId`/`chatSessionId`/`chatParentSessionId`/`chatDrafts`/`chatInitial` + `openHome`/`openChanges`/`openPreview`/`openWeb`/`openPlans`/`openPlanDetail`/`setPlanTabTitle`/`closePlanTab`/`openPdf`/`openChat`/`setChatDraft`/`consumeChatInitial`/`closeChat`/`setView`/`toggle`/`close`/`reset`）。预览路径与侧聊会话由深层 EventCard 触发，故独立于 App 局部 state；切换工作区时 `reset()`。
+- `SidePanel.tsx`：容器。宽度手写 pointer 拖拽（`--panel` 左缘 6px 热区，280px ~ 60vw），`localStorage['side-panel-width']` 记忆；Escape 关闭（忽略来自输入框/文本域的按键与已 `defaultPrevented` 的事件）；header 为「主页/更改/预览/计划」及有 PDF、网页、侧聊时的对应 tab、已打开计划标签页（2026-12-03 修订）+ 关闭按钮；关闭即卸载（数据重挂载重拉）。「计划」tab 显示跨会话索引；每个计划标签页只显示单会话最新计划（`PlanDetailPanel`，2026-12-03 修订）。
 - `ChangesView.tsx`：自 DiffPanel 迁移。保留 `workspace_diff` 加载、勾选、二次确认、`workspace_apply`（reviewed 快照 + STALE_DIFF 校验）、冲突禁选与空态；文件行升级为手风琴：
   - 展开时懒调 `workspace_file_diff` 渲染 `DiffView`，并从 diff 文本统计 +n/−n 显示于文件行。
   - conflict 文件勾选框禁用，展开区顶部显示处理提示条。
@@ -98,3 +98,10 @@
 - 首条文字：`/side 文字` 派生后先打开抽屉，待侧聊时间线激活后再发送文字，避免实时事件早于 timeline 建立被丢弃；主会话输入框只清除命令本身，不清附件与引用。
 - 入口与切回：`/side`、父会话「已创建侧聊」卡片的「查看会话」、子代理面板中的侧聊行均打开抽屉；普通子代理仍切换主会话。主会话不因侧聊派生或聊天而切换。
 - 边界：侧聊与父会话共享同一执行根，并行工具写同一文件可能冲突；侧聊继承派生时刻的审批策略，父会话后续改档不自动同步；侧聊仍作为父会话子会话参与子代理面板与相关检查。
+
+## 面板主页与右上角开关（2026-12-04 修订）
+
+- 右上角开关：顶栏工具栏末尾新增图标式侧面板开关（lucide `PanelRight`，`aria-expanded` 跟随面板开合）：面板关闭时点击经 `openHome()` 打开并进入「主页」视图，再次点击关闭。顶栏既有「查看更改」按钮的 toggle 行为与 `/diff` 路径不变。
+- 主页视图（对齐 Codex 新标签页）：居中输入框——输入网址（带协议原样、无协议域名补 `https://`）在「网页」视图打开，普通文字以必应搜索 `https://www.bing.com/search?q=<encodeURIComponent>` 打开，空输入忽略；判定逻辑为纯函数 `resolveOpenQuery`（`SidePanelHome.tsx`）。仅允许 HTTP/HTTPS，应用内部地址由网页视图现有校验拒绝。
+- 「打开」区提供「查看更改」（无项目会话禁用并提示）与「计划」两个卡片按钮；预览不设按钮，仍由聊天流 write/edit 工具卡与链接入口触发。
+- header tab 条最前新增「主页」tab，可从任意视图切回；主页不记忆输入内容，`reset()`（切换工作区）维持既有缺省（`view: 'changes'`），无新增持久化。

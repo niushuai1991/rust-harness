@@ -6257,3 +6257,78 @@ body,
   flex: 1;
   min-width: 0;
 }
+
+/* ---- 侧面板主页（仿新标签页）：居中搜索框 +「打开」区卡片按钮 ---- */
+.side-panel-home {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 30px;
+  padding: 18% 26px 26px;
+}
+.home-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  max-width: 360px;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 7px 28px #20212407;
+  color: var(--muted);
+}
+.home-search:focus-within {
+  border-color: var(--accent);
+}
+.home-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.home-search input::placeholder {
+  color: var(--muted);
+}
+.home-open {
+  width: 100%;
+  max-width: 360px;
+}
+.home-open-label {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 2px 8px;
+}
+.home-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.home-action {
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 8px 13px;
+  font-size: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border-color: var(--border);
+}
+.home-action:hover {
+  background: var(--selected);
+}
+.home-action svg {
+  color: var(--muted);
+}
+/* 顶栏侧面板开关：图标式按钮，面板展开时高亮（与 .toolbar .soft 同语义）。 */
+.toolbar .panel-toggle[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--text);
+}

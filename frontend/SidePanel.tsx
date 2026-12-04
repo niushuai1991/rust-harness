@@ -6,6 +6,7 @@ import { PreviewView } from "./PreviewView";
 import { WebPanel } from "./WebPanel";
 import { PlanDetailPanel, PlansPanel } from "./PlansPanel";
 import { SideChatView, type SideChatViewProps } from "./SideChatView";
+import { SidePanelHome } from "./SidePanelHome";
 const PdfView = lazy(() => import("./PdfView").then((module) => ({ default: module.PdfView })));
 import type { ExecutionMode } from "./types";
 const WIDTH_KEY = "side-panel-width";
@@ -15,7 +16,7 @@ function savedWidth() {
   return Number.isFinite(value) && value >= MIN_WIDTH ? value : 430;
 }
 export type SideChatHostProps = Omit<SideChatViewProps, "sessionId" | "parentSessionId">;
-// 右侧面板容器：更改审阅 + 文件预览 + 侧聊；宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
+// 右侧面板容器：主页 + 更改审阅 + 文件预览 + 侧聊；宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
 export function SidePanel({
   workspaceId,
   executionMode,
@@ -100,6 +101,14 @@ export function SidePanel({
     >
       <header className="side-panel-head">
         <div className="side-panel-tabs" role="tablist" aria-label="面板视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "home"}
+            onClick={() => setView("home")}
+          >
+            主页
+          </button>
           <button
             type="button"
             role="tab"
@@ -192,7 +201,9 @@ export function SidePanel({
           </div>
         )}
         {view !== "chat" &&
-          (view === "changes" ? (
+          (view === "home" ? (
+            <SidePanelHome workspaceId={workspaceId} />
+          ) : view === "changes" ? (
             <ChangesView workspaceId={workspaceId} executionMode={executionMode} />
           ) : view === "preview" ? (
             <PreviewView workspaceId={workspaceId} path={previewPath} />

@@ -17,6 +17,7 @@ import {
   ListTodo,
   MessageSquare,
   Paperclip,
+  PanelRight,
   Pencil,
   Pin,
   Plus,
@@ -2409,6 +2410,18 @@ export default function App() {
             >
               <Archive size={16} />
               存档
+            </button>
+            <button
+              type="button"
+              className="icon-soft panel-toggle"
+              aria-label="侧面板"
+              title="侧面板"
+              aria-expanded={sideOpen}
+              onClick={() =>
+                sideOpen ? useSidePanel.getState().close() : useSidePanel.getState().openHome()
+              }
+            >
+              <PanelRight size={17} />
             </button>
             {panel === "tasks" && sessionId && (
               <BackgroundTasksPanel sessionId={sessionId} onClose={() => setPanel(null)} />

@@ -2139,6 +2139,18 @@ describe("同步审阅（右侧面板）", () => {
   });
 });
 describe("右侧面板", () => {
+  it("顶栏侧面板开关：打开进入主页视图，再点关闭", async () => {
+    await renderOpenA();
+    const toggle = screen.getByRole("button", { name: "侧面板" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "home" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(useSidePanel.getState().open).toBe(false);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
   it("顶栏“查看更改”开关面板：默认勾选非冲突文件，展开懒加载行级差异，Escape 关闭", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) => {
