@@ -164,13 +164,14 @@ async fn malformed_tool_arguments_still_report_completed_usage() {
         json!({"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1}}),
     ) + "data: [DONE]\n\n";
     let (base, mut requests, server) = fixture_bodies(vec![malformed]).await;
-    let config: ModelConfig = serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","proxy":null,"providerId":"fixture","apiMode":"chatCompletions","maxOutputTokens":1024})).unwrap();
+    let config: ModelConfig = serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","providerId":"fixture","apiMode":"chatCompletions","maxOutputTokens":1024})).unwrap();
     let provider = HttpModel {
         extra_headers: Vec::new(),
         config,
         secret: "fixture-secret".into(),
         stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
         connection_reuse: true,
+        proxy: ProxySettings::direct(),
     };
     let observed = Arc::new(Mutex::new(None));
     let observed_by_sink = observed.clone();
@@ -206,13 +207,14 @@ async fn responses_eof_frame_usage_survives_tool_argument_decode_error() {
     });
     // Leave the terminal event in the decoder's EOF buffer to exercise finish-time usage capture.
     let (base, mut requests, server) = fixture_bodies(vec![format!("data: {terminal}")]).await;
-    let config: ModelConfig = serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","proxy":null,"providerId":"fixture","apiMode":"responses","maxOutputTokens":1024})).unwrap();
+    let config: ModelConfig = serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","providerId":"fixture","apiMode":"responses","maxOutputTokens":1024})).unwrap();
     let provider = HttpModel {
         extra_headers: Vec::new(),
         config,
         secret: "fixture-secret".into(),
         stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
         connection_reuse: true,
+        proxy: ProxySettings::direct(),
     };
     let observed = Arc::new(Mutex::new(None));
     let observed_by_sink = observed.clone();
@@ -244,13 +246,14 @@ async fn all_protocols_execute_approved_tools_and_replay_after_restart() {
         ApiMode::Anthropic,
     ] {
         let (base, mut requests, server) = fixture(mode, 4).await;
-        let config:ModelConfig=serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","proxy":null,"providerId":"fixture","apiMode":mode,"maxOutputTokens":1024})).unwrap();
+        let config:ModelConfig=serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","providerId":"fixture","apiMode":mode,"maxOutputTokens":1024})).unwrap();
         let provider = Arc::new(HttpModel {
             extra_headers: Vec::new(),
             config,
             secret: "fixture-secret".into(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy: ProxySettings::direct(),
         });
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
@@ -356,7 +359,7 @@ async fn all_protocols_execute_approved_tools_and_replay_after_restart() {
 
 async fn complete_with_idle(idle: std::time::Duration, base: String) -> AppResult<ModelAnswer> {
     let config: ModelConfig = serde_json::from_value(
-        json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"","proxy":null}),
+        json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"",}),
     )
     .unwrap();
     HttpModel {
@@ -365,6 +368,7 @@ async fn complete_with_idle(idle: std::time::Duration, base: String) -> AppResul
         secret: String::new(),
         stream_idle_timeout: idle,
         connection_reuse: true,
+        proxy: ProxySettings::direct(),
     }
     .complete(
         vec![ModelMessage::user("hi")],
@@ -466,7 +470,7 @@ async fn waiting_for_a_stream_can_be_cancelled() {
         std::future::pending::<()>().await;
     });
     let config: ModelConfig = serde_json::from_value(
-        json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"","proxy":null}),
+        json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"",}),
     )
     .unwrap();
     let cancel = CancellationToken::new();
@@ -478,6 +482,7 @@ async fn waiting_for_a_stream_can_be_cancelled() {
             secret: String::new(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy: ProxySettings::direct(),
         }
         .complete(
             vec![ModelMessage::user("hi")],
@@ -527,7 +532,7 @@ async fn provider_errors_are_classified_without_exposing_echoed_keys() {
             s.write_all(response.as_bytes()).await.unwrap();
         });
         let config: ModelConfig = serde_json::from_value(
-            json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"","proxy":null}),
+            json!({"id":"t","name":"t","baseUrl":base,"model":"m","credentialRef":"",}),
         )
         .unwrap();
         let error = HttpModel {
@@ -536,6 +541,7 @@ async fn provider_errors_are_classified_without_exposing_echoed_keys() {
             secret: "echoed-secret".into(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy: ProxySettings::direct(),
         }
         .complete(
             vec![ModelMessage::user("hi")],

@@ -35,7 +35,7 @@ class ProviderApiTest(unittest.TestCase):
             copy = client.save_provider(copy)
             model = client.save_model({
                 "id": "", "name": "fixture", "providerId": copy["id"], "apiMode": "responses",
-                "model": "fixture", "maxOutputTokens": 128, "baseUrl": "", "credentialRef": "", "proxy": None,
+                "model": "fixture", "maxOutputTokens": 128, "baseUrl": "", "credentialRef": "", 
             })
             self.assertEqual(model["baseUrl"], copy["endpoints"][0]["baseUrl"])
             self.assertEqual(model["compatibility"], "deepSeek")

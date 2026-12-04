@@ -195,8 +195,8 @@ try {
   const reservation = createServer(); reservation.listen(0, '127.0.0.1'); await once(reservation, 'listening'); debugPort = reservation.address().port; await new Promise(resolve => reservation.close(resolve));
   const startApp = () => launch(exe, [], { env: { ...process.env, P1_SANDBOX_GUEST: '1', RUST_HARNESS_DATA_DIR: dataDir, RUST_HARNESS_P1_CDP_PORT: String(debugPort) } });
   app = startApp(); await attach();
-  await invoke('provider_save', { config: { id: 'p1-cdp-fixture', name: 'P1 本地验收', builtin: false, compatibility: 'standard', defaultModel: 'p1-fixture', credentialRef: '', proxy: null, endpoints: [{ apiMode: 'chatCompletions', baseUrl }] }, secret: null });
-  await invoke('model_save', { config: { id: 'p1-cdp-model', name: 'P1 本地验收模型', providerId: 'p1-cdp-fixture', compatibility: 'standard', apiMode: 'chatCompletions', baseUrl, model: 'p1-fixture', credentialRef: '', proxy: null, maxOutputTokens: 1024 }, secret: null });
+  await invoke('provider_save', { config: { id: 'p1-cdp-fixture', name: 'P1 本地验收', builtin: false, compatibility: 'standard', defaultModel: 'p1-fixture', credentialRef: '', endpoints: [{ apiMode: 'chatCompletions', baseUrl }] }, secret: null });
+  await invoke('model_save', { config: { id: 'p1-cdp-model', name: 'P1 本地验收模型', providerId: 'p1-cdp-fixture', compatibility: 'standard', apiMode: 'chatCompletions', baseUrl, model: 'p1-fixture', credentialRef: '', maxOutputTokens: 1024 }, secret: null });
   workspace = await invoke('workspace_open', { path: source });
   session = await invoke('session_create', { workspaceId: workspace.id, title: 'P1 原生验收会话' });
   await cdp.call('Page.reload', { ignoreCache: true });

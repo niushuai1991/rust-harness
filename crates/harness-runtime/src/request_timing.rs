@@ -277,7 +277,7 @@ fn safe_usage(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_contracts::AppError;
+    use harness_contracts::{AppError, ProxySettings};
 
     fn timer(path: PathBuf, source: &'static str) -> RequestTiming {
         RequestTiming(Some(Arc::new(RequestState {
@@ -581,6 +581,7 @@ mod tests {
             extra_headers: Vec::new(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy: ProxySettings::direct(),
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sse.jsonl");
@@ -642,6 +643,7 @@ mod tests {
             extra_headers: Vec::new(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy: ProxySettings::direct(),
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sse.jsonl");

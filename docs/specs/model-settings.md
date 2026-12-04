@@ -35,7 +35,7 @@
 ### 契约与存储
 
 - `harness-contracts`：新增 `BuiltinModel`、`KNOWN_EFFORTS`（disabled/minimal/low/medium/high/max，有序）、`DefaultSelection`；`ProviderInfo` 增 `enabled`（默认 true）、`builtin_models`、`disabled_models`；`ModelConfig` 增 `efforts`、`effort`（None=跟随供应商默认）、`enabled`、`builtin`。全部 `#[serde(default)]`，旧 JSON 原样读入，SCHEMA_VERSION 保持 2，无需迁移。
-- 内置供应商的个人覆盖只允许 `proxy`、`enabled`、`disabled_models` 三个字段变化；`builtin_models` 不落库，始终以程序内置为准。
+- 内置供应商的个人覆盖只允许 `enabled`、`disabled_models`、`endpoint_priority` 变化；`builtin_models` 不落库，始终以程序内置为准。代理不属于供应商配置，由全局设置承担（见[网络代理规范](network-proxy.md)）。
 - `ModelConfig.builtin=true` 的条目由服务层合成（id 形如 `builtin:bigmodel:glm-5.3`），拒绝经 `model.save` 修改。
 - `BuiltinModel` 与 `ModelConfig` 增 `supports_vision: Option<bool>`（true=支持图片输入、false=不支持、None/缺省=未知），serde default，旧配置原样读入，无需迁移。条目 `enabled=false` 或所属供应商停用时，`build_model` 报 `MODEL_DISABLED`；内置供应商缺密钥仍报 `MODEL_CREDENTIAL`。
 
@@ -65,7 +65,7 @@
 未核实的条目必须保持未知，不按模型名称或协议推断；自动检测仅返回模型 ID，不推断能力。自定义模型在添加/编辑弹窗提供「未知 / 支持图片输入 / 不支持图片输入」三态并随配置持久化，缺省未知；内置模型只读展示。展示点：模型设置列表行、内置模型只读弹窗、添加/编辑弹窗与发送框 `ModelSelect` 行内 meta；标注使用文字（不只靠颜色），并注明「模型能力参考；仅『支持图片输入』的模型会随消息原生携带图片」。该字段同时是原生图片输入的运行时开关：仅「支持图片输入」的模型随用户消息原生携带图片附件，未知与不支持保持文本附件 + `read_artifact`，详见[原生图片输入规范](native-image-input.md)。
 
 
-`model_fetch_available`（桌面）/`model.fetchAvailable`（JSON-RPC）：按供应商已存密钥请求模型列表——ChatCompletions/Responses 用 `GET {base}/models`（Bearer），Anthropic 用 `GET {base}/v1/models`（`x-api-key` + `anthropic-version`），解析 `data[].id` 去重排序；带供应商代理。端点不支持时错误透传，设置页保留手动录入。
+`model_fetch_available`（桌面）/`model.fetchAvailable`（JSON-RPC）：按供应商已存密钥请求模型列表——ChatCompletions/Responses 用 `GET {base}/models`（Bearer），Anthropic 用 `GET {base}/v1/models`（`x-api-key` + `anthropic-version`），解析 `data[].id` 去重排序；走全局代理设置（见[网络代理规范](network-proxy.md)）。端点不支持时错误透传，设置页保留手动录入。
 
 ### 供应商端点与模型同步
 

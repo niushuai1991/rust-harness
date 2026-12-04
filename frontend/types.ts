@@ -116,7 +116,6 @@ export interface ProviderInfo {
   endpoints: ProtocolEndpoint[];
   defaultModel: string;
   credentialRef: string;
-  proxy: string | null;
   enabled: boolean;
   builtinModels: BuiltinModel[];
   disabledModels: string[];
@@ -128,7 +127,6 @@ export interface ModelConfig {
   baseUrl: string;
   model: string;
   credentialRef: string;
-  proxy: string | null;
   providerId: string;
   compatibility: ProviderCompatibility;
   auth: ProviderAuth;
@@ -140,6 +138,12 @@ export interface ModelConfig {
   enabled: boolean;
   builtin: boolean;
   supportsVision?: boolean | null;
+}
+// 全局代理设置（proxy_settings_get/set；harness-contracts ProxyMode/ProxySettings）。
+export type ProxyMode = "direct" | "system" | "custom";
+export interface ProxySettings {
+  mode: ProxyMode;
+  url: string;
 }
 export interface DefaultSelection {
   modelId: string;

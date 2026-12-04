@@ -153,13 +153,45 @@ pub struct HttpModel {
     /// 进程级连接复用开关：开启时按传输配置共享 `reqwest::Client`（keep-alive 连接池），
     /// 关闭时保持既有行为（每次调用新建客户端）。
     pub connection_reuse: bool,
+    /// 全局代理设置（模型与 OAuth 流量共用，见「网络代理」规范）。
+    pub proxy: ProxySettings,
+}
+/// 代理地址合法性：http/https/socks5/socks5h scheme 且带主机；`reqwest::Proxy::all`
+/// 对任意可解析 URL 都返回 Ok（未知 scheme 要到连接期才失败），不能用作校验。
+pub(crate) fn valid_proxy_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") && url.host_str().is_some()
+}
+/// 按 [`ProxySettings`] 配置 `reqwest::ClientBuilder`：direct 显式禁用一切代理
+/// （含环境变量）；system 不干预（读环境变量与操作系统代理设置）；custom 挂指定地址。
+/// 模型请求、模型列表、额度与 OAuth 客户端共用的唯一装配点。
+pub(crate) fn apply_proxy(
+    builder: reqwest::ClientBuilder,
+    proxy: &ProxySettings,
+) -> AppResult<reqwest::ClientBuilder> {
+    match proxy.mode {
+        ProxyMode::Direct => Ok(builder.no_proxy()),
+        ProxyMode::System => Ok(builder),
+        ProxyMode::Custom => {
+            let url = proxy.url.trim();
+            if !valid_proxy_url(url) {
+                return Err(AppError::new("MODEL_PROXY", "代理地址无效"));
+            }
+            Ok(builder.proxy(
+                reqwest::Proxy::all(url)
+                    .map_err(|_| AppError::new("MODEL_PROXY", "代理地址无效"))?,
+            ))
+        }
+    }
 }
 /// 影响 HTTP 传输的完整配置面：代理与 OAuth User-Agent。
 /// redirect 策略与连接超时全局固定；密钥、x-api-key、anthropic-version 与
 /// 会话专属 header 均按请求注入（`RequestBuilder`），不参与 key、不跨配置泄漏。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct HttpClientKey {
-    proxy: Option<String>,
+    proxy: ProxySettings,
     oauth_user_agent: bool,
 }
 /// 进程级共享客户端缓存：同配置复用连接池，配置变化即新客户端；
@@ -173,24 +205,24 @@ fn shared_http_client(key: &HttpClientKey) -> AppResult<reqwest::Client> {
     if let Some((_, client)) = cache.iter().find(|(k, _)| k == key) {
         return Ok(client.clone());
     }
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = &key.proxy {
-        builder = builder.proxy(
-            reqwest::Proxy::all(proxy).map_err(|_| AppError::new("MODEL_PROXY", "代理地址无效"))?,
-        );
-    }
-    if key.oauth_user_agent {
+    let builder = apply_proxy(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none()),
+        &key.proxy,
+    )?;
+    let builder = if key.oauth_user_agent {
         // ChatGPT 后端按客户端身份识别请求；与 codex CLI 的 User-Agent 形态保持一致。
-        builder = builder.user_agent(format!(
+        builder.user_agent(format!(
             "{}/{} ({}; {})",
             crate::chatgpt::ORIGINATOR,
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH
-        ));
-    }
+        ))
+    } else {
+        builder
+    };
     let client = builder.build().map_err(transport_error)?;
     cache.push((key.clone(), client.clone()));
     if cache.len() > HTTP_CLIENT_CACHE_LIMIT {
@@ -229,29 +261,28 @@ impl HttpModel {
     ) -> AppResult<ModelAnswer> {
         let client = if self.connection_reuse {
             shared_http_client(&HttpClientKey {
-                proxy: self.config.proxy.clone().filter(|p| !p.is_empty()),
+                proxy: self.proxy.clone(),
                 oauth_user_agent: self.config.auth == ProviderAuth::ChatGptOAuth,
             })?
         } else {
-            let mut builder = reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none());
-            if let Some(proxy) = self.config.proxy.as_ref().filter(|p| !p.is_empty()) {
-                builder = builder.proxy(
-                    reqwest::Proxy::all(proxy)
-                        .map_err(|_| AppError::new("MODEL_PROXY", "代理地址无效"))?,
-                );
-            }
-            if self.config.auth == ProviderAuth::ChatGptOAuth {
+            let builder = apply_proxy(
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(20))
+                    .redirect(reqwest::redirect::Policy::none()),
+                &self.proxy,
+            )?;
+            let builder = if self.config.auth == ProviderAuth::ChatGptOAuth {
                 // ChatGPT 后端按客户端身份识别请求；与 codex CLI 的 User-Agent 形态保持一致。
-                builder = builder.user_agent(format!(
+                builder.user_agent(format!(
                     "{}/{} ({}; {})",
                     crate::chatgpt::ORIGINATOR,
                     env!("CARGO_PKG_VERSION"),
                     std::env::consts::OS,
                     std::env::consts::ARCH
-                ));
-            }
+                ))
+            } else {
+                builder
+            };
             builder.build().map_err(transport_error)?
         };
         let (url, body) = encode_request(&self.config, &messages, &tools)?;
@@ -465,4 +496,38 @@ async fn http_error(response: reqwest::Response, cancel: CancellationToken) -> A
         _ => "模型请求失败，请检查协议参数和服务状态",
     };
     Ok(AppError::new(code, format!("{message}（HTTP {status}）")))
+}
+
+#[cfg(test)]
+mod proxy_builder_tests {
+    use super::*;
+
+    #[test]
+    fn apply_proxy_builds_clients_for_all_modes() {
+        let build = |settings: ProxySettings| {
+            apply_proxy(
+                reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    .redirect(reqwest::redirect::Policy::none()),
+                &settings,
+            )
+            .unwrap()
+            .build()
+            .map_err(transport_error)
+            .unwrap()
+        };
+        build(ProxySettings::direct());
+        build(ProxySettings::system());
+        build(ProxySettings::custom("http://127.0.0.1:1"));
+    }
+
+    #[test]
+    fn apply_proxy_rejects_invalid_custom_url() {
+        let err = apply_proxy(
+            reqwest::Client::builder(),
+            &ProxySettings::custom("bogus://nope"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "MODEL_PROXY");
+    }
 }

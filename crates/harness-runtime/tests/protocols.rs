@@ -3,7 +3,7 @@ use harness_runtime::model::*;
 use serde_json::{Value, json};
 
 fn config(mode: ApiMode) -> ModelConfig {
-    serde_json::from_value(json!({"id":"test","name":"test","baseUrl":"https://example.test/api/v1","model":"model","credentialRef":"","proxy":null,"providerId":"custom","apiMode":mode,"maxOutputTokens":512})).unwrap()
+    serde_json::from_value(json!({"id":"test","name":"test","baseUrl":"https://example.test/api/v1","model":"model","credentialRef":"","providerId":"custom","apiMode":mode,"maxOutputTokens":512})).unwrap()
 }
 fn route(mode: ApiMode) -> ModelRoute {
     ModelRoute::from(&config(mode))
@@ -424,6 +424,7 @@ fn provider_supports_vision_reflects_model_config() {
             extra_headers: Vec::new(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: false,
+            proxy: ProxySettings::direct(),
         }
     };
     assert!(ModelProvider::supports_vision(&build(Some(true))));

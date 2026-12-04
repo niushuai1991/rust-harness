@@ -9,6 +9,7 @@ import {
   Cpu,
   Folder,
   Gauge,
+  Globe,
   Info,
   Layers,
   Plug,
@@ -23,6 +24,7 @@ import {
 import { relativeLabel } from "./sessionList";
 import type { SessionInfo, ModelConfig, WorkspaceInfo, ExecutionMode } from "./types";
 import { PerformancePanel } from "./PerformancePanel";
+import { NetworkPanel } from "./NetworkPanel";
 import { ModelPanel } from "./ModelPanel";
 import { AboutPanel } from "./AboutPanel";
 import { McpPanel } from "./McpPanel";
@@ -37,6 +39,7 @@ type SettingsSectionId =
   | "archive"
   | "memory"
   | "performance"
+  | "network"
   | "models"
   | "mcp"
   | "lsp"
@@ -138,6 +141,14 @@ const ITEMS: SettingsItem[] = [
     icon: Cpu,
   },
   {
+    id: "network",
+    title: "网络",
+    description: "配置模型与账号登录的代理：不使用代理、跟随系统或自定义地址。",
+    summary: "默认跟随系统",
+    group: "扩展与安全",
+    icon: Globe,
+  },
+  {
     id: "about",
     title: "关于",
     description: "查看版本号、构建时间与对应的提交记录。",
@@ -158,6 +169,8 @@ const INTRO: Record<SettingsCategoryId, string> = {
   lsp: "启用代码语义导航和编辑后的自动诊断，管理语言服务器配置。",
   hooks: "查看用户和项目配置中的 Hook，并管理当前会话执行目录中的项目 Hook。",
   models: "管理模型供应商、凭据和模型目录；API 密钥只保存在系统凭据管理器中。",
+  network:
+    "代理设置作用于模型请求、ChatGPT 账号登录、模型列表与额度查询；不使用代理时会忽略环境变量与系统代理。",
   archive: "归档后的会话不会出现在任务列表里，但仍保留在本机；在这里按项目查看并恢复。",
   about: "查看当前安装的版本号、构建时间与对应的提交记录。",
 };
@@ -440,6 +453,7 @@ function SettingsCategory({
       {item.id !== "archive" &&
         item.id !== "memory" &&
         item.id !== "performance" &&
+        item.id !== "network" &&
         item.id !== "models" &&
         item.id !== "mcp" &&
         item.id !== "lsp" &&
@@ -461,6 +475,7 @@ function SettingsCategory({
       )}
       {item.id === "memory" && <MemoryPanel workspaceId={workspaceId} />}
       {item.id === "performance" && <PerformancePanel />}
+      {item.id === "network" && <NetworkPanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
       {item.id === "lsp" && <LspPanel workspaceId={workspaceId} />}
       {item.id === "hooks" && (

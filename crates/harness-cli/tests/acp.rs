@@ -258,13 +258,13 @@ async fn mock_model(
     let provider: harness_contracts::ProviderInfo = serde_json::from_value(json!({
         "id": "mockprov", "name": "mockprov", "builtin": false,
         "endpoints": [{"apiMode": "chatCompletions", "baseUrl": base}],
-        "defaultModel": "mock", "credentialRef": "", "proxy": null
+        "defaultModel": "mock", "credentialRef": ""
     }))
     .unwrap();
     runtime.models.save_provider(provider, None).await.unwrap();
     let config: ModelConfig = serde_json::from_value(json!({
         "id": "mock", "name": "mock", "baseUrl": base, "model": "mock-model",
-        "credentialRef": "", "proxy": null, "providerId": "mockprov",
+        "credentialRef": "", "providerId": "mockprov",
         "apiMode": "chatCompletions", "maxOutputTokens": 1024
     }))
     .unwrap();
