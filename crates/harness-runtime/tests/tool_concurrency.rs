@@ -89,6 +89,21 @@ impl Timeline {
             _ => false,
         }
     }
+    /// 全部探针的执行跨度：最早进入时刻到最晚退出时刻；无完整记录时返回 None。
+    fn span(&self) -> Option<Duration> {
+        let entries = self.entries.lock().unwrap();
+        let start = entries
+            .iter()
+            .filter(|(_, p, _)| *p == "enter")
+            .map(|e| e.2)
+            .min()?;
+        let end = entries
+            .iter()
+            .filter(|(_, p, _)| *p == "exit")
+            .map(|e| e.2)
+            .max()?;
+        end.checked_duration_since(start)
+    }
     /// 同一时刻在场的工具数峰值。
     fn peak_in_flight(&self) -> usize {
         let mut events: Vec<(Instant, i64)> = self
@@ -262,17 +277,17 @@ async fn concurrent_probe_tools_overlap_and_settle_in_declared_order() {
             },
         ])),
     });
-    let started = Instant::now();
     fx.runtime
         .clone()
         .run_session(fx.session.clone(), "run".into(), provider)
         .await
         .unwrap();
-    let elapsed = started.elapsed();
-    // 串行总时长 ≥300ms；并发生效则两个 150ms 探针重叠，明显低于串行和。
+    // 断言探针执行跨度而非会话墙钟耗时，排除事件落库与模型调用等无关开销：
+    // 并发生效时跨度约 150ms，串行退化则为 300ms，阈值 280ms 仍可区分两者。
+    let span = timeline.span().expect("探针时间线应有进入与退出记录");
     assert!(
-        elapsed < Duration::from_millis(280),
-        "探针应并发执行，实际耗时 {elapsed:?}"
+        span < Duration::from_millis(280),
+        "探针应并发执行，执行跨度 {span:?}"
     );
     assert!(
         timeline.overlapped("probe_a", "probe_b"),
@@ -325,20 +340,25 @@ async fn concurrency_limit_caps_peak_in_flight() {
             },
         ])),
     });
-    let started = Instant::now();
     fx.runtime
         .clone()
         .run_session(fx.session.clone(), "run".into(), provider)
         .await
         .unwrap();
-    let elapsed = started.elapsed();
     assert!(
         timeline.peak_in_flight() <= 2,
         "同时在场工具数不得超过上限 2"
     );
+    // 断言探针执行跨度：两波并行约 200ms；下界排除探针未真正休眠，上界排除
+    // 串行退化（400ms）。事件落库等会话开销不再影响判定。
+    let span = timeline.span().expect("探针时间线应有进入与退出记录");
     assert!(
-        elapsed < Duration::from_millis(350),
-        "4 个 100ms 探针在上限 2 下应两波完成（约 200ms），实际 {elapsed:?}"
+        span >= Duration::from_millis(180),
+        "4 个 100ms 探针应各执行约 100ms，执行跨度 {span:?}"
+    );
+    assert!(
+        span < Duration::from_millis(300),
+        "4 个 100ms 探针在上限 2 下应两波完成（约 200ms），执行跨度 {span:?}"
     );
 }
 
