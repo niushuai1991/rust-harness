@@ -1267,37 +1267,18 @@ export default function App() {
     setPjQuery("");
     setPjMenuOpen(true);
   }
-  // 项目组头新建聊天：始终直接创建（组头已显式指定落点项目）；非当前项目创建后经 pendingJump 切换定位。
-  async function newSessionIn(targetWorkspaceId: string) {
-    // 落点允许空串哨兵（无项目组的组头新建）。
+  // 项目组头新建聊天：与「新建聊天」一致进入草稿态（不立即创建会话），落点预设为该组项目
+  // （无项目组为哨兵空串）；落点已由组头指定，不自动弹出项目菜单。发送首条消息时才真正
+  // session_create，落点非当前工作区时由草稿发送分支经 pendingJump 切换工作区并定位新会话。
+  function newSessionIn(targetWorkspaceId: string) {
     if (sessionCreating) return;
-    const token = generation.current;
-    const current = () =>
-      token === generation.current && activeWorkspaceId.current === targetWorkspaceId;
-    if (targetWorkspaceId === workspaceId) {
-      setSessionCreating(true);
-      setError("");
-      setDrafting(false);
-      setDraftWorkspaceId(null);
-      try {
-        const s = await createSessionFor(targetWorkspaceId, defaultExecMode(targetWorkspaceId));
-        setAllSessions((old) => [s, ...old.filter((item) => item.id !== s.id)]);
-        if (!current()) return;
-        setSessions((old) => [s, ...old.filter((item) => item.id !== s.id)]);
-        setSessionId(s.id);
-        setText("");
-      } catch (e) {
-        if (current()) setError(errorText(e));
-      } finally {
-        if (current()) setSessionCreating(false);
-      }
-      return;
-    }
-    await attempt(async () => {
-      const s = await createSessionFor(targetWorkspaceId, defaultExecMode(targetWorkspaceId));
-      pendingJump.current = s.id;
-      setWorkspaceId(targetWorkspaceId);
-    });
+    setDrafting(true);
+    setDraftWorkspaceId(targetWorkspaceId);
+    setDraftExecOverride(null);
+    setDraftPlan(false);
+    setSessionId("");
+    setText("");
+    setPjQuery("");
   }
   async function addAttachment() {
     const id = sessionId,
