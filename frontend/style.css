@@ -4628,6 +4628,34 @@ button.run-session:hover {
   white-space: nowrap;
 }
 /* 记忆面板：MEMORY.md 索引内容预览（等宽换行、限高滚动）。 */
+/* 「查看记忆」模态：条目行编辑与动作区。 */
+.memory-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.memory-editor-path {
+  margin: 0;
+  font-size: 11px;
+  word-break: break-all;
+}
+.memory-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.memory-entry-row input {
+  flex: 1;
+  min-width: 0;
+}
+.memory-entry-row button {
+  padding: 7px;
+}
+.memory-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .memory-preview {
   margin: 0;
   padding: 10px 12px;
