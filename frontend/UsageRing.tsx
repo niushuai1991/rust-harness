@@ -278,11 +278,6 @@ export function UsageRing({
             </strong>
             <span>{Math.round(budgetPercent)}%</span>
           </div>
-          {budget?.usageIncomplete && (
-            <p className="muted usage-ring-hint">
-              部分用量未知，实际用量可能高于显示值；预算上限仅按已知用量计算。
-            </p>
-          )}
           <div
             className="usage-bar usage-ring-bar"
             role="progressbar"
