@@ -6719,6 +6719,68 @@ describe("项目右键打开目录", () => {
     expect(await screen.findByText("项目目录不存在或已被移动：D:/project-2")).toBeInTheDocument();
   });
 });
+describe("项目右键查看记忆", () => {
+  const openProjectMenu = async () => {
+    localStorage.removeItem("sessionView");
+    localStorage.removeItem("sessionCollapsed");
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "workspace_list")
+        return [
+          {
+            id: "w2",
+            sourcePath: "D:/project-2",
+            replicaPath: "D:/copy2",
+            createdAt: "",
+            name: "项目B",
+            pinned: false,
+            hidden: false,
+          },
+        ];
+      if (name === "session_list") return [];
+      if (name === "workspace_memory_get")
+        return {
+          enabled: true,
+          path: "C:/demo/memory/MEMORY.md",
+          content: "# Memory Index\n\n- 编译前先跑 clippy\n",
+        };
+      return original(name, args);
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
+    const sessionNav = screen.getByRole("navigation", { name: "会话列表" });
+    fireEvent.contextMenu(await within(sessionNav).findByText("项目B"));
+    return within(screen.getByRole("menu", { name: "项目操作" }));
+  };
+
+  it("菜单含「查看记忆」，点击打开模态并展示条目", async () => {
+    const menu = await openProjectMenu();
+    fireEvent.click(await menu.findByRole("menuitem", { name: "查看记忆" }));
+    expect(await screen.findByRole("dialog", { name: "查看记忆 · 项目B" })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("编译前先跑 clippy")).toBeInTheDocument();
+    expect(screen.queryByRole("menu", { name: "项目操作" })).not.toBeInTheDocument();
+  });
+
+  it("模态内编辑条目并保存调用 workspace_memory_save", async () => {
+    const menu = await openProjectMenu();
+    fireEvent.click(await menu.findByRole("menuitem", { name: "查看记忆" }));
+    const input = await screen.findByDisplayValue("编译前先跑 clippy");
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "编译前先跑 clippy 与 fmt" } });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    });
+    await waitFor(() => {
+      const calls = mocks.command.mock.calls.filter(([name]) => name === "workspace_memory_save");
+      expect(calls.length).toBe(1);
+      expect(calls[0][1]).toEqual({
+        workspaceId: "w2",
+        content: "# Memory Index\n\n- 编译前先跑 clippy 与 fmt\n",
+      });
+    });
+  });
+});
 describe("消息引用", () => {
   const withSelection = async (body: () => Promise<void>) => {
     const spy = vi

@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  Brain,
   Check,
   ChevronDown,
   Copy,
@@ -60,6 +61,7 @@ import {
   noteLiveStateEvent,
 } from "./ConversationEvents";
 import { Modal } from "./Modal";
+import { WorkspaceMemoryModal } from "./WorkspaceMemoryModal";
 import ModelSelect from "./ModelSelect";
 import { PluginThemeHost } from "./PluginContributionsPanel";
 import { PluginPanel } from "./PluginPanel";
@@ -335,6 +337,7 @@ export default function App() {
     x: number;
     y: number;
   } | null>(null);
+  const [wsMemoryModal, setWsMemoryModal] = useState<{ id: string; name: string } | null>(null);
   const [wsRemove, setWsRemove] = useState<{ id: string; name: string; running: boolean } | null>(
     null,
   );
@@ -3119,6 +3122,18 @@ export default function App() {
             role="menuitem"
             onClick={() => {
               const ws = workspaces.find((candidate) => candidate.id === wsContextMenu.workspaceId);
+              if (ws) setWsMemoryModal({ id: ws.id, name: ws.name });
+              setWsContextMenu(null);
+            }}
+          >
+            <Brain size={14} />
+            查看记忆
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const ws = workspaces.find((candidate) => candidate.id === wsContextMenu.workspaceId);
               if (ws)
                 setWsDialog({
                   mode: "edit",
@@ -3534,6 +3549,13 @@ export default function App() {
             </div>
           </form>
         </Modal>
+      )}
+      {wsMemoryModal && (
+        <WorkspaceMemoryModal
+          workspaceId={wsMemoryModal.id}
+          workspaceName={wsMemoryModal.name}
+          onClose={() => setWsMemoryModal(null)}
+        />
       )}
       {pendingHookReview && (
         <Modal

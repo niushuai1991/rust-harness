@@ -1240,6 +1240,39 @@ pub async fn workspace_memory_get(
     })
 }
 
+/// 工作区记忆内容长度校验：与 runtime `memory_write` 同上限（64KiB）。
+fn validate_memory_content(content: &str) -> AppResult<()> {
+    if content.len() > 64 * 1024 {
+        return Err(AppError::new(
+            "MEMORY_TOO_LARGE",
+            "记忆内容超过 64KiB 上限，请精简索引（每条一行）",
+        ));
+    }
+    Ok(())
+}
+
+/// 保存工作区记忆索引（桌面「查看记忆」模态的全量写回）；返回保存后的状态。
+#[tauri::command]
+#[specta::specta]
+pub async fn workspace_memory_save(
+    state: Backend<'_>,
+    workspace_id: String,
+    content: String,
+) -> AppResult<WorkspaceMemory> {
+    state.workspaces.get(&workspace_id)?;
+    validate_memory_content(&content)?;
+    let path = state.workspaces.memory_file(&workspace_id)?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(error)?;
+    }
+    tokio::fs::write(&path, &content).await.map_err(error)?;
+    Ok(WorkspaceMemory {
+        enabled: state.auto_memory_enabled().await?,
+        path: path.to_string_lossy().into_owned(),
+        content,
+    })
+}
+
 /// 设置工作区自动记忆全局开关；下一回合起生效。
 #[tauri::command]
 #[specta::specta]
@@ -2033,6 +2066,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         perf_settings_get,
         perf_settings_set,
         workspace_memory_get,
+        workspace_memory_save,
         workspace_memory_set_enabled,
         chatgpt_login_start,
         chatgpt_login_status,
@@ -2187,6 +2221,24 @@ mod workspace_open_dir_tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(source_dir_missing(&file.to_string_lossy()).is_some());
         std::fs::remove_file(&file).ok();
+    }
+}
+
+#[cfg(test)]
+#[cfg(test)]
+mod memory_content_tests {
+    use super::validate_memory_content;
+
+    #[test]
+    fn normal_content_passes() {
+        validate_memory_content("# Memory Index\n\n- 条目\n").unwrap();
+        validate_memory_content("").unwrap();
+    }
+
+    #[test]
+    fn oversized_content_is_rejected() {
+        let error = validate_memory_content(&"甲".repeat(64 * 1024 + 1)).unwrap_err();
+        assert_eq!(error.code, "MEMORY_TOO_LARGE");
     }
 }
 
