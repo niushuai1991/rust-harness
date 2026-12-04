@@ -5023,8 +5023,8 @@ describe("会话列表视图", () => {
     await renderOpenA();
     const sessionList = screen.getByRole("navigation", { name: "会话列表" });
     expect(sessionList).toHaveClass("session-scrollbar");
-    // 回归：switch 外不应再有「最近」文本（spec：标题行右侧仅 switch 内嵌两词）
-    for (const el of screen.getAllByText("最近")) expect(el.closest(".view-switch")).not.toBeNull();
+    // 回归：switch 外不应再有「最近」文本（spec：标题行右侧 switch 内嵌图标，无文字标签）
+    expect(screen.queryByText("最近")).not.toBeInTheDocument();
     // 最近视图：今天分组下同时出现两个项目的会话
     expect(screen.getByText("今天")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /会话 A/ })).toBeInTheDocument();
@@ -5040,13 +5040,16 @@ describe("会话列表视图", () => {
     expect(screen.getAllByRole("button", { name: /B 的会话/ }).length).toBeGreaterThan(0);
     expect(localStorage.getItem("sessionView")).toBe("project");
   });
-  it("switch 内「项目」位于「最近」左侧（DOM 顺序在前）", async () => {
+  it("switch 内「项目」图标位于「最近」图标左侧（DOM 顺序在前）", async () => {
     localStorage.clear();
     installSessionMocks();
     await renderOpenA();
     const sw = screen.getByRole("switch", { name: "切换视图：项目 / 最近" });
-    const labels = [...sw.querySelectorAll(".sw-label")].map((el) => el.textContent);
-    expect(labels).toEqual(["项目", "最近"]);
+    const icons = [...sw.querySelectorAll(".sw-label svg")].map(
+      (el) => el.getAttribute("class") ?? "",
+    );
+    expect(icons[0]).toContain("lucide-folder-code");
+    expect(icons[1]).toContain("lucide-history");
   });
   it("会话标题栏将标题固定在左侧，并在右侧提供存档入口", async () => {
     localStorage.clear();
