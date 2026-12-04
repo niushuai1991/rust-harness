@@ -2,7 +2,7 @@
 //! token 刷新与吊销。协议常量与流程参照 codex CLI（client_id 复用其注册身份）。
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use harness_contracts::{AppError, AppResult};
+use harness_contracts::{AppError, AppResult, ProxySettings};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -220,16 +220,19 @@ pub struct IssuedTokens {
     pub refresh_token: Option<String>,
 }
 
-fn oauth_client(proxy: Option<&str>) -> reqwest::Client {
-    let mut builder = reqwest::Client::builder()
+fn oauth_client(proxy: &ProxySettings) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30));
-    if let Some(proxy) = proxy.filter(|p| !p.is_empty())
-        && let Ok(proxy) = reqwest::Proxy::all(proxy)
-    {
-        builder = builder.proxy(proxy);
+    match crate::model::apply_proxy(builder, proxy) {
+        Ok(builder) => builder.build().unwrap_or_default(),
+        // 代理地址非法（手动改 KV 等脏数据）时回退默认客户端，登录仍可尝试。
+        Err(_) => reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default(),
     }
-    builder.build().unwrap_or_default()
 }
 
 async fn post_token(
@@ -421,7 +424,7 @@ pub async fn ensure_access_token(
     bundle: TokenBundle,
     issuer: &str,
     now: i64,
-    proxy: Option<&str>,
+    proxy: &ProxySettings,
 ) -> AppResult<TokenBundle> {
     if !needs_refresh(bundle.expires_at, now) {
         return Ok(bundle);
@@ -456,8 +459,8 @@ pub struct LoginOptions {
     pub issuer: String,
     /// 回调端口；None 依次尝试 `CALLBACK_PORTS`，Some(0) 由系统分配（测试）。
     pub port: Option<u16>,
-    /// 访问授权服务的代理（供应商个人覆盖层可配）。
-    pub proxy: Option<String>,
+    /// 访问授权服务的代理（全局代理设置）。
+    pub proxy: ProxySettings,
     pub store: Arc<dyn TokenStore>,
 }
 
@@ -466,7 +469,7 @@ impl LoginOptions {
         Self {
             issuer: ISSUER.to_string(),
             port: None,
-            proxy: None,
+            proxy: ProxySettings::default(),
             store,
         }
     }
@@ -523,7 +526,7 @@ impl LoginHandle {
 /// 登录回调循环的上下文；把 OAuth 参数打包为一个值以收敛后台任务签名。
 struct LoginFlow {
     issuer: String,
-    proxy: Option<String>,
+    proxy: ProxySettings,
     store: Arc<dyn TokenStore>,
     redirect_uri: String,
     pkce: Pkce,
@@ -593,7 +596,7 @@ async fn run_login_loop(
     tx: watch::Sender<Option<AppResult<TokenBundle>>>,
     cancel: CancellationToken,
 ) {
-    let http = oauth_client(flow.proxy.as_deref());
+    let http = oauth_client(&flow.proxy);
     let mut result: AppResult<TokenBundle> = Err(AppError::new("CANCELLED", "登录已取消"));
     loop {
         let (mut stream, _) = tokio::select! {
@@ -835,7 +838,7 @@ fn failure_page(message: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// 吊销 refresh_token 后删除本地凭据；吊销失败不阻塞本地删除。
-pub async fn logout(store: &dyn TokenStore, issuer: &str, proxy: Option<&str>) -> AppResult<()> {
+pub async fn logout(store: &dyn TokenStore, issuer: &str, proxy: &ProxySettings) -> AppResult<()> {
     if let Ok(Some(bundle)) = load_bundle(store)
         && !bundle.refresh_token.is_empty()
     {
@@ -1104,7 +1107,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let handle = start_login(LoginOptions {
             issuer: format!("http://127.0.0.1:{issuer_port}"),
-            proxy: None,
+            proxy: ProxySettings::default(),
             port: Some(0),
             store: store.clone(),
         })
@@ -1140,7 +1143,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let handle = start_login(LoginOptions {
             issuer: format!("http://127.0.0.1:{issuer_port}"),
-            proxy: None,
+            proxy: ProxySettings::default(),
             port: Some(0),
             store,
         })
@@ -1162,7 +1165,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let handle = start_login(LoginOptions {
             issuer: format!("http://127.0.0.1:{issuer_port}"),
-            proxy: None,
+            proxy: ProxySettings::default(),
             port: Some(0),
             store: store.clone(),
         })
@@ -1189,7 +1192,7 @@ mod tests {
         let (issuer_port, _requests) = spawn_mock_issuer(token_response()).await;
         let handle = start_login(LoginOptions {
             issuer: format!("http://127.0.0.1:{issuer_port}"),
-            proxy: None,
+            proxy: ProxySettings::default(),
             port: Some(0),
             store: Arc::new(MemoryStore::default()),
         })
@@ -1215,7 +1218,7 @@ mod tests {
             current,
             &issuer,
             chrono::Utc::now().timestamp(),
-            None,
+            &ProxySettings::system(),
         )
         .await
         .unwrap();
@@ -1238,7 +1241,7 @@ mod tests {
         let issuer = format!("http://127.0.0.1:{issuer_port}");
         let store = MemoryStore::default();
         let fresh = bundle(); // expires_at=1000, now 远小于窗口阈值
-        let kept = ensure_access_token(&store, fresh, &issuer, 0, None)
+        let kept = ensure_access_token(&store, fresh, &issuer, 0, &ProxySettings::system())
             .await
             .unwrap();
         assert_eq!(kept.access_token, "at");
@@ -1264,7 +1267,7 @@ mod tests {
         let mut current = bundle();
         current.expires_at = 0;
         let issuer = format!("http://127.0.0.1:{port}");
-        let err = ensure_access_token(&store, current, &issuer, 100, None)
+        let err = ensure_access_token(&store, current, &issuer, 100, &ProxySettings::system())
             .await
             .err()
             .unwrap();

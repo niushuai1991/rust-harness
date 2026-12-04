@@ -98,7 +98,7 @@ async fn spawn_keepalive_server(body: String) -> (String, Arc<Mutex<Vec<usize>>>
 fn model_config(base: &str, auth: ProviderAuth) -> ModelConfig {
     serde_json::from_value::<ModelConfig>(json!({
         "id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"",
-        "proxy":null,"providerId":"fixture","apiMode":"chatCompletions",
+        "providerId":"fixture","apiMode":"chatCompletions",
         "maxOutputTokens":1024,"auth":auth
     }))
     .unwrap()
@@ -111,6 +111,7 @@ async fn complete_once(config: &ModelConfig, connection_reuse: bool) {
         extra_headers: Vec::new(),
         stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
         connection_reuse,
+        proxy: ProxySettings::direct(),
     };
     let answer = provider
         .complete(vec![], vec![], CancellationToken::new(), Arc::new(|_| {}))

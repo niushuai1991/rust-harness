@@ -27,7 +27,6 @@ const blankProvider = (): ProviderInfo => ({
   endpoints: modes.map((m) => ({ apiMode: m.id, baseUrl: "" })),
   defaultModel: "",
   credentialRef: "",
-  proxy: null,
   enabled: true,
   builtinModels: [],
   disabledModels: [],
@@ -43,7 +42,6 @@ const blankModel = (p: ProviderInfo): ModelConfig => ({
   baseUrl: p.endpoints[0]?.baseUrl ?? "",
   model: p.defaultModel,
   credentialRef: p.credentialRef,
-  proxy: p.proxy,
   maxOutputTokens: null,
   contextWindow: null,
   efforts: [],
@@ -294,17 +292,12 @@ export function ModelPanel({
     const p = provider,
       key = secret;
     await action(async (token) => {
-      // Detect external credential/proxy changes before writing a stale supplier draft.
+      // Detect external credential changes before writing a stale supplier draft.
       const fresh = await command<ProviderInfo[]>("provider_list");
       const previous = originals.current.find((x) => x.id === p.id),
         latest = fresh.find((x) => x.id === p.id);
-      if (
-        previous &&
-        (!latest ||
-          latest.credentialRef !== previous.credentialRef ||
-          latest.proxy !== previous.proxy)
-      )
-        throw new Error("供应商凭据或代理已在其他位置更改，请关闭并重新打开设置后保存。");
+      if (previous && (!latest || latest.credentialRef !== previous.credentialRef))
+        throw new Error("供应商凭据已在其他位置更改，请关闭并重新打开设置后保存。");
       if (!current(token)) return;
       const stored = await command<ProviderInfo>("provider_save", {
         config: {
@@ -343,7 +336,6 @@ export function ModelPanel({
         compatibility: provider.compatibility,
         baseUrl: provider.endpoints.find((x) => x.apiMode === m.apiMode)?.baseUrl ?? m.baseUrl,
         credentialRef: provider.credentialRef,
-        proxy: provider.proxy,
       };
       await command("model_save", { config: next });
       if (!current(token)) return;
@@ -713,14 +705,6 @@ export function ModelPanel({
                 选择后该供应商下所有模型（含内置模型）一律使用该协议端点；未设置时内置模型默认
                 Anthropic，自定义模型用各自协议。
               </small>
-              <label>
-                HTTP 代理（可选）
-                <input
-                  value={provider.proxy ?? ""}
-                  placeholder="http://127.0.0.1:7890"
-                  onChange={(e) => editProvider({ ...provider, proxy: e.target.value || null })}
-                />
-              </label>
               {provider.builtin && (
                 <small>
                   {chatgptOAuth

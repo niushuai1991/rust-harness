@@ -24,7 +24,6 @@ const deepseek = {
   ],
   defaultModel: "deepseek-flash",
   credentialRef: "deep-key",
-  proxy: null,
   builtinModels: [
     { id: "deepseek-flash", name: "DeepSeek Flash", efforts: ["disabled", "enabled"] },
     { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", efforts: ["disabled", "enabled"] },
@@ -54,7 +53,6 @@ const chatgpt = {
   endpoints: [{ apiMode: "responses", baseUrl: "https://chatgpt.com/backend-api/codex" }],
   defaultModel: "gpt-6.1-sol",
   credentialRef: "provider/chatgpt",
-  proxy: null,
   builtinModels: [
     { id: "gpt-6.1-sol", name: "GPT-6.1-Sol", efforts: ["low", "medium", "high", "xhigh", "max"] },
     { id: "gpt-5.5", name: "GPT-5.5", efforts: ["low", "medium", "high", "xhigh"] },
@@ -483,8 +481,8 @@ it("内置协议地址只读，OAuth 供应商不显示同步按钮", async () =
 it("供应商配置未保存时不能添加或同步模型", async () => {
   await openPanel();
   await screen.findByRole("button", { name: "同步模型列表" });
-  fireEvent.change(screen.getByLabelText("HTTP 代理（可选）"), {
-    target: { value: "http://127.0.0.1:7890" },
+  fireEvent.change(screen.getByLabelText("供应商名称"), {
+    target: { value: "DeepSeek（未保存）" },
   });
   expect(screen.getByRole("button", { name: "添加模型" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "同步模型列表" })).toBeDisabled();

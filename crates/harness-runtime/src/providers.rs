@@ -10,6 +10,9 @@ use tokio::sync::Mutex;
 /// HTTP 连接复用开关（KV，缺省开启；关闭时每次模型调用新建 HTTP 客户端）。
 pub(crate) const HTTP_CONNECTION_REUSE_KEY: &str = "app.http_connection_reuse";
 
+/// 全局代理设置（KV，缺省跟随系统；模型请求、OAuth、模型列表与额度请求共用）。
+pub(crate) const PROXY_SETTINGS_KEY: &str = "app.proxy";
+
 /// 内置供应商目录（deepseek、bigmodel）及其只读模型清单。
 /// 目录身份在升级间保持稳定；用户只能通过个人覆盖层启用/禁用，不能改写。
 /// 内置模型目录条目：id、显示名、effort 档位、上下文窗口（tokens）、最大输出（tokens）；第 6 项为图片输入能力（Some=官方文档已核实，None=未知）。
@@ -124,7 +127,6 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
         builtin: true,
         default_model: model.into(),
         credential_ref: format!("provider/{id}"),
-        proxy: None,
         endpoint_priority: None,
         endpoints: [
             ApiMode::ChatCompletions,
@@ -246,7 +248,6 @@ fn chatgpt_provider() -> ProviderInfo {
         builtin: true,
         default_model: "gpt-6.1-sol".into(),
         credential_ref: crate::chatgpt::CREDENTIAL_MAIN.into(),
-        proxy: None,
         endpoint_priority: None,
         enabled: true,
         endpoints: vec![ProtocolEndpoint {
@@ -288,7 +289,6 @@ fn builtin_model_config(provider: &ProviderInfo, model: &BuiltinModel) -> Option
         base_url: endpoint.base_url.clone(),
         model: model.id.clone(),
         credential_ref: provider.credential_ref.clone(),
-        proxy: provider.proxy.clone(),
         compatibility: provider.compatibility,
         api_mode: endpoint.api_mode,
         max_output_tokens: model.max_output_tokens,
@@ -324,14 +324,13 @@ fn require_credential(config: &ModelConfig, secret: &str) -> AppResult<()> {
 /// 未登录报 `MODEL_CREDENTIAL`；凭据临近过期时自动刷新并回写存储。
 async fn oauth_material(
     token_store: &dyn crate::chatgpt::TokenStore,
-    config: &ModelConfig,
     now: i64,
+    proxy: &ProxySettings,
 ) -> AppResult<(String, Vec<(String, String)>)> {
     use crate::chatgpt::{ISSUER, ORIGINATOR, ensure_access_token, load_bundle};
     let bundle = load_bundle(token_store)?
         .ok_or_else(|| AppError::new("MODEL_CREDENTIAL", "请先使用 ChatGPT 账号登录"))?;
-    let bundle =
-        ensure_access_token(token_store, bundle, ISSUER, now, config.proxy.as_deref()).await?;
+    let bundle = ensure_access_token(token_store, bundle, ISSUER, now, proxy).await?;
     let extra_headers = vec![
         ("chatgpt-account-id".to_string(), bundle.account_id.clone()),
         ("originator".to_string(), ORIGINATOR.to_string()),
@@ -379,7 +378,7 @@ pub(crate) async fn fetch_model_ids(
     base_url: &str,
     api_mode: ApiMode,
     secret: &str,
-    proxy: Option<&str>,
+    proxy: &ProxySettings,
 ) -> AppResult<Vec<String>> {
     let base = base_url.trim_end_matches('/');
     let client = http_client(proxy)?;
@@ -426,17 +425,16 @@ pub(crate) async fn fetch_model_ids(
     ids.dedup();
     Ok(ids)
 }
-/// 构建带超时、禁重定向与可选代理的 HTTP 客户端；模型列表与额度请求共用。
-fn http_client(proxy: Option<&str>) -> AppResult<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = proxy.filter(|p| !p.is_empty()) {
-        builder = builder.proxy(
-            reqwest::Proxy::all(proxy).map_err(|_| AppError::new("MODEL_PROXY", "代理地址无效"))?,
-        );
-    }
-    builder.build().map_err(transport_error)
+/// 构建带超时、禁重定向与全局代理设置的 HTTP 客户端；模型列表与额度请求共用。
+fn http_client(proxy: &ProxySettings) -> AppResult<reqwest::Client> {
+    crate::model::apply_proxy(
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none()),
+        proxy,
+    )?
+    .build()
+    .map_err(transport_error)
 }
 /// Coding Plan 剩余额度端点；monitor 接口要求 authorization 直传完整凭据（无 Bearer 前缀）。
 const BIGMODEL_USAGE_QUOTA_URL: &str = "https://bigmodel.cn/api/monitor/usage/quota/limit";
@@ -445,7 +443,7 @@ const BIGMODEL_USAGE_QUOTA_URL: &str = "https://bigmodel.cn/api/monitor/usage/qu
 async fn fetch_usage_quota_json(
     url: &str,
     secret: &str,
-    proxy: Option<&str>,
+    proxy: &ProxySettings,
 ) -> AppResult<serde_json::Value> {
     let client = http_client(proxy)?;
     let response = client
@@ -547,11 +545,11 @@ const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// 拉取 ChatGPT 订阅用量；凭据由 OAuth 材料提供（自动刷新 access token）。
 async fn fetch_chatgpt_usage_json(
     token_store: &dyn crate::chatgpt::TokenStore,
-    config: &ModelConfig,
     now: i64,
+    proxy: &ProxySettings,
 ) -> AppResult<serde_json::Value> {
-    let (secret, extra_headers) = oauth_material(token_store, config, now).await?;
-    let client = http_client(config.proxy.as_deref())?;
+    let (secret, extra_headers) = oauth_material(token_store, now, proxy).await?;
+    let client = http_client(proxy)?;
     let mut request = client
         .get(CHATGPT_USAGE_URL)
         .bearer_auth(secret)
@@ -663,9 +661,8 @@ impl ModelService {
         for saved in self.read::<ProviderInfo>("providers").await? {
             if let Some(builtin) = all.iter_mut().find(|p| p.id == saved.id) {
                 // Built-in catalog identity and URLs are immutable; personal layer
-                // may only toggle visibility (proxy / enabled / disabled models)
-                // and pick the endpoint priority.
-                builtin.proxy = saved.proxy;
+                // may only toggle visibility (enabled / disabled models) and pick
+                // the endpoint priority.
                 builtin.enabled = saved.enabled;
                 builtin.disabled_models = saved.disabled_models;
                 builtin.endpoint_priority = saved.endpoint_priority;
@@ -742,9 +739,6 @@ impl ModelService {
                 return Err(invalid("该协议仍有模型引用，请先删除相关模型"));
             }
         }
-        if let Some(proxy) = config.proxy.as_ref().filter(|p| !p.is_empty()) {
-            reqwest::Proxy::all(proxy).map_err(|_| invalid("代理地址无效"))?;
-        }
         if let Some(secret) = secret.filter(|s| !s.is_empty()) {
             harness_platform::set_secret(&config.credential_ref, &secret)?;
         }
@@ -802,7 +796,6 @@ impl ModelService {
         model.compatibility = supplier.compatibility;
         model.auth = supplier.auth;
         model.base_url = endpoint.base_url.clone();
-        model.proxy = supplier.proxy.clone();
         model.credential_ref = supplier.credential_ref.clone();
         Ok(model)
     }
@@ -916,15 +909,17 @@ impl ModelService {
         }
         config = apply_effort(config, effort)?;
         let connection_reuse = self.http_connection_reuse().await;
+        let proxy = self.proxy_settings().await?;
         if config.auth == ProviderAuth::ChatGptOAuth {
             let (secret, extra_headers) =
-                oauth_material(&*self.token_store, &config, chrono::Utc::now().timestamp()).await?;
+                oauth_material(&*self.token_store, chrono::Utc::now().timestamp(), &proxy).await?;
             return Ok(Arc::new(HttpModel {
                 config,
                 secret,
                 extra_headers,
                 stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
                 connection_reuse,
+                proxy,
             }));
         }
         let secret = harness_platform::get_secret(&config.credential_ref)?.unwrap_or_default();
@@ -935,6 +930,7 @@ impl ModelService {
             extra_headers: Vec::new(),
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse,
+            proxy,
         }))
     }
     /// HTTP 连接复用开关（KV `app.http_connection_reuse`，缺省开启）。
@@ -951,6 +947,24 @@ impl ModelService {
         self.store
             .set(HTTP_CONNECTION_REUSE_KEY, &json!(enabled))
             .await
+    }
+    /// 全局代理设置（KV `app.proxy`，缺省跟随系统；存储损坏或缺字段回退缺省）。
+    pub async fn proxy_settings(&self) -> AppResult<ProxySettings> {
+        Ok(self
+            .store
+            .get(PROXY_SETTINGS_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default())
+    }
+    /// 保存全局代理设置；custom 模式要求非空且可解析的代理地址，失败时保持原值。
+    pub async fn set_proxy_settings(&self, settings: ProxySettings) -> AppResult<()> {
+        if settings.mode == ProxyMode::Custom && !crate::model::valid_proxy_url(&settings.url) {
+            return Err(invalid("代理地址无效，请填写 http(s):// 或 socks5:// 地址"));
+        }
+        self.store.set(PROXY_SETTINGS_KEY, &json!(settings)).await
     }
     /// 内置目录模型的启用/禁用；写个人覆盖层，内置目录本身不变。
     pub async fn set_builtin_model_enabled(
@@ -988,7 +1002,6 @@ impl ModelService {
                     endpoints: Vec::new(),
                     default_model: String::new(),
                     credential_ref: String::new(),
-                    proxy: supplier.proxy.clone(),
                     endpoint_priority: None,
                     enabled: true,
                     builtin_models: Vec::new(),
@@ -1060,7 +1073,6 @@ impl ModelService {
         if let Some(expected) = expected
             && (supplier.endpoints != expected.endpoints
                 || supplier.credential_ref != expected.credential_ref
-                || supplier.proxy != expected.proxy
                 || supplier.auth != expected.auth)
         {
             return Err(invalid("同步期间供应商连接设置已更改，请重试"));
@@ -1143,13 +1155,8 @@ impl ModelService {
         if secret.is_empty() {
             return Err(AppError::new("MODEL_CREDENTIAL", "请先配置供应商密钥"));
         }
-        fetch_model_ids(
-            &endpoint.base_url,
-            api_mode,
-            &secret,
-            supplier.proxy.as_deref(),
-        )
-        .await
+        let proxy = self.proxy_settings().await?;
+        fetch_model_ids(&endpoint.base_url, api_mode, &secret, &proxy).await
     }
     /// 拉取供应商套餐与剩余额度（内置智谱 Coding Plan 与 ChatGPT 订阅）；快照即查即返，不落库。
     pub async fn fetch_usage(&self, provider_id: &str) -> AppResult<ProviderUsageSnapshot> {
@@ -1165,11 +1172,9 @@ impl ModelService {
         }
         if supplier.auth == ProviderAuth::ChatGptOAuth {
             let now = chrono::Utc::now().timestamp();
-            let config = ModelConfig {
-                proxy: supplier.proxy.clone(),
-                ..Default::default()
-            };
-            let value = fetch_chatgpt_usage_json(&*self.token_store, &config, now).await?;
+            let value =
+                fetch_chatgpt_usage_json(&*self.token_store, now, &self.proxy_settings().await?)
+                    .await?;
             return map_chatgpt_usage(value, now);
         }
         if supplier.compatibility != ProviderCompatibility::BigModel {
@@ -1179,9 +1184,12 @@ impl ModelService {
         if secret.is_empty() {
             return Err(AppError::new("MODEL_CREDENTIAL", "请先配置供应商密钥"));
         }
-        let value =
-            fetch_usage_quota_json(BIGMODEL_USAGE_QUOTA_URL, &secret, supplier.proxy.as_deref())
-                .await?;
+        let value = fetch_usage_quota_json(
+            BIGMODEL_USAGE_QUOTA_URL,
+            &secret,
+            &self.proxy_settings().await?,
+        )
+        .await?;
         map_usage_quota(value)
     }
     pub async fn test_model(&self, id: &str) -> AppResult<()> {
@@ -1193,8 +1201,9 @@ impl ModelService {
             .ok_or_else(|| invalid("模型不存在"))?;
         let mut config = config;
         config.max_output_tokens = Some(512);
+        let proxy = self.proxy_settings().await?;
         let (secret, extra_headers) = if config.auth == ProviderAuth::ChatGptOAuth {
-            oauth_material(&*self.token_store, &config, chrono::Utc::now().timestamp()).await?
+            oauth_material(&*self.token_store, chrono::Utc::now().timestamp(), &proxy).await?
         } else {
             let secret = harness_platform::get_secret(&config.credential_ref)?.unwrap_or_default();
             if secret.is_empty()
@@ -1212,6 +1221,7 @@ impl ModelService {
             extra_headers,
             stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
             connection_reuse: true,
+            proxy,
         }
         .complete(
             vec![ModelMessage::user("Reply OK.")],
@@ -1382,10 +1392,13 @@ mod tests {
             .unwrap();
         assert_eq!(config.auth, ProviderAuth::ChatGptOAuth);
         assert_eq!(config.api_mode, ApiMode::Responses);
-        let (secret, headers) =
-            oauth_material(memory.as_ref(), &config, chrono::Utc::now().timestamp())
-                .await
-                .unwrap();
+        let (secret, headers) = oauth_material(
+            memory.as_ref(),
+            chrono::Utc::now().timestamp(),
+            &ProxySettings::system(),
+        )
+        .await
+        .unwrap();
         assert_eq!(secret, "acc-token");
         assert!(headers.contains(&("chatgpt-account-id".to_string(), "acc-9".to_string())));
         assert!(headers.contains(&("originator".to_string(), "codex_cli_rs".to_string())));
@@ -1736,7 +1749,6 @@ mod tests {
         let (_dir, s) = service().await;
         let mut supplier = s.copy_provider("deepseek").await.unwrap();
         supplier.credential_ref = "provider/bigmodel".into();
-        supplier.proxy = Some("http://localhost:1234".into());
         let supplier = s.save_provider(supplier, None).await.unwrap();
         assert_ne!(supplier.credential_ref, "provider/bigmodel");
         let config = ModelConfig {
@@ -1749,12 +1761,10 @@ mod tests {
             base_url: "http://evil.test".into(),
             model: "m".into(),
             credential_ref: "provider/bigmodel".into(),
-            proxy: None,
             ..ModelConfig::default()
         };
         let saved = s.save_model(config, None).await.unwrap();
         assert_eq!(saved.base_url, "https://api.deepseek.com");
-        assert_eq!(saved.proxy, supplier.proxy);
         assert_eq!(saved.credential_ref, supplier.credential_ref);
         assert!(s.remove_provider(&supplier.id).await.is_err());
         s.remove_model(&saved.id).await.unwrap();
@@ -1778,7 +1788,6 @@ mod tests {
                         base_url: String::new(),
                         model: "m".into(),
                         credential_ref: String::new(),
-                        proxy: None,
                         ..ModelConfig::default()
                     },
                     None,
@@ -1813,7 +1822,6 @@ mod tests {
             base_url: "https://evil.test".into(),
             model: "m".into(),
             credential_ref: String::new(),
-            proxy: None,
             ..ModelConfig::default()
         };
         assert!(s.save_model(config, None).await.is_err());
@@ -1837,7 +1845,6 @@ mod tests {
                 base_url: String::new(),
                 model: "m".into(),
                 credential_ref: String::new(),
-                proxy: None,
                 ..ModelConfig::default()
             },
             None,
@@ -1895,7 +1902,6 @@ mod tests {
                     base_url: String::new(),
                     model: "test".into(),
                     credential_ref: String::new(),
-                    proxy: None,
                     ..ModelConfig::default()
                 },
                 None,
@@ -1930,7 +1936,6 @@ mod tests {
                         base_url: String::new(),
                         model: "m".into(),
                         credential_ref: String::new(),
-                        proxy: None,
                         ..ModelConfig::default()
                     },
                     None,
@@ -1995,7 +2000,7 @@ mod tests {
             base_url: url,
         }];
         let supplier = service.save_provider(supplier, None).await.unwrap();
-        let model:ModelConfig=serde_json::from_value(json!({"id":"","name":"budget","providerId":supplier.id,"apiMode":"responses","baseUrl":"","model":"fixture","credentialRef":"","proxy":null})).unwrap();
+        let model:ModelConfig=serde_json::from_value(json!({"id":"","name":"budget","providerId":supplier.id,"apiMode":"responses","baseUrl":"","model":"fixture","credentialRef":""})).unwrap();
         let model = service.save_model(model, None).await.unwrap();
         let result = service.test_model(&model.id).await;
         task.await.unwrap();
@@ -2228,7 +2233,7 @@ mod tests {
             .unwrap();
         bigmodel.endpoints.clear();
         assert!(s.save_provider(bigmodel, None).await.is_err());
-        // 启停、代理与内置模型禁用清单是内置供应商仅有的可改项。
+        // 启停与内置模型禁用清单是内置供应商仅有的可改项（代理已改为全局设置）。
         let mut bigmodel = s
             .list_providers()
             .await
@@ -2238,11 +2243,9 @@ mod tests {
             .unwrap();
         bigmodel.enabled = false;
         bigmodel.disabled_models = vec!["glm-5-turbo".into()];
-        bigmodel.proxy = Some("http://127.0.0.1:7890".into());
         let saved = s.save_provider(bigmodel, None).await.unwrap();
         assert!(!saved.enabled);
         assert_eq!(saved.disabled_models, ["glm-5-turbo"]);
-        assert_eq!(saved.proxy.as_deref(), Some("http://127.0.0.1:7890"));
         let merged = s
             .list_providers()
             .await
@@ -2260,28 +2263,28 @@ mod tests {
         let (_dir, s) = service().await;
         let unsupported: ModelConfig = serde_json::from_value(json!({
             "id":"","name":"m","providerId":"deepseek","apiMode":"chatCompletions",
-            "baseUrl":"","model":"m","credentialRef":"","proxy":null,
+            "baseUrl":"","model":"m","credentialRef":"",
             "efforts":["low","bogus"],"effort":"low"
         }))
         .unwrap();
         assert!(s.save_model(unsupported, None).await.is_err());
         let mismatch: ModelConfig = serde_json::from_value(json!({
             "id":"","name":"m","providerId":"deepseek","apiMode":"chatCompletions",
-            "baseUrl":"","model":"m","credentialRef":"","proxy":null,
+            "baseUrl":"","model":"m","credentialRef":"",
             "efforts":["low","high"],"effort":"max"
         }))
         .unwrap();
         assert!(s.save_model(mismatch, None).await.is_err());
         let builtin: ModelConfig = serde_json::from_value(json!({
             "id":"builtin:deepseek:deepseek-flash","name":"DeepSeek Flash","providerId":"deepseek",
-            "apiMode":"anthropic","baseUrl":"","model":"deepseek-flash","credentialRef":"","proxy":null,
+            "apiMode":"anthropic","baseUrl":"","model":"deepseek-flash","credentialRef":"",
             "builtin":true
         }))
         .unwrap();
         assert!(s.save_model(builtin, None).await.is_err());
         let valid: ModelConfig = serde_json::from_value(json!({
             "id":"","name":"m","providerId":"deepseek","apiMode":"chatCompletions",
-            "baseUrl":"","model":"m","credentialRef":"","proxy":null,
+            "baseUrl":"","model":"m","credentialRef":"",
             "efforts":["low","high"],"effort":"high"
         }))
         .unwrap();
@@ -2395,7 +2398,7 @@ mod tests {
             &format!("http://{address}"),
             ApiMode::Anthropic,
             "k-test",
-            None,
+            &ProxySettings::system(),
         )
         .await
         .unwrap();
@@ -2409,5 +2412,70 @@ mod tests {
                 .code,
             "MODEL_CONFIG"
         );
+    }
+
+    #[tokio::test]
+    async fn proxy_settings_default_to_system_and_roundtrip() {
+        let (_dir, s) = service().await;
+        assert_eq!(s.proxy_settings().await.unwrap(), ProxySettings::system());
+        s.set_proxy_settings(ProxySettings::custom("http://127.0.0.1:7890"))
+            .await
+            .unwrap();
+        assert_eq!(
+            s.proxy_settings().await.unwrap(),
+            ProxySettings::custom("http://127.0.0.1:7890")
+        );
+        s.set_proxy_settings(ProxySettings::direct()).await.unwrap();
+        assert_eq!(s.proxy_settings().await.unwrap(), ProxySettings::direct());
+        s.set_proxy_settings(ProxySettings::system()).await.unwrap();
+        assert_eq!(s.proxy_settings().await.unwrap().mode, ProxyMode::System);
+    }
+
+    #[tokio::test]
+    async fn proxy_settings_reject_invalid_custom_url_and_keep_previous() {
+        let (_dir, s) = service().await;
+        let err = s
+            .set_proxy_settings(ProxySettings::custom("not-a-proxy"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MODEL_CONFIG");
+        assert_eq!(s.proxy_settings().await.unwrap().mode, ProxyMode::System);
+        let err = s
+            .set_proxy_settings(ProxySettings::custom(""))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MODEL_CONFIG");
+        // 合法自定义地址（socks5）允许保存。
+        s.set_proxy_settings(ProxySettings::custom("socks5://127.0.0.1:1080"))
+            .await
+            .unwrap();
+        assert_eq!(
+            s.proxy_settings().await.unwrap().url,
+            "socks5://127.0.0.1:1080"
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_settings_fall_back_to_system_on_corrupt_kv() {
+        let (_dir, s) = service().await;
+        s.store.set("app.proxy", &json!("garbage")).await.unwrap();
+        assert_eq!(s.proxy_settings().await.unwrap().mode, ProxyMode::System);
+        s.store
+            .set("app.proxy", &json!({"mode":"bogus"}))
+            .await
+            .unwrap();
+        assert_eq!(s.proxy_settings().await.unwrap().mode, ProxyMode::System);
+    }
+
+    #[test]
+    fn proxy_settings_wire_format_is_stable() {
+        let parsed: ProxySettings =
+            serde_json::from_value(json!({"mode":"custom","url":"socks5://127.0.0.1:1080"}))
+                .unwrap();
+        assert_eq!(parsed.mode, ProxyMode::Custom);
+        assert_eq!(parsed.url, "socks5://127.0.0.1:1080");
+        // 旧记录缺 url 时按缺省读取，不因缺字段失败。
+        let legacy: ProxySettings = serde_json::from_value(json!({"mode":"direct"})).unwrap();
+        assert_eq!(legacy, ProxySettings::direct());
     }
 }

@@ -324,7 +324,6 @@ async fn agent_spawn_with_model_configures_child_provider_and_records_link() {
                 base_url: String::new(),
                 model: "m".into(),
                 credential_ref: String::new(),
-                proxy: None,
                 ..ModelConfig::default()
             },
             None,

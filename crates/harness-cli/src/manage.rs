@@ -143,9 +143,6 @@ pub async fn db(runtime: Arc<Runtime>, args: DbArgs) -> AppResult<()> {
     Ok(())
 }
 
-/// ChatGPT 登录相关实现使用的内置供应商 id。
-pub const CHATGPT_PROVIDER_ID: &str = "chatgpt";
-
 /// ChatGPT 账号 OAuth 登录；`login status` 查看状态。
 pub async fn login(runtime: Arc<Runtime>, args: LoginArgs) -> AppResult<()> {
     if let Some(LoginCmd::Status) = args.cmd {
@@ -176,9 +173,8 @@ async fn login_status() -> AppResult<()> {
 
 async fn login_browser(runtime: Arc<Runtime>) -> AppResult<()> {
     use harness_runtime::chatgpt::{LoginOptions, PlatformTokenStore, start_login};
-    let proxy = chatgpt_proxy(&runtime).await?;
     let options = LoginOptions {
-        proxy,
+        proxy: runtime.models.proxy_settings().await?,
         ..LoginOptions::new(std::sync::Arc::new(PlatformTokenStore))
     };
     let handle = start_login(options).await?;
@@ -200,23 +196,11 @@ async fn login_browser(runtime: Arc<Runtime>) -> AppResult<()> {
     Ok(())
 }
 
-/// 读取 chatgpt 供应商个人覆盖层配置的代理（OAuth 请求与模型请求同源）。
-async fn chatgpt_proxy(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
-    Ok(runtime
-        .models
-        .list_providers()
-        .await?
-        .into_iter()
-        .find(|p| p.id == CHATGPT_PROVIDER_ID)
-        .and_then(|p| p.proxy)
-        .filter(|p| !p.is_empty()))
-}
-
 /// 登出 ChatGPT 账号：吊销 refresh_token 并清除本地凭据。
 pub async fn logout(runtime: Arc<Runtime>) -> AppResult<()> {
     use harness_runtime::chatgpt::{ISSUER, PlatformTokenStore, logout as oauth_logout};
-    let proxy = chatgpt_proxy(&runtime).await?;
-    oauth_logout(&PlatformTokenStore, ISSUER, proxy.as_deref()).await?;
+    let proxy = runtime.models.proxy_settings().await?;
+    oauth_logout(&PlatformTokenStore, ISSUER, &proxy).await?;
     println!("已登出并清除本地凭据。");
     Ok(())
 }
@@ -729,7 +713,7 @@ mod tests {
     fn model(id: &str) -> ModelConfig {
         serde_json::from_value(json!({
             "id": id, "name": id, "baseUrl": "http://x", "model": "m",
-            "credentialRef": "c", "proxy": null, "providerId": "p",
+            "credentialRef": "c", "providerId": "p",
             "apiMode": "chatCompletions", "maxOutputTokens": 1024
         }))
         .unwrap()

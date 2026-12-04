@@ -1,8 +1,8 @@
 export type ProviderCompatibility = 'standard' | 'deepSeek' | 'bigModel';
 export type ApiMode = 'chatCompletions' | 'responses' | 'anthropic';
 export interface ProtocolEndpoint {apiMode: ApiMode; baseUrl: string}
-export interface ProviderInfo {compatibility: ProviderCompatibility; id: string; name: string; builtin: boolean; endpoints: ProtocolEndpoint[]; defaultModel: string; credentialRef: string; proxy: string | null}
-export interface ModelConfig {compatibility: ProviderCompatibility; id: string; name: string; providerId: string; apiMode: ApiMode; model: string; maxOutputTokens: number | null; baseUrl: string; credentialRef: string; proxy: string | null}
+export interface ProviderInfo {compatibility: ProviderCompatibility; id: string; name: string; builtin: boolean; endpoints: ProtocolEndpoint[]; defaultModel: string; credentialRef: string}
+export interface ModelConfig {compatibility: ProviderCompatibility; id: string; name: string; providerId: string; apiMode: ApiMode; model: string; maxOutputTokens: number | null; baseUrl: string; credentialRef: string}
 
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {createInterface} from 'node:readline';

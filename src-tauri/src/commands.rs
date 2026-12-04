@@ -1211,6 +1211,20 @@ pub async fn perf_settings_set(state: Backend<'_>, settings: PerfSettings) -> Ap
     Ok(())
 }
 
+/// 读取全局代理设置（缺省跟随系统）。
+#[tauri::command]
+#[specta::specta]
+pub async fn proxy_settings_get(state: Backend<'_>) -> AppResult<ProxySettings> {
+    state.models.proxy_settings().await
+}
+
+/// 保存全局代理设置；custom 模式校验地址格式，下一回合起生效。
+#[tauri::command]
+#[specta::specta]
+pub async fn proxy_settings_set(state: Backend<'_>, settings: ProxySettings) -> AppResult<()> {
+    state.models.set_proxy_settings(settings).await
+}
+
 /// 工作区记忆状态：全局开关、记忆文件路径与当前索引内容。
 #[derive(Debug, Clone, serde::Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -1291,16 +1305,9 @@ fn login_slot() -> &'static tokio::sync::Mutex<Option<LoginHandle>> {
     CHATGPT_LOGIN.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
-/// chatgpt 供应商个人覆盖层配置的代理；OAuth 请求与模型请求同源。
-async fn chatgpt_proxy(state: &Backend<'_>) -> AppResult<Option<String>> {
-    Ok(state
-        .models
-        .list_providers()
-        .await?
-        .into_iter()
-        .find(|p| p.id == "chatgpt")
-        .and_then(|p| p.proxy)
-        .filter(|p| !p.is_empty()))
+/// 全局代理设置；OAuth 请求与模型请求同源（见「网络代理」规范）。
+async fn chatgpt_proxy(state: &Backend<'_>) -> AppResult<ProxySettings> {
+    state.models.proxy_settings().await
 }
 
 /// 发起浏览器 OAuth 登录：绑定回调端口、打开系统浏览器并返回授权 URL 兜底。
@@ -1308,9 +1315,8 @@ async fn chatgpt_proxy(state: &Backend<'_>) -> AppResult<Option<String>> {
 #[specta::specta]
 pub async fn chatgpt_login_start(state: Backend<'_>, app: tauri::AppHandle) -> AppResult<String> {
     use harness_runtime::chatgpt::{LoginOptions, PlatformTokenStore};
-    let proxy = chatgpt_proxy(&state).await?;
     let options = LoginOptions {
-        proxy,
+        proxy: chatgpt_proxy(&state).await?,
         ..LoginOptions::new(Arc::new(PlatformTokenStore))
     };
     let handle = harness_runtime::chatgpt::start_login(options)
@@ -1401,8 +1407,7 @@ pub async fn chatgpt_logout(state: Backend<'_>) -> AppResult<()> {
     if let Some(handle) = login_slot().lock().await.take() {
         handle.cancel();
     }
-    let proxy = chatgpt_proxy(&state).await?;
-    harness_runtime::chatgpt::logout(&PlatformTokenStore, ISSUER, proxy.as_deref())
+    harness_runtime::chatgpt::logout(&PlatformTokenStore, ISSUER, &chatgpt_proxy(&state).await?)
         .await
         .map_err(error)
 }
@@ -2065,6 +2070,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         token_budget_limit_set,
         perf_settings_get,
         perf_settings_set,
+        proxy_settings_get,
+        proxy_settings_set,
         workspace_memory_get,
         workspace_memory_save,
         workspace_memory_set_enabled,

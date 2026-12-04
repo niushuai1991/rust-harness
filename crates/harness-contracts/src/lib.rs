@@ -380,6 +380,57 @@ pub enum ProviderAuth {
     ApiKey,
     ChatGptOAuth,
 }
+
+/// 模型与 OAuth 流量的代理模式：不使用代理、跟随系统、自定义地址。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyMode {
+    /// 显式禁用代理：忽略环境变量与操作系统代理设置，全部直连。
+    #[default]
+    Direct,
+    /// 跟随系统：读取环境变量与操作系统代理设置（Windows/macOS 读系统配置）。
+    System,
+    /// 自定义代理地址（`http(s)://` 或 `socks5://`），仅 `ProxySettings.url` 非空时合法。
+    Custom,
+}
+
+/// 全局代理设置：KV `app.proxy`，缺省跟随系统；模型请求、ChatGPT OAuth、
+/// 模型列表与供应商额度请求共用。存储损坏或缺字段时回退缺省值。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxySettings {
+    pub mode: ProxyMode,
+    /// 自定义代理地址；仅 `mode=custom` 时消费。
+    #[serde(default)]
+    pub url: String,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::System,
+            url: String::new(),
+        }
+    }
+}
+
+impl ProxySettings {
+    pub fn direct() -> Self {
+        Self {
+            mode: ProxyMode::Direct,
+            url: String::new(),
+        }
+    }
+    pub fn system() -> Self {
+        Self::default()
+    }
+    pub fn custom(url: impl Into<String>) -> Self {
+        Self {
+            mode: ProxyMode::Custom,
+            url: url.into(),
+        }
+    }
+}
 /// 已知推理档位，语义强度从低到高；efforts 为空表示该模型不提供 effort 选择。
 pub const KNOWN_EFFORTS: [&str; 6] = ["disabled", "minimal", "low", "medium", "high", "max"];
 
@@ -988,7 +1039,6 @@ pub struct ProviderInfo {
     pub endpoints: Vec<ProtocolEndpoint>,
     pub default_model: String,
     pub credential_ref: String,
-    pub proxy: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -1021,7 +1071,6 @@ pub struct ModelConfig {
     pub base_url: String,
     pub model: String,
     pub credential_ref: String,
-    pub proxy: Option<String>,
     /// 支持的推理档位；为空表示不支持，UI 隐藏 effort 选择。
     #[serde(default)]
     pub efforts: Vec<String>,
@@ -1052,7 +1101,6 @@ impl Default for ModelConfig {
             base_url: String::new(),
             model: String::new(),
             credential_ref: String::new(),
-            proxy: None,
             efforts: Vec::new(),
             effort: None,
             enabled: true,
@@ -1780,7 +1828,7 @@ mod model_settings_tests {
         let provider: ProviderInfo = serde_json::from_str(
             r#"{"id":"deepseek","name":"DeepSeek","builtin":true,
                 "endpoints":[{"apiMode":"anthropic","baseUrl":"https://api.deepseek.com/anthropic"}],
-                "defaultModel":"deepseek-flash","credentialRef":"provider/deepseek","proxy":null}"#,
+                "defaultModel":"deepseek-flash","credentialRef":"provider/deepseek"}"#,
         )
         .unwrap();
         assert!(provider.enabled, "旧数据供应商默认启用");
@@ -1789,7 +1837,7 @@ mod model_settings_tests {
 
         let model: ModelConfig = serde_json::from_str(
             r#"{"id":"m1","name":"测试","baseUrl":"https://api.deepseek.com/anthropic",
-                "model":"deepseek-flash","credentialRef":"provider/deepseek","proxy":null,
+                "model":"deepseek-flash","credentialRef":"provider/deepseek",
                 "providerId":"deepseek","compatibility":"deepSeek","apiMode":"anthropic",
                 "maxOutputTokens":null}"#,
         )
@@ -1826,7 +1874,7 @@ mod model_settings_tests {
     fn context_window_defaults_and_roundtrip() {
         let legacy: ModelConfig = serde_json::from_str(
             r#"{"id":"m1","name":"测试","baseUrl":"https://api.deepseek.com",
-                "model":"deepseek-flash","credentialRef":"provider/deepseek","proxy":null,
+                "model":"deepseek-flash","credentialRef":"provider/deepseek",
                 "providerId":"deepseek","compatibility":"deepSeek","apiMode":"anthropic",
                 "maxOutputTokens":null}"#,
         )
@@ -1861,7 +1909,7 @@ mod model_settings_tests {
         let provider: ProviderInfo = serde_json::from_str(
             r#"{"id":"chatgpt","name":"ChatGPT","builtin":true,
                 "endpoints":[{"apiMode":"responses","baseUrl":"https://chatgpt.com/backend-api/codex"}],
-                "defaultModel":"gpt-5.5","credentialRef":"provider/chatgpt","proxy":null,
+                "defaultModel":"gpt-5.5","credentialRef":"provider/chatgpt",
                 "auth":"chatGptOAuth"}"#,
         )
         .unwrap();
@@ -1870,7 +1918,7 @@ mod model_settings_tests {
         let legacy: ProviderInfo = serde_json::from_str(
             r#"{"id":"deepseek","name":"DeepSeek","builtin":true,
                 "endpoints":[],"defaultModel":"deepseek-flash",
-                "credentialRef":"provider/deepseek","proxy":null}"#,
+                "credentialRef":"provider/deepseek"}"#,
         )
         .unwrap();
         assert_eq!(legacy.auth, ProviderAuth::ApiKey);
