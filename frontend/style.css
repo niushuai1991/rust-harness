@@ -3108,9 +3108,9 @@ button.run-session:hover {
 }
 .view-switch {
   position: relative;
-  width: 72px;
+  width: 60px;
   height: 22px;
-  flex: 0 0 72px;
+  flex: 0 0 60px;
   border: 0;
   border-radius: 6px;
   background: var(--accent);
@@ -3121,19 +3121,19 @@ button.run-session:hover {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 34px;
+  width: 28px;
   height: 18px;
   border-radius: 4px;
   background: var(--panel);
   box-shadow: 0 1px 2px rgba(32, 33, 36, 0.25);
   transition: transform 0.15s;
-  transform: translateX(34px);
+  transform: translateX(28px);
 }
 .view-switch .sw-label {
   position: absolute;
   top: 0;
   height: 100%;
-  width: 34px;
+  width: 28px;
   display: flex;
   align-items: center;
   justify-content: center;

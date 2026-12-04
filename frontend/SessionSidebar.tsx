@@ -2,7 +2,9 @@ import { Fragment } from "react";
 import {
   Archive,
   ChevronRight,
+  FolderCode,
   FolderOpen,
+  History,
   MessageSquare,
   Pin,
   Plus,
@@ -112,15 +114,16 @@ export function SessionSidebar({
           role="switch"
           aria-checked={viewMode === "project"}
           aria-label="切换视图：项目 / 最近"
+          title="项目 / 最近"
           className="view-switch"
           onClick={() => chooseView(viewMode === "recent" ? "project" : "recent")}
         >
           <span className="knob" aria-hidden="true" />
           <span className="sw-label a" aria-hidden="true">
-            项目
+            <FolderCode size={12} />
           </span>
           <span className="sw-label b" aria-hidden="true">
-            最近
+            <History size={12} />
           </span>
         </button>
       </div>
