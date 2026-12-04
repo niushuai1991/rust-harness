@@ -53,7 +53,6 @@ pub struct BrowserBridge {
 pub(crate) struct NavOutcome {
     pub(crate) success: bool,
     pub(crate) error_status: i32,
-    pub(crate) url: Option<String>,
 }
 
 /// `ensure_webview` 的导航职责：调用方据此决定是否发导航、是否等待完成。
@@ -370,7 +369,6 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
                             *nav_bridge.last_nav.lock().unwrap() = Some(NavOutcome {
                                 success: ok,
                                 error_status: status.0,
-                                url: url.clone(),
                             });
                             let _ = tauri::Emitter::emit_to(
                                 &nav_bridge.app,
