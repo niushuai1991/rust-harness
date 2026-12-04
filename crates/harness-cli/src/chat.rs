@@ -440,6 +440,25 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<()> {
                 }
                 Err(error) => eprintln!("读取技能失败：{error}"),
             },
+            ChatCommand::Memory(action) => match action.map(|text| text.to_ascii_lowercase()) {
+                Some(flag) if flag == "on" || flag == "off" => {
+                    let enabled = flag == "on";
+                    match runtime.set_auto_memory(enabled).await {
+                        Ok(()) => {
+                            eprintln!(
+                                "自动记忆已{}（下一回合起生效）。",
+                                if enabled { "开启" } else { "关闭" }
+                            );
+                        }
+                        Err(error) => eprintln!("切换自动记忆失败：{error}"),
+                    }
+                }
+                Some(other) => eprintln!("未知参数 {other}；用法：/memory [on|off]"),
+                None => match show_workspace_memory(&runtime, &workspace_id).await {
+                    Ok(text) => eprintln!("{text}"),
+                    Err(error) => eprintln!("读取记忆失败：{error}"),
+                },
+            },
             ChatCommand::Unknown(command) => {
                 eprintln!("未知命令 {command}；/help 查看可用命令。");
             }
@@ -452,6 +471,27 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<()> {
     }
     eprintln!("已退出 chat。");
     Ok(())
+}
+
+/// `/memory` 展示：开关状态、记忆文件路径与索引内容（超长时截断尾部）。
+async fn show_workspace_memory(runtime: &Arc<Runtime>, workspace_id: &str) -> AppResult<String> {
+    let enabled = runtime.auto_memory_enabled().await?;
+    let path = runtime.workspaces.memory_file(workspace_id)?;
+    let mut text = format!(
+        "自动记忆：{}\n记忆文件：{}",
+        if enabled { "开启" } else { "关闭" },
+        path.display()
+    );
+    let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+    if content.trim().is_empty() {
+        text.push_str("\n（暂无记忆。在会话中让助手记住偏好，它会用 memory_write 维护索引。）");
+    } else {
+        text.push_str(&format!(
+            "\n\n{}",
+            content.chars().take(4000).collect::<String>()
+        ));
+    }
+    Ok(text)
 }
 
 /// `/model <id>` 的前置校验与档位归一：目标必须存在且启用；

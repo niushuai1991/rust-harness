@@ -43,6 +43,10 @@ const TOOL_TIMEOUT_SECS_KEY: &str = "app.tool_timeout_secs";
 const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 /// 请求前自动压缩开关（KV，缺省开启）。
 const AUTO_COMPACTION_KEY: &str = "app.auto_compaction";
+/// 工作区自动记忆开关（KV，缺省开启）。
+const AUTO_MEMORY_KEY: &str = "app.auto_memory";
+/// memory_write 单次写入字节上限；超限拒绝，防止记忆索引失控膨胀。
+const MEMORY_WRITE_LIMIT_BYTES: usize = 64 * 1024;
 /// 自动压缩触发阈值：总输入 token 达到窗口的 80% 时在下一次请求前压缩。
 /// 预留隐含在 20% 余量中；该默认值未经基准验证，规范要求后续测量后调整。
 const AUTO_COMPACTION_THRESHOLD_RATIO: f64 = 0.8;
@@ -2574,6 +2578,18 @@ impl Runtime {
         let secs = validate_tool_timeout_secs(secs)?;
         self.store.set(TOOL_TIMEOUT_SECS_KEY, &json!(secs)).await
     }
+    /// 工作区自动记忆开关（缺省开启）。
+    pub async fn auto_memory_enabled(&self) -> AppResult<bool> {
+        Ok(self
+            .store
+            .get(AUTO_MEMORY_KEY)
+            .await?
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true))
+    }
+    pub async fn set_auto_memory(&self, enabled: bool) -> AppResult<()> {
+        self.store.set(AUTO_MEMORY_KEY, &json!(enabled)).await
+    }
     /// 请求前自动压缩开关（缺省开启）。
     pub async fn auto_compaction_enabled(&self) -> AppResult<bool> {
         Ok(self
@@ -3278,7 +3294,41 @@ impl Runtime {
                 )
             })
             .unwrap_or_default();
-        let context = workspace_context(workspace, root, exec, &skills_catalog, &global_agents)?;
+        // 工作区记忆：默认开启（KV app.auto_memory）；主对话会话注入 MEMORY.md 索引，
+        // 子代理（agent_spawn 派生，见 parents 登记）不注入。
+        // 每回合重算，写入后下一回合生效；缺失或空白静默跳过，32000 字符截断与项目级指令一致。
+        let memory_section = if !workspace.is_empty()
+            && self.auto_memory_enabled().await.unwrap_or(true)
+            && !self.parents.lock().unwrap().contains_key(session)
+        {
+            let manager = self.workspaces.clone();
+            let wid = workspace.to_owned();
+            let memory_file = tokio::task::spawn_blocking(move || manager.memory_file(&wid))
+                .await
+                .map_err(internal)??;
+            tokio::fs::read_to_string(&memory_file)
+                .await
+                .ok()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| {
+                    format!(
+                        "\n\n## 工作区记忆（自动记忆）\n以下是你在本项目跨会话维护的记忆索引（{}）。维护约定：只记录无法从代码推导的用户偏好、更正反馈与项目背景，跳过可从代码库推导的内容；可用 memory_write 工具全量更新索引，条目保持一行一条。\n\n{}",
+                        memory_file.display(),
+                        text.chars().take(32000).collect::<String>()
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let context = workspace_context(
+            workspace,
+            root,
+            exec,
+            &skills_catalog,
+            &global_agents,
+            &memory_section,
+        )?;
 
         self.append(session, "context.snapshot", json!({"content":context}))
             .await?;
@@ -4572,6 +4622,36 @@ impl Runtime {
                 });
             }
             "web_fetch" => fetch(arg(a, "url")?, cancel).await?,
+            "memory_write" => {
+                if workspace.is_empty() {
+                    return Err(AppError::new(
+                        "MEMORY_NO_PROJECT",
+                        "无项目会话不支持工作区记忆",
+                    ));
+                }
+                let content = arg(a, "content")?;
+                if content.len() > MEMORY_WRITE_LIMIT_BYTES {
+                    return Err(AppError::new(
+                        "MEMORY_TOO_LARGE",
+                        "记忆内容超过 64KiB 上限，请精简索引（每条一行，细节移入会话或文档）",
+                    ));
+                }
+                let manager = self.workspaces.clone();
+                let wid = workspace.to_owned();
+                let path = tokio::task::spawn_blocking(move || manager.memory_file(&wid))
+                    .await
+                    .map_err(internal)??;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(internal)?;
+                }
+                std::fs::write(&path, content).map_err(internal)?;
+                let note = if content.chars().count() > 32000 {
+                    "注意：内容超过 32000 字符，注入时会截断，请精简索引。"
+                } else {
+                    ""
+                };
+                format!("已更新工作区记忆（MEMORY.md）。{note}")
+            }
             "todo_write" | "plan_write" | "goal_write" => {
                 if call.name == "todo_write" {
                     validate_todo_arguments(a)?;
@@ -5866,6 +5946,7 @@ fn requires_approval(name: &str) -> bool {
             | "lsp_references"
             | "lsp_symbols"
             | "todo_write"
+            | "memory_write"
             | "plan_write"
             | "plan_exit"
             | "goal_write"
@@ -5879,6 +5960,7 @@ fn workspace_context(
     exec: &ExecContext,
     skills_catalog: &str,
     global_agents: &str,
+    memory: &str,
 ) -> AppResult<String> {
     let mut context = match exec.mode {
         // 无项目会话（workspace_id 哨兵空串）：执行根为会话独立工作目录，无项目同步语义。
@@ -5911,6 +5993,10 @@ fn workspace_context(
                 text.chars().take(32000).collect::<String>()
             ));
         }
+    }
+    // 工作区记忆：项目级指令之后、技能 catalog 之前。
+    if !memory.is_empty() {
+        context.push_str(memory);
     }
     if !skills_catalog.is_empty() {
         context.push_str("\n\n");
@@ -6319,6 +6405,12 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             &["question"],
         ),
         def("plan_write", "记录计划", json!({"content":s}), &["content"]),
+        def(
+            "memory_write",
+            "全量重写当前项目的工作区记忆索引（MEMORY.md）。只记录无法从代码推导的用户偏好、更正反馈与项目背景；条目一行一条；超过 64KiB 会被拒绝。无项目会话不可用",
+            json!({"content":s}),
+            &["content"],
+        ),
         def(
             "plan_exit",
             "提交计划并请求用户明确批准；无人答复或拒绝时继续只读",

@@ -4454,6 +4454,360 @@ async fn global_agents_md_missing_or_empty_is_silent() {
     );
 }
 
+// ===== 工作区记忆（自动记忆）=====
+
+/// 工作区记忆目录：<数据目录>/workspaces/<workspace_id>/memory。
+fn memory_dir(runtime: &Runtime, workspace_id: &str) -> std::path::PathBuf {
+    runtime
+        .workspaces
+        .data_dir()
+        .join("workspaces")
+        .join(workspace_id)
+        .join("memory")
+}
+
+#[tokio::test]
+async fn workspace_memory_index_is_injected_by_default() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    assert!(
+        runtime.auto_memory_enabled().await.unwrap(),
+        "自动记忆默认开启"
+    );
+    let dir = memory_dir(&runtime, &workspace.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        "- [构建命令](build.md) — cargo test 跑全部测试\n",
+    )
+    .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "memory")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "ok".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "你好".into(), provider.clone())
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().unwrap();
+    let system = requests[0]
+        .iter()
+        .find(|m| m.role == MessageRole::System)
+        .unwrap();
+    assert!(
+        system.content.contains("工作区记忆"),
+        "开启自动记忆时应注入记忆段落标题"
+    );
+    assert!(
+        system.content.contains("构建命令"),
+        "MEMORY.md 索引内容应进入系统提示"
+    );
+}
+
+#[tokio::test]
+async fn workspace_memory_disabled_is_not_injected() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let dir = memory_dir(&runtime, &workspace.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        "- [构建命令](build.md) — cargo test\n",
+    )
+    .unwrap();
+    runtime.set_auto_memory(false).await.unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "memory-off")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([ModelAnswer {
+            content: "ok".into(),
+            ..Default::default()
+        }])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "你好".into(), provider.clone())
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().unwrap();
+    let system = requests[0]
+        .iter()
+        .find(|m| m.role == MessageRole::System)
+        .unwrap();
+    assert!(
+        !system.content.contains("构建命令"),
+        "关闭自动记忆后不应注入记忆段落"
+    );
+}
+
+#[tokio::test]
+async fn memory_write_persists_without_approval() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "memory-write")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "m1",
+                "memory_write",
+                json!({"content": "# Memory Index\n\n- [用户偏好](user.md) — 回答使用中文\n"}),
+            ),
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "记住偏好".into(), provider.clone())
+        .await
+        .unwrap();
+    let saved = std::fs::read_to_string(memory_dir(&runtime, &workspace.id).join("MEMORY.md"))
+        .expect("memory_write 应落盘 MEMORY.md");
+    assert!(saved.contains("用户偏好"));
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["name"] == "memory_write")
+        .expect("应有 memory_write 结果");
+    assert_eq!(result.data["isError"], false);
+    assert!(
+        !events.iter().any(|event| event.kind == "approval.request"),
+        "memory_write 不应产生审批请求（免审批）"
+    );
+}
+
+#[tokio::test]
+async fn memory_write_is_rejected_for_no_project_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let session = runtime
+        .store
+        .create_session("", "no-project")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("m1", "memory_write", json!({"content": "x"})),
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "hi".into(), provider)
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["name"] == "memory_write")
+        .expect("应有 memory_write 结果");
+    assert_eq!(result.data["isError"], true);
+    assert!(
+        !runtime
+            .workspaces
+            .data_dir()
+            .join("workspaces")
+            .join("memory")
+            .exists(),
+        "无项目会话不应产生记忆文件"
+    );
+}
+
+#[tokio::test]
+async fn memory_write_rejects_oversized_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "memory-oversize")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "m1",
+                "memory_write",
+                json!({"content": "甲".repeat(64 * 1024 + 1)}),
+            ),
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "写记忆".into(), provider)
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result" && event.data["name"] == "memory_write")
+        .expect("应有 memory_write 结果");
+    assert_eq!(result.data["isError"], true);
+    assert!(
+        !memory_dir(&runtime, &workspace.id)
+            .join("MEMORY.md")
+            .exists(),
+        "超限写入不应落盘"
+    );
+}
+
+#[tokio::test]
+async fn memory_is_not_injected_into_subagent_system_prompt() {
+    // 主对话的自动记忆不加载到子代理。
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let dir = memory_dir(&runtime, &workspace.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("MEMORY.md"), "- [偏好](user.md) — 中文回答\n").unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "parent")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("s1", "agent_spawn", json!({"task": "子任务"})),
+            ModelAnswer {
+                content: "父完成".into(),
+                ..Default::default()
+            },
+            ModelAnswer {
+                content: "子完成".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    let runtime_for_run = runtime.clone();
+    let provider_for_run = provider.clone();
+    let session_id = session.id.clone();
+    let task = tokio::spawn(async move {
+        runtime_for_run
+            .run_session(session_id, "派个子任务".into(), provider_for_run.clone())
+            .await
+    });
+    // agent_spawn 需要审批：后台自动批准。
+    let runtime_for_approval = runtime.clone();
+    let approve = tokio::spawn(async move {
+        for _ in 0..300 {
+            let pending = runtime_for_approval.approvals.list();
+            if let Some(request) = pending.first()
+                && request.tool == "agent_spawn"
+            {
+                runtime_for_approval
+                    .approvals
+                    .resolve(&request.id, true)
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("未出现 agent_spawn 审批请求");
+    });
+    approve.await.unwrap();
+    task.await.unwrap().unwrap();
+    // 等待子代理发出至少一个请求。
+    let provider_for_wait = provider.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let ready = provider_for_wait.requests.lock().unwrap().len() >= 3;
+            if ready {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("子代理应发出请求");
+    let requests = provider.requests.lock().unwrap();
+    let parent_system = requests[0]
+        .iter()
+        .find(|m| m.role == MessageRole::System)
+        .unwrap();
+    assert!(
+        parent_system.content.contains("偏好"),
+        "父会话系统提示应注入记忆"
+    );
+    // 子代理请求以 task 文本作为首条用户消息，据此与父会话的后续请求区分。
+    let child_requests: Vec<&Vec<ModelMessage>> = requests
+        .iter()
+        .filter(|messages| {
+            messages
+                .iter()
+                .any(|m| m.role == MessageRole::User && m.content == "子任务")
+        })
+        .collect();
+    assert!(!child_requests.is_empty(), "应捕获子代理的请求");
+    for messages in child_requests {
+        let system = messages
+            .iter()
+            .find(|m| m.role == MessageRole::System)
+            .expect("子代理请求应带 system");
+        assert!(
+            !system.content.contains("偏好"),
+            "子代理系统提示不应注入主对话记忆"
+        );
+    }
+}
+
 #[tokio::test]
 async fn disabled_skill_is_absent_from_catalog_and_mention() {
     let temp = tempfile::tempdir().unwrap();

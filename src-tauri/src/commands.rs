@@ -1211,6 +1211,42 @@ pub async fn perf_settings_set(state: Backend<'_>, settings: PerfSettings) -> Ap
     Ok(())
 }
 
+/// 工作区记忆状态：全局开关、记忆文件路径与当前索引内容。
+#[derive(Debug, Clone, serde::Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceMemory {
+    /// 自动记忆全局开关（KV app.auto_memory，缺省开启）。
+    pub enabled: bool,
+    /// 记忆索引文件路径（MEMORY.md，宿主数据目录托管）。
+    pub path: String,
+    /// 当前索引内容；记忆文件缺失时为空串。
+    pub content: String,
+}
+
+/// 读取工作区记忆状态与内容（桌面前端用）。
+#[tauri::command]
+#[specta::specta]
+pub async fn workspace_memory_get(
+    state: Backend<'_>,
+    workspace_id: String,
+) -> AppResult<WorkspaceMemory> {
+    state.workspaces.get(&workspace_id)?;
+    let path = state.workspaces.memory_file(&workspace_id)?;
+    let content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+    Ok(WorkspaceMemory {
+        enabled: state.auto_memory_enabled().await?,
+        path: path.to_string_lossy().into_owned(),
+        content,
+    })
+}
+
+/// 设置工作区自动记忆全局开关；下一回合起生效。
+#[tauri::command]
+#[specta::specta]
+pub async fn workspace_memory_set_enabled(state: Backend<'_>, enabled: bool) -> AppResult<()> {
+    state.set_auto_memory(enabled).await
+}
+
 // ---------------------------------------------------------------------------
 // ChatGPT 账号 OAuth 登录（浏览器授权 + 本地回环回调）；token 永不回传前端。
 // ---------------------------------------------------------------------------
@@ -1996,6 +2032,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         token_budget_limit_set,
         perf_settings_get,
         perf_settings_set,
+        workspace_memory_get,
+        workspace_memory_set_enabled,
         chatgpt_login_start,
         chatgpt_login_status,
         chatgpt_login_cancel,

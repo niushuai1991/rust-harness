@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Archive,
   Bookmark,
+  Brain,
   Check,
   ChevronRight,
   Cpu,
@@ -27,12 +28,14 @@ import { AboutPanel } from "./AboutPanel";
 import { McpPanel } from "./McpPanel";
 import { HookSettingsPanel } from "./HookSettingsPanel";
 import { LspPanel } from "./LspPanel";
+import { MemoryPanel } from "./MemoryPanel";
 
 export type SettingsPanelId = "presets" | "skills" | "plugins";
 type SettingsSectionId =
   | "overview"
   | SettingsPanelId
   | "archive"
+  | "memory"
   | "performance"
   | "models"
   | "mcp"
@@ -76,6 +79,14 @@ const ITEMS: SettingsItem[] = [
     summary: "默认全部开启",
     group: "工作方式",
     icon: Gauge,
+  },
+  {
+    id: "memory",
+    title: "记忆",
+    description: "自动记忆开关与当前项目的记忆内容预览。",
+    summary: "默认开启 · 按项目维护",
+    group: "工作方式",
+    icon: Brain,
   },
   {
     id: "archive",
@@ -141,6 +152,7 @@ const INTRO: Record<SettingsCategoryId, string> = {
   skills: "查看当前工作区和用户目录中的技能，并管理它们是否参与助手的技能目录。",
   performance:
     "工具并发调度、上下文自动压缩与 HTTP 连接复用均可独立开关；调整立即生效，下一回合起生效。",
+  memory: "开启自动记忆后，助手跨会话维护项目记忆（偏好、更正与背景），无需手写指令文件。",
   plugins: "集中查看本地插件及其声明与授权的权限范围。",
   mcp: "管理全局和当前项目的 MCP 服务器及会话连接。",
   lsp: "启用代码语义导航和编辑后的自动诊断，管理语言服务器配置。",
@@ -426,6 +438,7 @@ function SettingsCategory({
         </span>
       </div>
       {item.id !== "archive" &&
+        item.id !== "memory" &&
         item.id !== "performance" &&
         item.id !== "models" &&
         item.id !== "mcp" &&
@@ -446,6 +459,7 @@ function SettingsCategory({
           onRestore={onRestore}
         />
       )}
+      {item.id === "memory" && <MemoryPanel workspaceId={workspaceId} />}
       {item.id === "performance" && <PerformancePanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
       {item.id === "lsp" && <LspPanel workspaceId={workspaceId} />}

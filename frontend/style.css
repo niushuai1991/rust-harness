@@ -4627,6 +4627,17 @@ button.run-session:hover {
   font-size: 9px;
   white-space: nowrap;
 }
+/* 记忆面板：MEMORY.md 索引内容预览（等宽换行、限高滚动）。 */
+.memory-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  max-height: 320px;
+  overflow: auto;
+}
 .settings-path-note {
   display: flex;
   align-items: center;
