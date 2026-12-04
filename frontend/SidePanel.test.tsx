@@ -101,6 +101,19 @@ describe("右侧面板容器", () => {
     fireEvent.click(screen.getByRole("tab", { name: "预览" }));
     expect(screen.getByText("预览视图 空")).toBeInTheDocument();
   });
+  it("主页 tab 切回主页视图，输入框与其他 tab 共存", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openChanges();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "主页" }));
+    expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "更改" }));
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "主页" }));
+    expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
+  });
   it("默认不渲染，openChanges 后显示更改 tab", () => {
     render(<SidePanel workspaceId="w" />);
     expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();

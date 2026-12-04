@@ -1,5 +1,5 @@
 import { create } from "zustand";
-export type SideView = "changes" | "preview" | "web" | "plans" | "pdf" | "chat";
+export type SideView = "home" | "changes" | "preview" | "web" | "plans" | "pdf" | "chat";
 export interface PlanTab {
   sessionId: string;
   title: string;
@@ -22,6 +22,7 @@ interface SidePanelState {
   chatDrafts: Record<string, string>;
   chatInitial: ChatInitial | null;
   openPdf: (path: string) => void;
+  openHome: () => void;
   openChanges: () => void;
   openPreview: (path: string) => void;
   openWeb: (url: string) => void;
@@ -54,6 +55,8 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
   chatInitial: null,
   openPdf: (path) =>
     set((s) => ({ open: true, view: "pdf", pdfPath: path, pdfRevision: s.pdfRevision + 1 })),
+  // 主页：顶栏侧面板开关的落点，集中承载搜索入口与「查看更改 / 计划」按钮。
+  openHome: () => set({ open: true, view: "home" }),
   openChanges: () => set({ open: true, view: "changes" }),
   openPreview: (path) => set({ open: true, view: "preview", previewPath: path }),
   openWeb: (url) => set({ open: true, view: "web", webUrl: url }),
