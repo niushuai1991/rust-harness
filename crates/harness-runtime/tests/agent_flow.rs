@@ -5020,6 +5020,218 @@ async fn failed_edit_result_has_no_diff() {
     assert!(edit.data["diff"].is_null(), "失败结果不应携带 diff");
 }
 
+/// CRLF 文件上用 LF 行尾的待替换文本编辑：按行内容命中，写回保持 CRLF。
+#[tokio::test]
+async fn edit_on_crlf_file_matches_lf_text_and_preserves_crlf() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a.txt"), "first\r\nsecond\r\n").unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "crlf")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("c1", "read", json!({"path":"a.txt"})),
+            call(
+                "c2",
+                "edit",
+                json!({"path":"a.txt","oldText":"first\nsecond\n","newText":"alpha\nbeta\n"}),
+            ),
+            ModelAnswer {
+                content: "finished".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    let task = tokio::spawn(runtime.clone().run_session(
+        session.id.clone(),
+        "crlf".into(),
+        provider.clone(),
+    ));
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let list = runtime.approvals.list();
+            if let Some(r) = list.first() {
+                break r.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.approvals.resolve(&pending.id, true).unwrap();
+    task.await.unwrap().unwrap();
+    let bytes =
+        std::fs::read(std::path::PathBuf::from(&workspace.replica_path).join("a.txt")).unwrap();
+    assert_eq!(bytes, b"alpha\r\nbeta\r\n");
+}
+
+/// 带UTF-8 BOM 的文件：read 对模型隐藏 BOM，编辑写回时 BOM 原样保留。
+#[tokio::test]
+async fn edit_and_read_keep_utf8_bom_roundtrip() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("b.txt"), b"\xEF\xBB\xBFhello\r\nworld\r\n").unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "bom")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("c1", "read", json!({"path":"b.txt"})),
+            call(
+                "c2",
+                "edit",
+                json!({"path":"b.txt","oldText":"hello\n","newText":"hi\n"}),
+            ),
+            ModelAnswer {
+                content: "finished".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    let task = tokio::spawn(runtime.clone().run_session(
+        session.id.clone(),
+        "bom".into(),
+        provider.clone(),
+    ));
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let list = runtime.approvals.list();
+            if let Some(r) = list.first() {
+                break r.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.approvals.resolve(&pending.id, true).unwrap();
+    task.await.unwrap().unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let read = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.data["name"] == "read")
+        .unwrap();
+    assert_eq!(read.data["content"], "hello\r\nworld\r\n");
+    let bytes =
+        std::fs::read(std::path::PathBuf::from(&workspace.replica_path).join("b.txt")).unwrap();
+    assert_eq!(bytes, b"\xEF\xBB\xBFhi\r\nworld\r\n");
+}
+
+/// write 全量重写已有文件时按原文件行尾回写。
+#[tokio::test]
+async fn write_rewrites_existing_file_with_original_line_endings() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("w.txt"), "a\r\nb\r\n").unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "write-crlf")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("c1", "read", json!({"path":"w.txt"})),
+            call("c2", "write", json!({"path":"w.txt","content":"x\ny\nz\n"})),
+            ModelAnswer {
+                content: "finished".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    let task = tokio::spawn(runtime.clone().run_session(
+        session.id.clone(),
+        "write-crlf".into(),
+        provider.clone(),
+    ));
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let list = runtime.approvals.list();
+            if let Some(r) = list.first() {
+                break r.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.approvals.resolve(&pending.id, true).unwrap();
+    task.await.unwrap().unwrap();
+    let bytes =
+        std::fs::read(std::path::PathBuf::from(&workspace.replica_path).join("w.txt")).unwrap();
+    assert_eq!(bytes, b"x\r\ny\r\nz\r\n");
+}
+
+/// 非 UTF-8 编码的文件读取以 INVALID_ENCODING 明确报错，不做有损转码。
+#[tokio::test]
+async fn read_reports_invalid_encoding() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    // GBK 编码的中文文本字节序列。
+    std::fs::write(source.join("g.txt"), [0xD6u8, 0xD0, 0xCE, 0xC4]).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "encoding")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call("c1", "read", json!({"path":"g.txt"})),
+            ModelAnswer {
+                content: "finished".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "encoding".into(), provider.clone())
+        .await
+        .unwrap();
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let read = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.data["name"] == "read")
+        .unwrap();
+    assert_eq!(read.data["isError"], true);
+    assert_eq!(read.data["status"], "error");
+    let content = read.data["content"].as_str().unwrap();
+    assert!(content.contains("INVALID_ENCODING"), "实际错误: {content}");
+    assert!(content.contains("UTF-8"), "实际错误: {content}");
+}
+
 #[tokio::test]
 async fn todo_write_rejects_invalid_items_without_persisting_state() {
     let temp = tempfile::tempdir().unwrap();
