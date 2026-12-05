@@ -100,6 +100,29 @@ describe("右侧面板状态", () => {
     });
     useSidePanel.getState().reset();
   });
+  it("closeChat 清除待消费的首条文字，且不把 chatInitial 写入会话桶", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.openChat("side-1", "s1", "首条文字");
+    panel.closeChat();
+    expect(useSidePanel.getState().chatInitial).toBeNull();
+    expect(Object.keys(useSidePanel.getState().sessionTabs.s1)).not.toContain("chatInitial");
+    useSidePanel.getState().reset();
+  });
+  it("切到曾关闭侧聊的会话不丢未消费的首条文字", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s2");
+    panel.openChat("side-2", "s2");
+    panel.closeChat();
+    panel.setActiveSession("s1");
+    panel.openChat("side-1", "s1", "首条文字");
+    // 会话二的桶不应残留 chatInitial；否则切回会话二时未消费的首条文字被覆盖丢失。
+    panel.setActiveSession("s2");
+    expect(useSidePanel.getState().chatInitial).toEqual({ sessionId: "side-1", text: "首条文字" });
+    useSidePanel.getState().reset();
+  });
   it("侧聊草稿按会话保留", () => {
     useSidePanel.getState().reset();
     useSidePanel.getState().setChatDraft("side-1", "草稿一");
