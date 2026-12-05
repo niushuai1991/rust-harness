@@ -4,10 +4,9 @@ import { SessionMarkdown } from "./SessionLinks";
 import { command, errorText } from "./api";
 import { useSidePanel } from "./sidePanelStore";
 import { TodoList } from "./TodoList";
-import type { PlanStateOverview, SessionEvent, TimelinePage } from "./types";
+import type { PlanStateOverview, SessionEvent } from "./types";
 
 const STATE_KINDS = ["todo.state", "plan.state", "goal.state"];
-const MAX_PLAN_HISTORY_PAGES = 3;
 const KIND_LABEL: { [kind: string]: string } = {
   "todo.state": "待办清单",
   "plan.state": "计划",
@@ -76,20 +75,11 @@ export function PlansPanel({
     if (history[sessionId] === undefined) {
       setHistory((old) => ({ ...old, [sessionId]: null }));
       try {
-        const list: SessionEvent[] = [];
-        let beforeSeq: string | undefined;
-        for (let index = 0; index < MAX_PLAN_HISTORY_PAGES; index++) {
-          const page = await command<TimelinePage>(
-            "session_timeline_page",
-            beforeSeq ? { sessionId, beforeSeq } : { sessionId },
-          );
-          list.push(...page.events);
-          if (!page.hasOlder || !page.olderCursor) break;
-          beforeSeq = page.olderCursor;
-        }
+        // 全量事件流直接过滤状态记录，不再限制扫描页数。
+        const events = await command<SessionEvent[]>("session_events", { sessionId });
         setHistory((old) => ({
           ...old,
-          [sessionId]: list
+          [sessionId]: events
             .filter((e) => STATE_KINDS.includes(e.kind))
             .sort((a, b) =>
               BigInt(a.seq) > BigInt(b.seq) ? -1 : BigInt(a.seq) < BigInt(b.seq) ? 1 : 0,
@@ -152,7 +142,6 @@ export function PlansPanel({
                 <p className="muted">加载中…</p>
               ) : (
                 <div className="plan-history">
-                  <p className="muted">为控制内存，仅显示最近 3 页状态记录。</p>
                   {!history[g.sessionId]?.length && <p className="muted">该会话暂无状态记录。</p>}
                   {history[g.sessionId]?.map((h) => (
                     <div key={h.id} className="plan-history-row">

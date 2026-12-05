@@ -2365,7 +2365,6 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
- "unicode-segmentation",
 ]
 
 [[package]]

@@ -5,14 +5,14 @@
 |能力|实际状态|验证|
 |---|---|---|
 |Agent Hooks（命令处理器）|阶段性实现|支持 Claude Code、Rust Harness 和双来源模式，默认 Claude Code；桌面可添加和审核项目命令 Hook。支持部分事件、工具名映射和 Rust 正则匹配；会话配置快照、onFailure、异步处理及完整 Claude Code 契约尚未完成，见[设计草稿](specs/agent-hooks-draft.md)|
-|运行中插话|已实现（桌面端待真实模型验收）|模拟模型覆盖同回合输入、去重和取消；模拟持久化受理后内存登记未完成的场景；存储覆盖恢复和跨页状态；前端覆盖发送、重试、后台事件、工具配对和分页。真实桌面与模型端到端待验收，见[运行中插话规范](specs/turn-steering.md)|
+|运行中插话|已实现（桌面端待真实模型验收）|模拟模型覆盖同回合输入、去重和取消；模拟持久化受理后内存登记未完成的场景；存储覆盖恢复与插话状态结算；前端覆盖发送、重试、后台事件和工具配对。真实桌面与模型端到端待验收，见[运行中插话规范](specs/turn-steering.md)|
 |无项目会话与无项目自动化|已实现（待验证）|storage 哨兵创建/过滤、platform scratch root 幂等与非法 id 拒绝、runtime 无项目回合独立执行根与上下文标注、orchestration 无项目自动化创建/列表/手动执行、前端 chip「无项目」落点/侧栏分组/面包屑/组头入口收敛等用例已编写；开发会话为嵌套沙箱，依赖 Windows 沙箱 ACL 授权（SetNamedSecurityInfoW）的集成用例本环境不可执行（未改动代码同样失败，已复现确认），待 CI/正常环境全量验证，见[无项目会话规范](specs/no-project-sessions.md)|
 |Rust/Tauri桌面、中文聊天与设置|已实现并验证|0.1.4前端34项测试与生产构建通过；Windows 11 guest 中完成输入、审批、同步、托盘、单实例与重启继续会话|
 |DeepSeek/智谱双供应商与Chat/Responses/Anthropic|已实现并接线|六条固定路由、三协议本地HTTP/SSE工具审批及重启回放、复制兼容与凭据隔离；两供应商六条真实连接及 Agent 工具链路已通过；模型设置两级结构、智谱 Coding Plan 额度卡、模型选择交互的桌面 UI 与真实模型/额度抽查待用户，见[模型设置规范](specs/model-settings.md)、[Coding Plan 额度规范](specs/coding-plan-usage.md)、[模型选择规范](specs/model-selection.md)|
 |ChatGPT 账号供应商（浏览器 OAuth 登录、token 自动刷新与吊销、ChatGPT 后端 Responses 变体、CLI login/logout 与桌面登录卡片）|已实现并接线|OAuth 模块 16 项单测与 6 项 mock issuer e2e（回调保存/state 校验/取消/刷新轮换/永久失败）通过；真实抽查通过：Chrome 授权登录、`login status`、gpt-5.6-luna 真实流式回合、effort 档位、工具闭环（write→审批→read）、桌面已登录状态两端共享。已知缺口：内置模型目录为 codex 全量列表，free 套餐仅部分模型可用（其余 400），待按账号从 /models 过滤；国内访问需代理（CLI 走 HTTPS_PROXY 环境变量，桌面走供应商代理字段）|
 |SQLite WAL、游标、恢复、FTS、JSONL、附件/spill|已实现并验证|持久顺序、未知结果结算、导入事务；schema2备份迁移、回滚和重试；附件导入、会话隔离、分块读取、下载与重启回归|
 |回合回复呈现|已实现并验证|完成回合过程默认折叠，轮尾复制按顺序合并助手正文；用户消息、异常回合和回合外事件不显示复制按钮；跨页回合按需读取整轮正文，前端回归覆盖状态切换、跨页及异常处理；桌面 UI 抽查待用户，见[回合回复呈现规范](specs/turn-reply-presentation.md)|
-|长会话有界时间线（第一期）|已实现并验证|桌面改用 `session_timeline_page`：默认 80 条、硬上限 200 条、严格向前游标；活动会话历史不再限制页数，滚动到顶部自动加载、按钮可手动加载，可一直向前读到会话开头（显示「已到会话开头」），实时事件满页时另起一页而不丢事件；非活动会话按最多 4 个会话的 LRU 释放，主会话与抽屉中打开的侧聊固定不淘汰。storage 游标边界、Tauri cursor 解析、Zustand 不限页数分页与满页不丢事件、App 滚动加载/切换竞态均有回归覆盖，前端全量 315 项测试与生产构建通过；可变高度虚拟列表、摘要化和断线补拉仍未实现，见[长会话时间线规范](specs/long-session-timeline.md)|
+|会话时间线全量加载|已实现并验证|桌面时间线改为 `session_timeline` 全量快照：打开会话或侧聊时一次性返回侧聊边界后的全部事件与回合元数据，无游标、无页大小限制，聊天区直接显示完整历史；回合导航目录由已加载事件派生，不再有独立目录接口；计划面板「演变历史」改读 `session_events` 全量事件并过滤状态记录，取消 3 页上限。非活动会话仍按最多 4 个会话的 LRU 释放，主会话与抽屉中打开的侧聊固定不淘汰。storage 全量快照/侧聊边界/回合元数据/插话状态结算、Zustand 快照合并与实时追加、App/SideChat 全量加载竞态均有回归覆盖；超长会话一次性载入的内存与首屏耗时随历史线性增长（用户取舍），虚拟列表与摘要化未实现|
 |原项目/执行副本分离与人工同步|已实现|冲突、预览hash、ignore、链接、Git独立副本回归；桌面右侧面板行级diff审阅与文件预览已实现（见[右侧面板规范](specs/side-panel.md)），UI抽查待用户|
 |Windows受限token/Low IL/ACL/Job/stdio|已实现|真实Windows内部允许、外部拒绝、取消子树和split生命周期测试|
 |WASM/WIT、权限、ZIP、hook、KV、声明式界面|已实现并接线|真实component超限/取消/停用与安装攻击；设置、审批命令、受控HTTP、主题和安全卡片回归|

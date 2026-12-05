@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { useChat } from "./store";
-import type { SessionEvent, TimelinePage } from "./types";
+import type { SessionEvent, TimelineSnapshot } from "./types";
 
 function event(sessionId: string, seq: number): SessionEvent {
   return {
@@ -13,19 +13,11 @@ function event(sessionId: string, seq: number): SessionEvent {
   };
 }
 
-function page(
-  sessionId: string,
-  from: number,
-  to: number,
-  olderCursor: string | null,
-  hasOlder: boolean,
-): TimelinePage {
+function snapshot(sessionId: string, to: number): TimelineSnapshot {
   return {
     sessionId,
-    events: Array.from({ length: to - from + 1 }, (_, index) => event(sessionId, from + index)),
-    olderCursor,
+    events: Array.from({ length: to }, (_, index) => event(sessionId, index + 1)),
     throughSeq: String(to),
-    hasOlder,
   };
 }
 
@@ -40,57 +32,41 @@ beforeEach(() =>
   }),
 );
 
-describe("timeline page cache", () => {
-  it("prepends older pages without a page-count ceiling", () => {
+describe("timeline snapshot cache", () => {
+  it("stores the full snapshot and exposes its turn metadata", () => {
     const state = useChat.getState();
-    state.replaceTimelinePage("a", page("a", 321, 400, "321", true));
-    state.prependTimelinePage("a", page("a", 241, 320, "241", true));
-    state.prependTimelinePage("a", page("a", 161, 240, "161", true));
-    state.prependTimelinePage("a", page("a", 81, 160, "81", true));
-    state.prependTimelinePage("a", page("a", 1, 80, null, false));
-
-    expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(
-      Array.from({ length: 400 }, (_, index) => String(index + 1)),
-    );
-    expect(useChat.getState().timeline("a")).toMatchObject({
-      olderCursor: null,
-      hasOlder: false,
-      pagesLoaded: 5,
-      loadedOlder: true,
+    state.replaceTimeline("a", {
+      ...snapshot("a", 205),
+      turns: [{ startSeq: "1", endSeq: "205", status: "completed", finalMessageId: null }],
     });
-  });
-
-  it("splits a full live page instead of dropping its oldest events", () => {
-    const state = useChat.getState();
-    state.replaceTimelinePage("a", page("a", 1, 200, null, false));
-    state.receive({ type: "durable", event: event("a", 201) });
 
     expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(
-      Array.from({ length: 201 }, (_, index) => String(index + 1)),
+      Array.from({ length: 205 }, (_, index) => String(index + 1)),
     );
-    expect(useChat.getState().timeline("a")?.pages).toHaveLength(2);
-    expect(useChat.getState().timeline("a")).toMatchObject({ loadedOlder: false });
+    expect(useChat.getState().timelines.a?.turns).toHaveLength(1);
+    expect(useChat.getState().timelines.a?.throughSeq).toBe("205");
   });
 
-  it("keeps newer events when a snapshot that precedes them is reloaded", () => {
+  it("keeps newer realtime events when an older snapshot is reloaded", () => {
     const state = useChat.getState(),
-      snapshot = page("a", 1, 200, null, false);
-    state.replaceTimelinePage("a", snapshot);
+      stale = snapshot("a", 200);
+    state.replaceTimeline("a", stale);
     state.receive({ type: "durable", event: event("a", 201) });
     state.receive({ type: "durable", event: event("a", 202) });
-    state.replaceTimelinePage("a", snapshot);
+    state.replaceTimeline("a", stale);
 
     expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(
       Array.from({ length: 202 }, (_, index) => String(index + 1)),
     );
+    expect(useChat.getState().timelines.a?.throughSeq).toBe("202");
   });
 
   it("releases the least recently used inactive session after a fifth timeline is opened", () => {
     for (const sessionId of ["a", "b", "c", "d", "e"])
-      useChat.getState().replaceTimelinePage(sessionId, page(sessionId, 1, 1, null, false));
+      useChat.getState().replaceTimeline(sessionId, snapshot(sessionId, 1));
 
     expect(useChat.getState().events.a).toBeUndefined();
-    expect(useChat.getState().timeline("a")).toBeUndefined();
+    expect(useChat.getState().timelines.a).toBeUndefined();
     expect(useChat.getState().events.e.map((item) => item.id)).toEqual(["e-1"]);
   });
 
@@ -98,58 +74,34 @@ describe("timeline page cache", () => {
     const state = useChat.getState();
     state.pinTimeline("a");
     for (const sessionId of ["a", "b", "c", "d", "e", "f"])
-      state.replaceTimelinePage(sessionId, page(sessionId, 1, 1, null, false));
+      state.replaceTimeline(sessionId, snapshot(sessionId, 1));
 
     expect(useChat.getState().events.a.map((item) => item.id)).toEqual(["a-1"]);
-    expect(useChat.getState().timeline("a")).toBeDefined();
-    expect(useChat.getState().timeline("b")).toBeUndefined();
-    expect(useChat.getState().timeline("f")).toBeDefined();
+    expect(useChat.getState().timelines.a).toBeDefined();
+    expect(useChat.getState().timelines.b).toBeUndefined();
+    expect(useChat.getState().timelines.f).toBeDefined();
     useChat.getState().unpinTimeline("a");
   });
 
-  it("does not recreate an unbounded event cache for an LRU-evicted session", () => {
+  it("does not recreate an event cache for an LRU-evicted session", () => {
     for (const sessionId of ["a", "b", "c", "d", "e"])
-      useChat.getState().replaceTimelinePage(sessionId, page(sessionId, 1, 1, null, false));
+      useChat.getState().replaceTimeline(sessionId, snapshot(sessionId, 1));
 
     useChat.getState().receive({ type: "durable", event: event("a", 2) });
 
     expect(useChat.getState().events.a).toBeUndefined();
-    expect(useChat.getState().timeline("a")).toBeUndefined();
+    expect(useChat.getState().timelines.a).toBeUndefined();
   });
 
-  it("retains durable events that arrive after a latest-page snapshot begins", () => {
+  it("dedupes durable events that arrive after the snapshot begins", () => {
     const state = useChat.getState(),
-      snapshot = page("a", 1, 1, null, false);
-    state.replaceTimelinePage("a", snapshot);
+      full = snapshot("a", 1);
+    state.replaceTimeline("a", full);
     state.receive({ type: "durable", event: event("a", 2) });
-    state.replaceTimelinePage("a", snapshot);
+    state.replaceTimeline("a", full);
+    state.receive({ type: "durable", event: event("a", 2) });
 
     expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(["1", "2"]);
-    expect(useChat.getState().timeline("a")?.throughSeq).toBe("2");
+    expect(useChat.getState().timelines.a?.throughSeq).toBe("2");
   });
-});
-
-it("刷新最新消息时保留已加载的历史与游标", () => {
-  const state = useChat.getState();
-  state.replaceTimelinePage("a", page("a", 81, 160, "81", true));
-  state.prependTimelinePage("a", page("a", 1, 80, null, false));
-  state.mergeLatestTimelinePages("a", [page("a", 101, 180, "101", true)]);
-  expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(
-    Array.from({ length: 180 }, (_, index) => String(index + 1)),
-  );
-  expect(useChat.getState().timeline("a")).toMatchObject({
-    olderCursor: null,
-    hasOlder: false,
-    loadedOlder: true,
-    throughSeq: "180",
-  });
-});
-
-it("重复的持久事件不会在满页时增加缓存页", () => {
-  const state = useChat.getState();
-  state.replaceTimelinePage("a", page("a", 201, 400, "201", true));
-  state.prependTimelinePage("a", page("a", 1, 200, null, false));
-  state.receive({ type: "durable", event: event("a", 1) });
-  expect(useChat.getState().timeline("a")?.pages).toHaveLength(2);
-  expect(useChat.getState().events.a).toHaveLength(400);
 });

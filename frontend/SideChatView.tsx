@@ -14,7 +14,7 @@ import type {
   LiveEvent,
   SessionEvent,
   SessionInfo,
-  TimelinePage,
+  TimelineSnapshot,
 } from "./types";
 
 const EMPTY_EVENTS: SessionEvent[] = [];
@@ -60,7 +60,6 @@ export function SideChatView({
   const closeChat = useSidePanel((s) => s.closeChat);
   const consumeChatInitial = useSidePanel((s) => s.consumeChatInitial);
   const [loading, setLoading] = useState(true),
-    [olderLoading, setOlderLoading] = useState(false),
     [turnActive, setTurnActive] = useState(false),
     [error, setError] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -68,7 +67,6 @@ export function SideChatView({
     endRef = useRef<HTMLDivElement | null>(null);
   const autoFollow = useRef(true),
     requestSeq = useRef(0),
-    olderLock = useRef(false),
     alive = useRef(true),
     turnActiveRef = useRef(false),
     steerBusy = useRef(false);
@@ -95,16 +93,14 @@ export function SideChatView({
 
   async function loadLatest() {
     const request = ++requestSeq.current;
-    // 已有历史页时合并最新页（保留向上翻过的内容）；首次加载用整页替换，游标与 hasOlder 来自页面本身。
-    const hadPages =
-      useChat.getState().timelines[sessionId]?.pages.some((page) => page.length) ?? false;
+    // 已有事件时不进入加载态（保留阅读位置）；全量快照落地后由 store 合并实时事件。
+    const hadEvents = (useChat.getState().events[sessionId] ?? []).length > 0;
     useChat.getState().activateTimeline(sessionId);
-    if (!hadPages) setLoading(true);
+    if (!hadEvents) setLoading(true);
     try {
-      const page = await command<TimelinePage>("session_timeline_page", { sessionId });
+      const snapshot = await command<TimelineSnapshot>("session_timeline", { sessionId });
       if (!alive.current || request !== requestSeq.current) return;
-      if (hadPages) useChat.getState().mergeLatestTimelinePages(sessionId, [page]);
-      else useChat.getState().replaceTimelinePage(sessionId, page);
+      useChat.getState().replaceTimeline(sessionId, snapshot);
     } catch (e) {
       if (alive.current && request === requestSeq.current) setError(errorText(e));
     } finally {
@@ -112,34 +108,6 @@ export function SideChatView({
     }
   }
   loadLatestRef.current = loadLatest;
-  async function loadOlder() {
-    if (olderLock.current) return;
-    const current = useChat.getState().timeline(sessionId);
-    if (!current?.hasOlder || !current.olderCursor) return;
-    olderLock.current = true;
-    setOlderLoading(true);
-    autoFollow.current = false;
-    const before = current.olderCursor,
-      node = scrollRef.current,
-      height = node?.scrollHeight ?? 0,
-      top = node?.scrollTop ?? 0;
-    try {
-      const page = await command<TimelinePage>("session_timeline_page", {
-        sessionId,
-        beforeSeq: before,
-      });
-      if (!alive.current || useChat.getState().timeline(sessionId)?.olderCursor !== before) return;
-      useChat.getState().prependTimelinePage(sessionId, page);
-      requestAnimationFrame(() => {
-        if (node) node.scrollTop = top + node.scrollHeight - height;
-      });
-    } catch (e) {
-      if (alive.current) setError(errorText(e));
-    } finally {
-      olderLock.current = false;
-      if (alive.current) setOlderLoading(false);
-    }
-  }
   function receive(event: LiveEvent) {
     useChat.getState().receive(event);
   }
@@ -285,21 +253,9 @@ export function SideChatView({
           const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
           autoFollow.current = atBottom;
           setShowJumpBottom(!atBottom);
-          if (node.scrollTop <= 8) void loadOlder();
         }}
       >
         <div className="side-chat-messages">
-          {timeline?.hasOlder ? (
-            <div className="timeline-page-control">
-              <button type="button" onClick={() => void loadOlder()} disabled={olderLoading}>
-                {olderLoading ? "正在加载更早消息…" : "加载更早消息"}
-              </button>
-            </div>
-          ) : timeline?.loadedOlder ? (
-            <div className="timeline-page-control">
-              <small>已到侧聊开头</small>
-            </div>
-          ) : null}
           {!loading && !events.length && !stream && (
             <div className="side-chat-empty">
               <p>侧聊从空白开始</p>

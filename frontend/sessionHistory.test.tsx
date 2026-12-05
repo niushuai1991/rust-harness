@@ -20,22 +20,20 @@ const event = (id: string, sessionId: string, seq: string, content: string): Ses
   data: { content },
   createdAt: "",
 });
-const latestPage = {
-  sessionId: "a",
-  events: [event("latest-4", "a", "4", "最新消息")],
-  olderCursor: "4",
-  throughSeq: "6",
-  hasOlder: true,
-};
-const olderPage = {
-  sessionId: "a",
-  events: [event("older-1", "a", "1", "更早消息")],
-  olderCursor: null,
-  throughSeq: "6",
-  hasOlder: false,
-};
+const snapshot = (sessionId: string, events: SessionEvent[]) => ({
+  sessionId,
+  events,
+  throughSeq: events[events.length - 1]?.seq ?? "0",
+});
 beforeEach(() => {
-  useChat.setState({ events: {}, streams: {}, statuses: {}, timelines: {}, timelineLru: [] });
+  useChat.setState({
+    events: {},
+    streams: {},
+    statuses: {},
+    timelines: {},
+    timelineLru: [],
+    pinnedTimelineIds: [],
+  });
   useSidePanel.getState().reset();
   mocks.command.mockReset();
   mocks.send.mockReset();
@@ -85,7 +83,11 @@ beforeEach(() => {
       ];
     if (name === "default_selection_get") return null;
     if (name === "session_list") return [{ id: "a", workspaceId: "w", title: "会话 A" }];
-    if (name === "session_timeline_page") return args.beforeSeq === "4" ? olderPage : latestPage;
+    if (name === "session_timeline")
+      return snapshot("a", [
+        event("history-1", "a", "1", "更早消息"),
+        event("latest-4", "a", "4", "最新消息"),
+      ]);
     if (name === "approval_list" || name === "question_list") return [];
     if (name === "approval_mode_get") return "ask";
     if (name === "session_plan_get") return false;
@@ -101,43 +103,35 @@ async function openA() {
   fireEvent.click(await screen.findByRole("button", { name: /会话 A/ }));
   await screen.findByText("最新消息");
 }
-describe("会话历史不限页数", () => {
-  it("滚动到顶部自动加载更早历史，到会话开头后显示提示", async () => {
+describe("会话历史全量加载", () => {
+  it("打开会话即显示全部历史，没有分页加载入口", async () => {
     await openA();
-    const conversation = screen.getByLabelText("聊天消息");
-    conversation.scrollTop = 0;
-    fireEvent.scroll(conversation);
 
-    expect(await screen.findByText("更早消息")).toBeTruthy();
+    expect(screen.getByText("更早消息")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "加载更早消息" })).toBeNull();
-    expect(screen.getByText("已到会话开头")).toBeTruthy();
+    expect(screen.queryByText("已到会话开头")).toBeNull();
     expect(screen.queryByText(/为控制内存/)).toBeNull();
     expect(screen.queryByText("返回最新消息")).toBeNull();
   });
-  it("加载到会话开头后再次滚动不会重复请求更早页", async () => {
+  it("滚动到顶部不再触发额外的时间线请求", async () => {
     await openA();
+    const calls = () =>
+      mocks.command.mock.calls.filter(([name]) => name === "session_timeline").length;
+    const before = calls();
     const conversation = screen.getByLabelText("聊天消息");
     conversation.scrollTop = 0;
     fireEvent.scroll(conversation);
-    await screen.findByText("更早消息");
-    fireEvent.scroll(conversation);
 
-    await waitFor(() =>
-      expect(
-        mocks.command.mock.calls.filter(
-          ([name, args]) => name === "session_timeline_page" && args.beforeSeq === "4",
-        ),
-      ).toHaveLength(1),
-    );
+    expect(calls()).toBe(before);
   });
-  it("实时事件撑出多页时不误报已到会话开头", async () => {
+  it("实时事件追加后仍是单一完整时间线", async () => {
     const many = Array.from({ length: 200 }, (_, index) =>
-        event(`e-${index + 1}`, "a", String(index + 1), `消息 ${index + 1}`),
-      ),
-      original = mocks.command.getMockImplementation()!;
+      event(`e-${index + 1}`, "a", String(index + 1), `消息 ${index + 1}`),
+    );
+    const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
-        ? { sessionId: "a", events: many, olderCursor: null, throughSeq: "200", hasOlder: false }
+      name === "session_timeline"
+        ? snapshot("a", many)
         : original(name, args),
     );
     render(<App />);
@@ -147,44 +141,29 @@ describe("会话历史不限页数", () => {
       useChat.getState().receive({ type: "durable", event: event("e-201", "a", "201", "新消息") });
     });
 
-    expect(useChat.getState().timeline("a")?.pages).toHaveLength(2);
+    expect(useChat.getState().events.a).toHaveLength(201);
     expect(screen.queryByText("已到会话开头")).toBeNull();
     expect(screen.queryByRole("button", { name: "加载更早消息" })).toBeNull();
   });
-  it("手动按钮仍可加载更早历史", async () => {
-    await openA();
-    fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
-
-    expect(await screen.findByText("更早消息")).toBeTruthy();
-    expect(screen.getByText("已到会话开头")).toBeTruthy();
-  });
 });
 
-describe("回合导航历史跳转", () => {
-  it("加载目标所在历史页并定位用户消息", async () => {
+describe("回合导航跳转", () => {
+  it("目录来自已加载的时间线，跳转本地定位用户消息", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_turn_navigator_page")
-        return {
-          entries: [{ eventId: "u1", seq: "1", preview: "早先的问题", previewTruncated: false }],
-          olderCursor: null,
-          hasOlder: false,
-        };
-      if (name === "session_timeline_page" && args.beforeSeq === "4")
-        return {
-          ...olderPage,
-          events: [{ ...event("u1", "a", "1", "早先的问题"), kind: "user.message" }],
-        };
+      if (name === "session_timeline")
+        return snapshot("a", [
+          { ...event("u1", "a", "1", "早先的问题"), kind: "user.message" },
+          event("latest-4", "a", "4", "最新消息"),
+        ]);
       return original(name, args);
     });
     await openA();
     fireEvent.click(await screen.findByRole("button", { name: "跳转到：早先的问题" }));
-    expect(await screen.findByText("早先的问题")).toBeTruthy();
+    expect((await screen.findAllByText("早先的问题")).length).toBeGreaterThan(0);
     expect(
-      mocks.command.mock.calls.some(
-        ([name, args]) => name === "session_timeline_page" && args.beforeSeq === "4",
-      ),
-    ).toBe(true);
+      mocks.command.mock.calls.some(([name]) => name === "session_turn_navigator_page"),
+    ).toBe(false);
   });
 });
 
@@ -200,26 +179,7 @@ it("同一回合内的每条用户消息均可作为导航锚点", () => {
   expect(document.querySelector('[data-message-id="u2"]')).toBeTruthy();
 });
 
-it("导航目录加载失败后可以重试", async () => {
-  const original = mocks.command.getMockImplementation()!;
-  let attempts = 0;
-  mocks.command.mockImplementation(async (name, args) => {
-    if (name === "session_turn_navigator_page") {
-      if (attempts++ === 0) throw new Error("目录读取失败");
-      return {
-        entries: [{ eventId: "u1", seq: "1", preview: "早先的问题", previewTruncated: false }],
-        olderCursor: null,
-        hasOlder: false,
-      };
-    }
-    return original(name, args);
-  });
-  await openA();
-  fireEvent.click(await screen.findByRole("button", { name: "重试加载回合导航" }));
-  expect(await screen.findByRole("button", { name: "跳转到：早先的问题" })).toBeTruthy();
-});
-
-it("回复完成刷新最新消息时保留正在阅读的历史", async () => {
+it("回复完成刷新最新快照时保留正在阅读的历史", async () => {
   const original = mocks.command.getMockImplementation()!;
   let finish!: () => void;
   mocks.send.mockImplementation(
@@ -228,18 +188,21 @@ it("回复完成刷新最新消息时保留正在阅读的历史", async () => {
         finish = resolve;
       }),
   );
+  let calls = 0;
   mocks.command.mockImplementation(async (name, args) => {
-    if (name === "session_turn_navigator_page")
-      return {
-        entries: [{ eventId: "u1", seq: "1", preview: "旧问题", previewTruncated: false }],
-        olderCursor: null,
-        hasOlder: false,
-      };
-    if (name === "session_timeline_page" && args.beforeSeq === "4")
-      return {
-        ...olderPage,
-        events: [{ ...event("u1", "a", "1", "旧问题"), kind: "user.message" }],
-      };
+    if (name === "session_timeline") {
+      calls += 1;
+      if (calls === 1)
+        return snapshot("a", [
+          { ...event("u1", "a", "1", "旧问题"), kind: "user.message" },
+          event("latest-4", "a", "4", "最新消息"),
+        ]);
+      return snapshot("a", [
+        { ...event("u1", "a", "1", "旧问题"), kind: "user.message" },
+        event("latest-4", "a", "4", "最新消息"),
+        event("new-8", "a", "8", "新的回复"),
+      ]);
+    }
     return original(name, args);
   });
   await openA();
@@ -250,12 +213,6 @@ it("回复完成刷新最新消息时保留正在阅读的历史", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "跳转到：旧问题" }));
   await waitFor(() => expect(document.querySelector('[data-message-id="u1"]')).toBeTruthy());
   await act(async () => finish());
-  await waitFor(() =>
-    expect(
-      mocks.command.mock.calls.filter(
-        ([name, args]) => name === "session_timeline_page" && !args.beforeSeq,
-      ).length,
-    ).toBeGreaterThan(1),
-  );
+  await screen.findByText("新的回复");
   expect(document.querySelector('[data-message-id="u1"]')).toBeTruthy();
 });

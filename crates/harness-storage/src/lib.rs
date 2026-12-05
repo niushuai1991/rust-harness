@@ -11,7 +11,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 /// 无项目会话（workspace_id 空串哨兵）沿用同一 schema；不新增迁移。
 const SCHEMA_VERSION: i64 = 5;
@@ -512,68 +511,8 @@ impl Store {
             })
             .collect()
     }
-    /// User message previews in ascending sequence order, bounded by an exclusive cursor.
-    pub async fn turn_navigator_page(
-        &self,
-        session: &str,
-        before: Option<u64>,
-        limit: Option<u16>,
-    ) -> AppResult<TurnNavigatorPage> {
-        let before = before
-            .map(|v| i64::try_from(v).map_err(|_| AppError::new("INVALID_CURSOR", "游标溢出")))
-            .transpose()?;
-        let limit = limit.unwrap_or(100).clamp(1, 200);
-        let mut rows = sqlx::query("SELECT id, seq, data FROM events INDEXED BY events_session_kind_seq WHERE session_id=? AND kind='user.message' AND (? IS NULL OR seq<?) ORDER BY seq DESC LIMIT ?")
-            .bind(session).bind(before).bind(before).bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db_error)?;
-        let has_older = rows.len() > usize::from(limit);
-        if has_older {
-            rows.pop();
-        }
-        rows.reverse();
-        let mut entries = Vec::with_capacity(rows.len());
-        for row in rows {
-            let data: Value =
-                serde_json::from_str(row.try_get::<&str, _>("data").map_err(db_error)?)
-                    .map_err(db_error)?;
-            let normalized = data
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let text = if normalized.is_empty() {
-                "用户输入"
-            } else {
-                &normalized
-            };
-            let mut graphemes = text.graphemes(true);
-            let preview = graphemes.by_ref().take(160).collect::<String>();
-            entries.push(TurnNavigatorEntry {
-                event_id: row.try_get("id").map_err(db_error)?,
-                seq: row.try_get::<i64, _>("seq").map_err(db_error)?.to_string(),
-                preview,
-                preview_truncated: graphemes.next().is_some(),
-            });
-        }
-        let older_cursor = if has_older {
-            entries.first().map(|e| e.seq.clone())
-        } else {
-            None
-        };
-        Ok(TurnNavigatorPage {
-            entries,
-            older_cursor,
-            has_older,
-        })
-    }
-    /// Returns a bounded durable-event window for the desktop timeline.
-    pub async fn timeline_page(
-        &self,
-        session: &str,
-        before: Option<u64>,
-        limit: Option<u16>,
-    ) -> AppResult<TimelinePage> {
+    /// Returns the session's full durable-event timeline for the desktop.
+    pub async fn timeline_snapshot(&self, session: &str) -> AppResult<TimelineSnapshot> {
         let through: Option<i64> =
             sqlx::query_scalar("SELECT MAX(seq) FROM events WHERE session_id=?")
                 .bind(session)
@@ -582,26 +521,15 @@ impl Store {
                 .map_err(db_error)?;
         let through = through.unwrap_or(0);
         if through == 0 {
-            return Ok(TimelinePage {
+            return Ok(TimelineSnapshot {
                 session_id: session.into(),
                 events: vec![],
-                older_cursor: None,
                 through_seq: "0".into(),
-                has_older: false,
                 turns: vec![],
             });
         }
-        let before = before
-            .map(|cursor| {
-                i64::try_from(cursor).map_err(|_| AppError::new("INVALID_CURSOR", "游标溢出"))
-            })
-            .transpose()?;
-        let limit = limit
-            .unwrap_or(DEFAULT_TIMELINE_PAGE_SIZE)
-            .clamp(1, MAX_TIMELINE_PAGE_SIZE);
         // 侧聊继承边界（封口式）：边界事件 `afterSeq` 记自身位置，`seq > afterSeq`
-        // 一并排除继承历史、说明消息与边界自身；无边界传 0 等于不设下界。下界不套
-        // OR 才能进索引约束，否则翻页要越过整段继承区逐行过滤。
+        // 一并排除继承历史、说明消息与边界自身；无边界传 0 等于不设下界。
         let side_after: i64 =
             sqlx::query_scalar("SELECT CAST(json_extract(data,'$.afterSeq') AS INTEGER) FROM events WHERE session_id=? AND kind='side.boundary' ORDER BY seq LIMIT 1")
                 .bind(session)
@@ -610,26 +538,16 @@ impl Store {
                 .map_err(db_error)?
                 .flatten()
                 .unwrap_or(0);
-        let mut rows = sqlx::query(
-            "SELECT * FROM events WHERE session_id=? AND seq<=? AND (? IS NULL OR seq<?) \
-             AND seq>? \
-             ORDER BY seq DESC LIMIT ?",
+        let rows = sqlx::query(
+            "SELECT * FROM events WHERE session_id=? AND seq<=? AND seq>? ORDER BY seq",
         )
         .bind(session)
         .bind(through)
-        .bind(before)
-        .bind(before)
         .bind(side_after)
-        .bind(i64::from(limit) + 1)
         .fetch_all(&self.pool)
         .await
         .map_err(db_error)?;
-        let has_older = rows.len() > usize::from(limit);
-        if has_older {
-            rows.pop();
-        }
         let mut events = rows.iter().map(event_row).collect::<AppResult<Vec<_>>>()?;
-        events.reverse();
         for event in &mut events {
             if event.kind == "steer.queued"
                 && let (Some(id), Some(run_id)) =
@@ -642,58 +560,55 @@ impl Store {
                 }
             }
         }
-        let older_cursor = has_older.then(|| {
-            events
-                .first()
-                .expect("a page with earlier events cannot be empty")
-                .seq
-                .clone()
-        });
-        let mut starts = Vec::new();
-        if let Some(first) = events.first() {
-            let first_seq = first.seq.parse::<i64>().map_err(db_error)?;
-            let prior = sqlx::query("SELECT * FROM (SELECT * FROM events INDEXED BY events_session_kind_seq WHERE session_id=? AND kind='turn.start' AND seq<? AND seq>? ORDER BY seq DESC LIMIT 1) UNION ALL SELECT * FROM (SELECT * FROM events INDEXED BY events_session_kind_seq WHERE session_id=? AND kind='turn.end' AND seq<? AND seq>? ORDER BY seq DESC LIMIT 1) ORDER BY seq DESC LIMIT 1")
-                .bind(session).bind(first_seq).bind(side_after).bind(session).bind(first_seq).bind(side_after).fetch_optional(&self.pool).await.map_err(db_error)?;
-            if let Some(row) = prior {
-                let event = event_row(&row)?;
-                if event.kind == "turn.start" {
-                    starts.push(event);
-                }
-            }
-        }
-        starts.extend(events.iter().filter(|e| e.kind == "turn.start").cloned());
+        // 回合元数据：一次性取全部回合边界按序配对，避免逐回合回表查询。
+        let boundary_rows = sqlx::query(
+            "SELECT * FROM events INDEXED BY events_session_kind_seq \
+             WHERE session_id=? AND kind IN ('turn.start','turn.end') AND seq>? AND seq<=? \
+             ORDER BY seq",
+        )
+        .bind(session)
+        .bind(side_after)
+        .bind(through)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let boundaries = boundary_rows
+            .iter()
+            .map(event_row)
+            .collect::<AppResult<Vec<_>>>()?;
         let mut turns = Vec::new();
-        for start in starts {
-            let seq = start.seq.parse::<i64>().map_err(db_error)?;
-            let boundary = sqlx::query("SELECT * FROM (SELECT * FROM events INDEXED BY events_session_kind_seq WHERE session_id=? AND kind='turn.start' AND seq>? AND seq<=? ORDER BY seq LIMIT 1) UNION ALL SELECT * FROM (SELECT * FROM events INDEXED BY events_session_kind_seq WHERE session_id=? AND kind='turn.end' AND seq>? AND seq<=? ORDER BY seq LIMIT 1) ORDER BY seq LIMIT 1")
-                .bind(session).bind(seq).bind(through).bind(session).bind(seq).bind(through).fetch_optional(&self.pool).await.map_err(db_error)?
-                .as_ref().map(event_row).transpose()?;
-            let end = boundary.filter(|event| event.kind == "turn.end");
-            let final_message_id = if let Some(ref end) = end {
+        for (index, start) in boundaries
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.kind == "turn.start")
+        {
+            let end = boundaries[index + 1..]
+                .iter()
+                .find(|event| event.kind == "turn.start" || event.kind == "turn.end")
+                .filter(|event| event.kind == "turn.end");
+            let final_message_id = if let Some(end) = end {
+                let start_seq = start.seq.parse::<i64>().map_err(db_error)?;
                 let end_seq = end.seq.parse::<i64>().map_err(db_error)?;
                 sqlx::query_scalar::<_, String>("SELECT id FROM events WHERE session_id=? AND kind='assistant.message' AND seq>? AND seq<? ORDER BY seq DESC LIMIT 1")
-                    .bind(session).bind(seq).bind(end_seq).fetch_optional(&self.pool).await.map_err(db_error)?
+                    .bind(session).bind(start_seq).bind(end_seq).fetch_optional(&self.pool).await.map_err(db_error)?
             } else {
                 None
             };
             turns.push(TimelineTurn {
-                start_seq: start.seq,
+                start_seq: start.seq.clone(),
                 run_id: start.data["runId"].as_str().map(str::to_owned),
-                end_seq: end.as_ref().map(|e| e.seq.clone()),
+                end_seq: end.map(|e| e.seq.clone()),
                 status: end
-                    .as_ref()
                     .and_then(|e| e.data.get("status"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 final_message_id,
             });
         }
-        Ok(TimelinePage {
+        Ok(TimelineSnapshot {
             session_id: session.into(),
             events,
-            older_cursor,
             through_seq: through.to_string(),
-            has_older,
             turns,
         })
     }

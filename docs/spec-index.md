@@ -36,7 +36,6 @@
 | [工作区（项目）命名](specs/workspace-naming.md) | 工作区显示名随 `record.json` 持久化，桌面命名弹窗与重命名入口，各显示点统一消费名称字段。 |
 | [宿主代建 worktree 执行模式与沙箱提权重跑](specs/worktree-execution.md) | 会话级 worktree 执行模式：宿主代建会话 worktree、执行根切换与 shell 沙箱提权重跑。 |
 | [直接执行模式与会话级执行位置](specs/direct-execution.md) | 新增直接模式（执行根=源项目目录、shell 无沙箱）作为新建项目默认，worktree 改为会话级 opt-in。 |
-| [长会话时间线性能与有界渲染](specs/long-session-timeline.md) | 桌面长会话的事件分页、正文惰性读取与虚拟时间线，作为 Tauri 与后续 GPUI 共用的时间线契约。 |
 | [ask_user 提问工具](specs/ask-user.md) | 会话中模型向用户提问的 `ask_user` 内置工具：挂起等待与无人在场/超时自动结算，四端接入与时间线回放。 |
 | [会话计划模式](specs/plan-mode.md) | 会话级计划模式、明确审批与拒绝反馈、右侧只读计划抽屉；shell 按正向只读白名单放行。 |
 | [项目移除（隐藏入口）与重新显示](specs/project-removal.md) | 桌面移除项目=仅隐藏入口（KV 标记，数据原样保留），重开同源路径项目自动重新显示。 |
@@ -45,7 +44,7 @@
 | [全局指令文件](specs/global-agents-md.md) | 数据目录（默认 `~/.RustHarness`）下的 `AGENTS.md` 自动注入所有会话系统提示，缺失静默跳过。 |
 | [工作区记忆（自动记忆）](specs/workspace-memory.md) | 按项目的自动记忆（MEMORY.md）：缺省开启的开关、系统提示注入与 `memory_write` 工具，桌面设置页与 CLI `/memory` 接入。 |
 | [无项目会话与无项目自动化](specs/no-project-sessions.md) | 桌面端允许不选择项目创建会话与自动化（`workspace_id` 空串哨兵）：会话独立 scratch 执行根，草稿态「无项目」落点与侧栏「无项目」分组。 |
-| [会话回合导航](specs/turn-navigator.md) | 用户消息摘要导航、自适应宽度、悬停预览及跨页历史跳转。 |
+| [会话回合导航](specs/turn-navigator.md) | 用户消息摘要导航、自适应宽度与悬停预览，目录由全量时间线派生。 |
 | [运行中插话](specs/turn-steering.md) | 桌面向运行中的回合补充输入，按模型请求边界持久化并处理。 |
 | [回合回复呈现](specs/turn-reply-presentation.md) | 一个回合视为一个回复单元：完成回合过程区默认折叠，复制入口收敛到轮尾总结并复制整轮文本合并。 |
 | [网络代理](specs/network-proxy.md) | 模型与账号流量的全局三档代理设置（不使用代理/跟随系统/自定义），桌面「网络」分类与 CLI 同源。 |

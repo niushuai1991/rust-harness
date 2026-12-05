@@ -98,7 +98,6 @@ import {
 import { useChat } from "./store";
 import { SubagentPanel } from "./SubagentPanel";
 import { TurnNavigator } from "./TurnNavigator";
-import { createSessionLoadLock } from "./turnNavigatorText";
 import { KNOWN_APPROVALS } from "./types";
 import { UsageRing } from "./UsageRing";
 import { useTurnNavigation } from "./useTurnNavigation";
@@ -126,7 +125,7 @@ import type {
   SessionEvent,
   SessionInfo,
   SkillInfo,
-  TimelinePage,
+  TimelineSnapshot,
   PlanStateOverview,
   WorkspaceInfo,
   WorkspaceMergeSummary,
@@ -687,9 +686,7 @@ export default function App() {
         ["cancelled", "interrupted", "error"].includes(String(latestBoundary.data.status))
       ? { seq: latestBoundary.seq }
       : null;
-  const olderLock = useRef(createSessionLoadLock());
-  const [timelineLoading, setTimelineLoading] = useState(false),
-    [olderTimelineLoading, setOlderTimelineLoading] = useState(false);
+  const [timelineLoading, setTimelineLoading] = useState(false);
   const thinkingVisible =
     running[sessionId] &&
     !stream &&
@@ -1006,14 +1003,10 @@ export default function App() {
   }, [workspaceId, workspacesLoaded]);
   const {
     navState,
-    navLoading,
-    navError,
     navActive,
     jumping,
-    loadOlderNav,
     jumpToTurn,
     syncNavPosition,
-    retry: retryNav,
     cancelJump,
   } = useTurnNavigation({
     sessionId,
@@ -1022,7 +1015,6 @@ export default function App() {
     autoFollow,
     conversationRef,
     setError,
-    loadOlderTimeline,
   });
   useEffect(() => {
     if (!sessionId) return;
@@ -1501,34 +1493,12 @@ export default function App() {
   }
   async function loadLatestTimeline(id: string) {
     const request = ++timelineRequest.current;
-    if (activeSessionId.current === id) {
-      setTimelineLoading(true);
-      setOlderTimelineLoading(false);
-    }
+    if (activeSessionId.current === id) setTimelineLoading(true);
     useChat.getState().activateTimeline(id);
     try {
-      const page = await command<TimelinePage>("session_timeline_page", { sessionId: id });
+      const snapshot = await command<TimelineSnapshot>("session_timeline", { sessionId: id });
       if (request !== timelineRequest.current || activeSessionId.current !== id) return;
-      const existing = useChat.getState().timeline(id);
-      if (!autoFollow.current && existing?.pages.some((p) => p.length)) {
-        const pages = [page],
-          through = BigInt(existing.throughSeq);
-        let oldest = page;
-        while (oldest.events.length && BigInt(oldest.events[0].seq) > through + 1n) {
-          if (!oldest.hasOlder || !oldest.olderCursor)
-            throw new Error("无法补齐最新消息，请重试。");
-          const before = oldest.olderCursor;
-          oldest = await command<TimelinePage>("session_timeline_page", {
-            sessionId: id,
-            beforeSeq: before,
-          });
-          if (request !== timelineRequest.current || activeSessionId.current !== id) return;
-          if (!oldest.events.length || oldest.olderCursor === before)
-            throw new Error("无法补齐最新消息，请重试。");
-          pages.push(oldest);
-        }
-        useChat.getState().mergeLatestTimelinePages(id, pages);
-      } else useChat.getState().replaceTimelinePage(id, page);
+      useChat.getState().replaceTimeline(id, snapshot);
     } catch (e) {
       if (request === timelineRequest.current && activeSessionId.current === id)
         setError(errorText(e));
@@ -1536,48 +1506,6 @@ export default function App() {
       if (request === timelineRequest.current && activeSessionId.current === id)
         setTimelineLoading(false);
     }
-  }
-  async function loadOlderTimeline(): Promise<boolean> {
-    const id = sessionId;
-    return olderLock.current.run(id, async () => {
-      const current = useChat.getState().timeline(id);
-      if (!id || !current?.hasOlder || !current.olderCursor) return false;
-      const request = ++timelineRequest.current,
-        node = conversationRef.current,
-        height = node?.scrollHeight ?? 0,
-        top = node?.scrollTop ?? 0,
-        before = current.olderCursor;
-      autoFollow.current = false;
-      setOlderTimelineLoading(true);
-      const pending = (async () => {
-        try {
-          const page = await command<TimelinePage>("session_timeline_page", {
-            sessionId: id,
-            beforeSeq: before,
-          });
-          if (
-            request !== timelineRequest.current ||
-            activeSessionId.current !== id ||
-            useChat.getState().timeline(id)?.olderCursor !== before
-          )
-            return false;
-          useChat.getState().prependTimelinePage(id, page);
-          requestAnimationFrame(() => {
-            if (node && activeSessionId.current === id)
-              node.scrollTop = top + node.scrollHeight - height;
-          });
-          return true;
-        } catch (e) {
-          if (request === timelineRequest.current && activeSessionId.current === id)
-            setError(errorText(e));
-          return false;
-        } finally {
-          if (request === timelineRequest.current && activeSessionId.current === id)
-            setOlderTimelineLoading(false);
-        }
-      })();
-      return pending;
-    });
   }
   // 一键回底：恢复自动跟随并平滑滚动到最新内容；此后流式追加由自动跟随接管。
   function jumpToBottom() {
@@ -2466,15 +2394,7 @@ export default function App() {
               entries={navState.entries}
               activeId={navActive}
               onJump={(id) => void jumpToTurn(id)}
-              onLoadOlder={() => void loadOlderNav()}
-              hasOlder={navState.hasOlder}
-              loading={navLoading}
             />
-          )}
-          {navError && (
-            <button className="turn-nav-retry" onClick={retryNav}>
-              重试加载回合导航
-            </button>
           )}
           {jumping && (
             <button className="turn-nav-cancel" onClick={cancelJump}>
@@ -2491,7 +2411,6 @@ export default function App() {
               const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
               autoFollow.current = atBottom;
               setShowJumpBottom(!atBottom);
-              if (node.scrollTop <= 8) void loadOlderTimeline();
             }}
           >
             {!timelineLoading && !events.length && !stream && (
@@ -2559,21 +2478,6 @@ export default function App() {
                 });
               }}
             >
-              {timeline?.hasOlder ? (
-                <div className="timeline-page-control">
-                  <button
-                    type="button"
-                    onClick={() => void loadOlderTimeline()}
-                    disabled={olderTimelineLoading}
-                  >
-                    {olderTimelineLoading ? "正在加载更早消息…" : "加载更早消息"}
-                  </button>
-                </div>
-              ) : timeline && timeline.loadedOlder ? (
-                <div className="timeline-page-control">
-                  <small>已到会话开头</small>
-                </div>
-              ) : null}
               <ConversationEvents
                 turns={timeline?.turns ?? []}
                 events={injectModelNotes(

@@ -47,9 +47,7 @@ const event = (id: string, sessionId: string, seq: string, content: string): Ses
 const timeline = (sessionId: string, events: SessionEvent[]) => ({
   sessionId,
   events,
-  olderCursor: null,
   throughSeq: events[events.length - 1]?.seq ?? "0",
-  hasOlder: false,
 });
 // 真实 Tauri 同一事件名允许多个监听者（主 App 与侧聊抽屉各订阅一次），测试同样全部投递。
 async function emitTauriEvent(name: string, payload: unknown) {
@@ -136,7 +134,7 @@ beforeEach(() => {
         { id: "a", workspaceId: "w", title: "会话 A" },
         { id: "b", workspaceId: "w", title: "会话 B" },
       ];
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return timeline(args.sessionId, [
         event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
       ]);
@@ -160,7 +158,7 @@ describe("中断后继续", () => {
   it("最近回合结束事件不在当前页时使用分页元数据", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? {
             ...timeline(args.sessionId, [event("tail", "a", "5", "历史信息")]),
             turns: [
@@ -189,7 +187,7 @@ describe("中断后继续", () => {
       { id: "end", sessionId: "a", seq: "3", kind: "turn.end", data: { status }, createdAt: "" },
     ];
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -218,7 +216,7 @@ describe("中断后继续", () => {
       },
     ];
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -255,7 +253,7 @@ describe("中断后继续", () => {
       },
     ];
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -323,7 +321,7 @@ describe("Shell 命令时间线", () => {
       },
     ];
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -363,7 +361,7 @@ describe("用户消息气泡", () => {
       },
     ];
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -439,7 +437,7 @@ describe("过程合并组", () => {
       },
     ]);
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -478,14 +476,14 @@ describe("过程合并组", () => {
       },
     ]);
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, withTool) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, withTool) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
     await screen.findByText("全部通过");
     expect(screen.getByText("已执行 · 1 条命令 · 用时1分22秒")).toBeVisible();
     expect(screen.queryByText("正在执行")).not.toBeInTheDocument();
-    // replaceTimelinePage 会保留 seq 大于 throughSeq 的旧事件：plain 的 seq 须整体高于 withTool 才能整回合替换。
+    // replaceTimeline 合并既有事件：plain 的 seq 须高于 withTool 才能作为更新的回合展示。
     const plain = [
       {
         id: "p-start",
@@ -528,7 +526,7 @@ describe("过程合并组", () => {
         createdAt: "2026-11-19T00:02:40Z",
       },
     ];
-    act(() => useChat.getState().replaceTimelinePage("a", timeline("a", plain)));
+    act(() => useChat.getState().replaceTimeline("a", timeline("a", plain)));
     expect(screen.getByText("本轮已完成，用时40秒")).toBeVisible();
   });
   it("用户消息与轮尾总结不显示头像列", async () => {
@@ -552,7 +550,7 @@ describe("过程合并组", () => {
       },
     ]);
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, events) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, events) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -1046,61 +1044,22 @@ describe("聊天交互", () => {
     await screen.findByText("内容 b");
     expect(screen.queryByText("内容 a")).not.toBeInTheDocument();
   });
-  it("会话打开使用有界时间线页而非全量事件接口", async () => {
+  it("会话打开使用全量时间线快照接口", async () => {
     await renderOpenA();
     await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", { sessionId: "a" }),
+      expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "a" }),
     );
     expect(mocks.command.mock.calls.some(([name]) => name === "session_events")).toBe(false);
   });
-  it("在用户请求时以前页游标加载更早消息", async () => {
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.beforeSeq === "4")
-        return {
-          sessionId: "a",
-          events: [
-            event("older-1", "a", "1", "更早 1"),
-            event("older-2", "a", "2", "更早 2"),
-            event("older-3", "a", "3", "更早 3"),
-          ],
-          olderCursor: null,
-          throughSeq: "6",
-          hasOlder: false,
-        };
-      if (name === "session_timeline_page")
-        return {
-          sessionId: "a",
-          events: [
-            event("latest-4", "a", "4", "最新 4"),
-            event("latest-5", "a", "5", "最新 5"),
-            event("latest-6", "a", "6", "最新 6"),
-          ],
-          olderCursor: "4",
-          throughSeq: "6",
-          hasOlder: true,
-        };
-      return original(name, args);
-    });
-    render(<App />);
-    await openSidebarSession(/会话 A/);
-    await screen.findByText("最新 4");
-    fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
-    await screen.findByText("更早 1");
-    expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", {
-      sessionId: "a",
-      beforeSeq: "4",
-    });
-  });
-  it("切换会话后丢弃迟到的时间线页响应", async () => {
+  it("切换会话后丢弃迟到的时间线快照响应", async () => {
     let resolveA!: (page: ReturnType<typeof timeline>) => void;
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.sessionId === "a")
+      if (name === "session_timeline" && args.sessionId === "a")
         return new Promise((resolve) => {
           resolveA = resolve;
         });
-      if (name === "session_timeline_page" && args.sessionId === "b")
+      if (name === "session_timeline" && args.sessionId === "b")
         return timeline("b", [event("b-1", "b", "1", "会话 B 的内容")]);
       return original(name, args);
     });
@@ -1117,7 +1076,7 @@ describe("聊天交互", () => {
     let releaseSend!: () => void, resolveB!: (page: ReturnType<typeof timeline>) => void;
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.sessionId === "b")
+      if (name === "session_timeline" && args.sessionId === "b")
         return new Promise((resolve) => {
           resolveB = resolve;
         });
@@ -1139,40 +1098,10 @@ describe("聊天交互", () => {
     await act(async () => resolveB(timeline("b", [event("b-1", "b", "1", "会话 B 的最新消息")])));
     expect(await screen.findByText("会话 B 的最新消息")).toBeInTheDocument();
   });
-  it("切换会话会清除被中断的更早页加载态", async () => {
-    let resolveOlder!: (page: ReturnType<typeof timeline>) => void;
-    const original = mocks.command.getMockImplementation()!;
-    mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.sessionId === "a" && args.beforeSeq === "4")
-        return new Promise((resolve) => {
-          resolveOlder = resolve;
-        });
-      if (name === "session_timeline_page" && args.sessionId === "a")
-        return {
-          ...timeline("a", [event("latest-4", "a", "4", "最新消息")]),
-          olderCursor: "4",
-          hasOlder: true,
-        };
-      if (name === "session_timeline_page" && args.sessionId === "b")
-        return timeline("b", [event("b-1", "b", "1", "会话 B 的内容")]);
-      return original(name, args);
-    });
-    render(<App />);
-    await openSidebarSession(/会话 A/);
-    await screen.findByText("最新消息");
-    fireEvent.click(screen.getByRole("button", { name: "加载更早消息" }));
-    await waitFor(() => expect(resolveOlder).toBeTypeOf("function"));
-    fireEvent.click(screen.getByRole("button", { name: /会话 B/ }));
-    await screen.findByText("会话 B 的内容");
-    fireEvent.click(screen.getByRole("button", { name: /会话 A/ }));
-    await screen.findByText("最新消息");
-    expect(screen.getByRole("button", { name: "加载更早消息" })).toBeEnabled();
-    await act(async () => resolveOlder(timeline("a", [])));
-  });
   it("完成回合折叠过程但始终显示 Markdown 最终总结", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "start",
@@ -1409,7 +1338,7 @@ describe("聊天交互", () => {
       eventReads = 0;
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.sessionId === "a" && ++eventReads === 2)
+      if (name === "session_timeline" && args.sessionId === "a" && ++eventReads === 2)
         return new Promise((resolve) => (releaseRefresh = resolve));
       return original(name, args);
     });
@@ -1447,7 +1376,7 @@ describe("聊天交互", () => {
       eventReads = 0;
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page" && args.sessionId === "a" && ++eventReads === 2)
+      if (name === "session_timeline" && args.sessionId === "a" && ++eventReads === 2)
         return new Promise((resolve) => (releaseRefresh = resolve));
       return original(name, args);
     });
@@ -1668,7 +1597,7 @@ describe("Agent 提问", () => {
   it("时间线回放按id配对显示提问与答复", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "start",
@@ -1720,7 +1649,7 @@ describe("Agent 提问", () => {
   it("时间线回放显示未获得答复的自动结算", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "start",
@@ -1861,7 +1790,7 @@ describe("Agent 提问", () => {
   it("时间线回放标注文本答复来源", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "start",
@@ -2200,7 +2129,7 @@ describe("右侧面板", () => {
   it("write 工具卡的文件按钮切到预览 tab 显示内容", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) => {
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           {
             id: "w1",
@@ -2245,7 +2174,7 @@ describe("右侧面板", () => {
       "+const c=4;",
     ].join("\n");
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "c1",
@@ -2297,7 +2226,7 @@ describe("右侧面板", () => {
   it("edit 失败结果无 diff，展开显示错误内容", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "r1",
@@ -2328,7 +2257,7 @@ describe("右侧面板", () => {
   it("write 工具结果显示写入标签与全新增 diff", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "r1",
@@ -2376,7 +2305,7 @@ describe("右侧面板", () => {
       "+const c=5;",
     ].join("\n");
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "c1",
@@ -2457,7 +2386,7 @@ describe("右侧面板", () => {
       "+extra",
     ].join("\n");
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "c1",
@@ -2549,7 +2478,7 @@ describe("右侧面板", () => {
       "+extra",
     ].join("\n");
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "c1",
@@ -2626,7 +2555,7 @@ describe("右侧面板", () => {
       "+extra",
     ].join("\n");
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "t1",
@@ -2854,7 +2783,7 @@ describe("后台任务可视化", () => {
   it("消息流渲染后台任务、定时任务与子代理事件卡片", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page" ? timeline(args.sessionId, jobEvents) : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, jobEvents) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -2869,7 +2798,7 @@ describe("后台任务可视化", () => {
   it("渲染定时任务创建卡片与执行状态行，historyOnly 子代理不渲染", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             ...jobEvents,
             {
@@ -2893,7 +2822,7 @@ describe("后台任务可视化", () => {
   it("顶栏按钮统计未终结的后台任务并以浮层开关面板", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(
           args.sessionId,
           jobEvents.filter((e) => ["s1", "f1", "s2"].includes(e.id)),
@@ -2918,7 +2847,7 @@ describe("后台任务可视化", () => {
   it("输入框终端图标位于子代理左侧，弹出浮层展示运行中任务与时长并可取消", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(
           args.sessionId,
           jobEvents.filter((e) => ["s2"].includes(e.id)),
@@ -2994,7 +2923,7 @@ describe("终端事件可视化", () => {
   it("消息流渲染终端打开与关闭卡片", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, terminalEvents)
         : original(name, args),
     );
@@ -3096,14 +3025,14 @@ describe("工作区的首次会话", () => {
     render(<App />);
     await screen.findByRole("button", { name: /会话 A/ });
     expect(screen.queryByText("内容 a")).not.toBeInTheDocument();
-    expect(mocks.command.mock.calls.some(([name]) => name === "session_timeline_page")).toBe(false);
+    expect(mocks.command.mock.calls.some(([name]) => name === "session_timeline")).toBe(false);
     expect(screen.getByText("新会话")).toBeInTheDocument();
     expect(screen.getByLabelText("消息")).toBeEnabled();
   });
   it("启动草稿态点击侧栏会话可打开历史会话", async () => {
     render(<App />);
     await openSessionA();
-    expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", { sessionId: "a" });
+    expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "a" });
   });
   it("选择没有会话的新工作区后进入草稿态，发送首条消息时创建会话", async () => {
     const original = mocks.command.getMockImplementation()!;
@@ -3121,7 +3050,7 @@ describe("工作区的首次会话", () => {
         };
       if (name === "session_list") return [];
       if (name === "session_create") return { id: "first", workspaceId: "fresh", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     vi.mocked(open).mockResolvedValueOnce("D:/fresh");
@@ -3179,7 +3108,7 @@ describe("工作区的首次会话", () => {
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list") return [];
       if (name === "session_create") return { id: "restored", workspaceId: "w", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -3211,7 +3140,7 @@ describe("工作区的首次会话", () => {
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list") return [];
       if (name === "session_create") return { id: "restored", workspaceId: "w", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     // 首轮 turn 挂起不返回，模拟执行中的长回合
@@ -3246,7 +3175,7 @@ describe("工作区的首次会话", () => {
         if (fail) throw new Error("创建会话失败");
         return { id: "retry", workspaceId: "w", title: "新会话" };
       }
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -3349,7 +3278,7 @@ describe("工作区的首次会话", () => {
         ];
       if (name === "session_create")
         return { id: "in-other", workspaceId: "other", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -3491,7 +3420,7 @@ describe("附件与完整输出", () => {
   it("附件和大输出卡片通过保存对话框导出真实完整内容", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "attached",
@@ -3546,7 +3475,7 @@ describe("草稿态附件", () => {
       if (name === "session_create")
         return { id: "first", workspaceId: "w", title: "新会话", createdAt: "", updatedAt: "" };
       if (name === "artifact_import") return importAttachment();
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
   }
@@ -3619,7 +3548,7 @@ describe("草稿态附件", () => {
     mocks.command.mockImplementation(async (name, args) =>
       name === "session_list"
         ? []
-        : name === "session_timeline_page"
+        : name === "session_timeline"
           ? timeline(args.sessionId, [])
           : original(name, args),
     );
@@ -3658,7 +3587,7 @@ describe("子代理与任务状态可视化", () => {
           { id: "child", workspaceId: "w", title: "依赖梳理子任务", parentId: "a" },
         ];
       if (name === "session_active_list") return ["child"];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(
           args.sessionId,
           args.sessionId === "a"
@@ -3706,7 +3635,7 @@ describe("子代理与任务状态可视化", () => {
   it("fork 副本中的历史派生记录不提供跳转", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "s1",
@@ -3727,7 +3656,7 @@ describe("子代理与任务状态可视化", () => {
   it("todo与plan状态事件渲染为zcode卡片，查看完整计划打开右侧抽屉", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) => {
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           {
             id: "t1",
@@ -3930,7 +3859,7 @@ describe("todo.state 新约定渲染", () => {
   it("按 content/status/activeForm 渲染：当前项取 in_progress 并展示进行时标签", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               id: "t1",
@@ -4354,7 +4283,7 @@ describe("侧聊派生", () => {
     await waitFor(() =>
       expect(
         mocks.command.mock.calls.some(
-          ([name, args]) => name === "session_timeline_page" && args.sessionId === "side-1",
+          ([name, args]) => name === "session_timeline" && args.sessionId === "side-1",
         ),
       ).toBe(true),
     );
@@ -4397,7 +4326,7 @@ describe("侧聊派生", () => {
   it("父会话登记卡的「查看会话」在抽屉打开侧聊而非切换主会话", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) => {
-      if (name === "session_timeline_page" && args.sessionId === "a")
+      if (name === "session_timeline" && args.sessionId === "a")
         return timeline("a", [
           event("e-a", "a", "1", "内容 a"),
           {
@@ -4635,7 +4564,7 @@ describe("草稿内容保留", () => {
     mocks.send.mockResolvedValue(undefined);
     mocks.command.mockImplementation(async (name: string, args: any) => {
       if (name === "session_create") return { id: "fresh", workspaceId: "w", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -5003,7 +4932,7 @@ describe("会话列表视图", () => {
           name: "alpha",
           pinned: args.pinned,
         };
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
         ]);
@@ -5158,7 +5087,7 @@ describe("会话列表视图", () => {
           },
         ];
       if (name === "workspace_set_pinned") throw new Error("写入失败");
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
         ]);
@@ -5203,7 +5132,7 @@ describe("会话列表视图", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
         ]);
@@ -5275,7 +5204,7 @@ describe("项目编辑", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [
           event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
         ]);
@@ -5533,7 +5462,7 @@ describe("会话命名", () => {
           },
         ];
       if (name === "session_list") return [newer, older];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(
           args.sessionId,
           args.sessionId === "newer" ? [event("e-newer", "newer", "1", "新会话内容")] : [],
@@ -5579,7 +5508,7 @@ describe("会话命名", () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list") return [newer, older];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(
           args.sessionId,
           args.sessionId === "newer" ? [event("e-newer", "newer", "1", "较新会话内容")] : [],
@@ -5593,7 +5522,7 @@ describe("会话命名", () => {
     await screen.findByText("较新会话内容");
     fireEvent.click(screen.getByRole("button", { name: /新会话/ }));
     await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", { sessionId: "older" }),
+      expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "older" }),
     );
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "今天首次提问" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
@@ -5649,7 +5578,7 @@ describe("会话命名", () => {
         return new Promise((resolve) => {
           resolveTitle = resolve;
         });
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -5694,7 +5623,7 @@ describe("会话命名", () => {
       if (name === "session_create")
         return { id: "first", workspaceId: "w", title: "新会话", createdAt: "", updatedAt: "" };
       if (name === "session_title_generate") throw new Error("标题服务不可用");
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -5718,7 +5647,7 @@ describe("会话命名", () => {
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list")
         return [{ id: "blank", workspaceId: "w", title: "新会话", createdAt: "", updatedAt: "" }];
-      if (name === "session_timeline_page" && args.sessionId === "blank")
+      if (name === "session_timeline" && args.sessionId === "blank")
         return timeline(args.sessionId, []);
       if (name === "session_title_generate")
         return { id: "blank", workspaceId: "w", title: "空会话首问", createdAt: "", updatedAt: "" };
@@ -5727,7 +5656,7 @@ describe("会话命名", () => {
     render(<App />);
     await openSidebarSession(/新会话/);
     await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", { sessionId: "blank" }),
+      expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "blank" }),
     );
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "梳理项目入口" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
@@ -5756,7 +5685,7 @@ describe("会话命名", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page" && args.sessionId === "blank")
+      if (name === "session_timeline" && args.sessionId === "blank")
         return timeline(args.sessionId, []);
       if (name === "session_title_generate")
         return {
@@ -5807,7 +5736,7 @@ describe("会话命名", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page" && args.sessionId === "blank")
+      if (name === "session_timeline" && args.sessionId === "blank")
         return timeline(args.sessionId, []);
       if (name === "session_title_generate")
         return new Promise((resolve) => {
@@ -5905,9 +5834,9 @@ describe("会话命名", () => {
         return new Promise((resolve) => {
           resolveList = resolve;
         });
-      if (name === "session_timeline_page" && args.sessionId === "blank")
+      if (name === "session_timeline" && args.sessionId === "blank")
         return timeline(args.sessionId, []);
-      if (name === "session_timeline_page" && args.sessionId === "other-session")
+      if (name === "session_timeline" && args.sessionId === "other-session")
         return timeline(args.sessionId, [event("e-other", "other-session", "1", "B 的内容")]);
       if (name === "session_title_generate")
         return new Promise((resolve) => {
@@ -5973,7 +5902,7 @@ describe("会话命名", () => {
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list")
         return [{ id: "used", workspaceId: "w", title: "新会话", createdAt: "", updatedAt: "" }];
-      if (name === "session_timeline_page" && args.sessionId === "used")
+      if (name === "session_timeline" && args.sessionId === "used")
         return timeline(args.sessionId, [
           {
             id: "old-user",
@@ -6151,7 +6080,7 @@ describe("会话命名", () => {
 it("会话中的助手链接和用户网址打开网页抽屉", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? timeline("a", [
           {
             id: "u",
@@ -6182,7 +6111,7 @@ it("会话中的助手链接和用户网址打开网页抽屉", async () => {
 it("链接右键菜单复制完整地址并可在默认浏览器中打开", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? timeline("a", [event("e", "a", "1", "[站点](https://example.com/path?q=1)")])
       : original(name, args),
   );
@@ -6204,7 +6133,7 @@ it("链接右键菜单复制完整地址并可在默认浏览器中打开", asyn
 it("用户消息中的网址不包含句末标点", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? timeline("a", [
           {
             id: "u",
@@ -6228,7 +6157,7 @@ it("用户消息中的网址不包含句末标点", async () => {
 it("非 HTTP Markdown 链接保留原有地址与行为", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? timeline("a", [event("e", "a", "1", "[邮件](mailto:hello@example.com)")])
       : original(name, args),
   );
@@ -6427,7 +6356,7 @@ describe("会话存档", () => {
     expect(
       mocks.command.mock.calls.some(
         ([name, args]) =>
-          name === "session_timeline_page" && (args.sessionId === "b" || args.sessionId === "sub"),
+          name === "session_timeline" && (args.sessionId === "b" || args.sessionId === "sub"),
       ),
     ).toBe(false);
   });
@@ -6454,7 +6383,7 @@ describe("会话存档", () => {
     ).toBeInTheDocument();
     expect(
       mocks.command.mock.calls.some(
-        ([name, args]) => name === "session_timeline_page" && args.sessionId === "sub",
+        ([name, args]) => name === "session_timeline" && args.sessionId === "sub",
       ),
     ).toBe(false);
   });
@@ -6860,7 +6789,7 @@ describe("消息引用", () => {
   it("时间线渲染用户消息的引用块", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             {
               ...event(`u-${args.sessionId}`, args.sessionId, "1", "带引用的消息"),
@@ -7182,7 +7111,7 @@ describe("无项目会话", () => {
     mocks.command.mockImplementation(async (name, args) => {
       if (name === "session_list") return [];
       if (name === "session_create") return { id: "np1", workspaceId: "", title: "新会话" };
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -7236,7 +7165,7 @@ describe("无项目会话", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page")
+      if (name === "session_timeline")
         return timeline(args.sessionId, [event("e-np1", "np1", "1", "内容 np1")]);
       return original(name, args);
     });
@@ -7272,7 +7201,7 @@ describe("无项目会话", () => {
             parentId: null,
           },
         ];
-      if (name === "session_timeline_page") return timeline(args.sessionId, []);
+      if (name === "session_timeline") return timeline(args.sessionId, []);
       return original(name, args);
     });
     render(<App />);
@@ -7574,7 +7503,7 @@ it("重新打开长回合时可使用分页元数据向当前回合插话", asyn
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) => {
     if (name === "session_active_list") return ["a"];
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return {
         ...timeline(args.sessionId, [event("late", "a", "250", "内容 a")]),
         turns: [
@@ -7729,7 +7658,7 @@ it("后台回合结束时补拉未广播的插话记录", async () => {
     },
   ];
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page" && finished
+    name === "session_timeline" && finished
       ? timeline("a", [event("e-a", "a", "1", "内容 a"), ...done])
       : original(name, args),
   );
