@@ -25,6 +25,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { DiffView, diffStats, parseUnifiedDiff } from "./DiffView";
 import { PluginResultCards } from "./PluginResultCards";
+import { JOB_STATUS } from "./BackgroundTasksPanel";
 import { useSidePanel } from "./sidePanelStore";
 import type { SessionEvent } from "./types";
 
@@ -231,6 +232,74 @@ export function ToolCard({
           {resultBody}
         </div>
         {artifact}
+      </div>
+    </details>
+  );
+}
+
+// 后台任务状态条目形态：任务侧状态（running/completed…）映射中文；工具结果缺失
+// 视为查询仍在等待，工具自身报错（isError）优先于任务状态。
+function pollEntryState(node: ToolNode): { label: string; failed: boolean } {
+  if (!node.result) return { label: "运行中", failed: false };
+  if (node.result.data.isError === true) return { label: "查询失败", failed: true };
+  const payload =
+    node.result.data.content && typeof node.result.data.content === "object"
+      ? (node.result.data.content as Record<string, unknown>)
+      : null;
+  const status = typeof payload?.status === "string" ? payload.status : "";
+  return {
+    label: JOB_STATUS[status] ?? (status || "已完成"),
+    failed: status === "failed" || status === "cancelled" || status === "interrupted",
+  };
+}
+
+// 后台任务状态轮询合并卡：连续多次 background_status 查询合并为一张分组卡
+// （复用文件编辑分组形态），卡头显示查询次数、任务号与最后一次查询的任务状态。
+export function ToolPollGroup({ nodes }: { nodes: ToolNode[] }) {
+  const ids = new Set(
+    nodes
+      .map((node) => {
+        const args =
+          typeof node.call?.data.arguments === "object" && node.call.data.arguments !== null
+            ? (node.call.data.arguments as Record<string, unknown>)
+            : null;
+        const payload =
+          node.result?.data.content && typeof node.result.data.content === "object"
+            ? (node.result.data.content as Record<string, unknown>)
+            : null;
+        return typeof args?.id === "string" && args.id
+          ? args.id
+          : String(typeof payload?.id === "string" ? payload.id : "");
+      })
+      .filter(Boolean),
+  );
+  const latest = pollEntryState(nodes[nodes.length - 1]);
+  return (
+    <details className="tool-card file-tool file-tool-group">
+      <summary>
+        <Timer size={14} aria-hidden="true" />
+        <span className="ft-label">后台任务状态 ×{nodes.length}</span>
+        {ids.size === 1 && <span className="ft-dir">{`任务 ${[...ids][0]}`}</span>}
+        <span className={`ft-status${latest.failed ? " is-error" : ""}`}>{latest.label}</span>
+        <ChevronRight size={14} className="chev" aria-hidden="true" />
+      </summary>
+      <div className="file-edit-log">
+        {nodes.map((node, index) => {
+          const state = pollEntryState(node);
+          return (
+            <section key={node.key} className="file-edit-entry">
+              <div className="file-edit-meta">
+                <span>{`第 ${index + 1} 次查询`}</span>
+                <span className={`ft-status${state.failed ? " is-error" : ""}`}>{state.label}</span>
+              </div>
+              {node.result ? (
+                <pre>{printable(node.result.data.content)}</pre>
+              ) : (
+                <pre className="muted">等待结果</pre>
+              )}
+            </section>
+          );
+        })}
       </div>
     </details>
   );

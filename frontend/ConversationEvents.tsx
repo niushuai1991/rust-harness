@@ -26,8 +26,13 @@ import { command, errorText } from "./api";
 import { DiffView, diffStats, parseUnifiedDiff } from "./DiffView";
 import { groupFileEdits, summarizeFileEdits, type FileEditGroup } from "./fileEdits";
 import { projectShellEvents, type ShellTimelineNode } from "./shellEvents";
-import { projectToolEvents, type ToolTimelineNode } from "./toolCallPairs";
-import { ToolCard } from "./ToolCard";
+import {
+  groupBackgroundStatusPolls,
+  projectToolEvents,
+  type ToolPollGroupNode,
+  type ToolTimelineNode,
+} from "./toolCallPairs";
+import { ToolCard, ToolPollGroup } from "./ToolCard";
 import { ShellCommandCard } from "./ShellCommandCard";
 import { PluginResultCards } from "./PluginResultCards";
 import { JOB_STATUS, SCHEDULE_STATUS } from "./BackgroundTasksPanel";
@@ -486,12 +491,19 @@ function EventList({
       if (node.call && node.result) pairedResults.add(node.result);
     }
   const tools = new Map<SessionEvent, Extract<ToolTimelineNode, { kind: "tool" }>>(),
+    pollGroups = new Map<SessionEvent, ToolPollGroupNode>(),
     pairedToolResults = new Set<SessionEvent>();
-  for (const node of projectToolEvents(pairingEvents ?? events))
+  for (const node of groupBackgroundStatusPolls(projectToolEvents(pairingEvents ?? events)))
     if (node.kind === "tool") {
       const anchor = node.call ?? node.result;
       if (anchor) tools.set(anchor, node);
       if (node.call && node.result) pairedToolResults.add(node.result);
+    } else if (node.kind === "group") {
+      // 合并卡锚定在首次查询的调用事件上；组内其余结果按已配对跳过，孤儿调用由 EventCard 兜底为空。
+      const anchor = node.nodes[0].call ?? node.nodes[0].result;
+      if (anchor) pollGroups.set(anchor, node);
+      for (const member of node.nodes)
+        if (member.call && member.result) pairedToolResults.add(member.result);
     }
   return (
     <>
@@ -515,6 +527,8 @@ function EventList({
             />
           );
         }
+        const pollGroup = pollGroups.get(event);
+        if (pollGroup) return <ToolPollGroup key={pollGroup.key} nodes={pollGroup.nodes} />;
         const tool = tools.get(event);
         if (tool) {
           const result = tool.result,
