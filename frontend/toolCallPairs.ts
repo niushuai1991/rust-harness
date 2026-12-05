@@ -59,3 +59,47 @@ export function projectToolEvents(events: SessionEvent[]): ToolTimelineNode[] {
   }
   return nodes;
 }
+
+// 轮询展示节点：多次连续的后台任务状态查询合并为单组，其余与通用节点一致。
+export type ToolPollGroupNode = {
+  kind: "group";
+  key: string;
+  nodes: Extract<ToolTimelineNode, { kind: "tool" }>[];
+};
+export type ToolDisplayNode = ToolTimelineNode | ToolPollGroupNode;
+
+const POLL_TOOL = "background_status";
+// 模型轮询时每个工具步骤都会落一条助手消息事件，这些消息不切分轮询组；
+// 其余事件（其他工具调用、job.* 终态等）视为活动边界。
+const POLL_TRANSPARENT_KINDS = new Set(["assistant.message", "assistant.attempt"]);
+
+const isPollNode = (node: ToolTimelineNode): node is Extract<ToolTimelineNode, { kind: "tool" }> =>
+  node.kind === "tool" &&
+  String(node.call?.data.name ?? node.result?.data.name ?? "") === POLL_TOOL;
+
+// 轮询展示投影：同一时间线分组内连续的 background_status 查询（≥2 次）合并为
+// 单张分组卡，避免等待后台任务时逐次刷屏；穿插的助手消息按原顺序输出在组前，
+// 单次查询与所有非查询节点原样透传，相对顺序不变。
+export function groupBackgroundStatusPolls(nodes: ToolTimelineNode[]): ToolDisplayNode[] {
+  const out: ToolDisplayNode[] = [];
+  let pending: Extract<ToolTimelineNode, { kind: "tool" }>[] = [];
+  const flush = () => {
+    if (!pending.length) return;
+    out.push(
+      pending.length >= 2
+        ? { kind: "group", key: `polls-${pending[0].key}`, nodes: pending }
+        : pending[0],
+    );
+    pending = [];
+  };
+  for (const node of nodes) {
+    if (isPollNode(node)) {
+      pending.push(node);
+      continue;
+    }
+    if (!(node.kind === "event" && POLL_TRANSPARENT_KINDS.has(node.event.kind))) flush();
+    out.push(node);
+  }
+  flush();
+  return out;
+}

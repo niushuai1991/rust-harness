@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { ToolCard } from "./ToolCard";
+import { ToolCard, ToolPollGroup, type ToolNode } from "./ToolCard";
 import type { SessionEvent } from "./types";
 
 vi.mock("./PluginResultCards", () => ({
@@ -172,5 +172,67 @@ describe("通用工具调用卡片", () => {
     expect(screen.getByText("已完成", { selector: ".pill" })).toBeVisible();
     expand();
     expect(screen.getByText("（调用事件缺失）", { selector: ".t-sec pre" })).toBeVisible();
+  });
+});
+
+describe("后台任务状态轮询合并卡", () => {
+  const pollNode = (
+    n: number,
+    content: unknown,
+    extra: Record<string, unknown> = {},
+  ): ToolNode => ({
+    key: `c${n}`,
+    call: event(`c${n}`, "tool.call", {
+      id: `c${n}`,
+      name: "background_status",
+      arguments: { id: "job-1" },
+    }),
+    result: event(`r${n}`, "tool.result", {
+      callId: `c${n}`,
+      name: "background_status",
+      content,
+      ...extra,
+    }),
+  });
+  const expandGroup = () => fireEvent.click(document.querySelector("details.file-tool > summary")!);
+
+  it("多次轮询渲染单卡：次数、任务号与最新状态，展开按序查看每次查询", () => {
+    render(
+      <ToolPollGroup
+        nodes={[
+          pollNode(1, { id: "job-1", status: "running" }),
+          pollNode(2, { id: "job-1", status: "running" }),
+          pollNode(3, { id: "job-1", status: "completed", output: { exit_code: 0 } }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("后台任务状态 ×3", { selector: ".ft-label" })).toBeVisible();
+    expect(screen.getByText("任务 job-1", { selector: ".ft-dir" })).toBeVisible();
+    expect(screen.getByText("已完成", { selector: "summary .ft-status" })).toBeVisible();
+    expandGroup();
+    expect(screen.getByText("第 1 次查询", { selector: ".file-edit-meta span" })).toBeVisible();
+    expect(screen.getByText("第 3 次查询", { selector: ".file-edit-meta span" })).toBeVisible();
+    expect(screen.getAllByText(/"status": "running"/)).toHaveLength(2);
+    expect(screen.getByText(/"exit_code": 0/)).toBeVisible();
+  });
+  it("最新一次查询未返回：徽标运行中，条目显示等待结果", () => {
+    render(
+      <ToolPollGroup
+        nodes={[
+          pollNode(1, { id: "job-1", status: "running" }),
+          { key: "c2", call: pollNode(2, "").call },
+        ]}
+      />,
+    );
+    expect(screen.getByText("后台任务状态 ×2", { selector: ".ft-label" })).toBeVisible();
+    expect(screen.getByText("运行中", { selector: "summary .ft-status" })).toBeVisible();
+    expandGroup();
+    expect(screen.getByText("等待结果")).toBeVisible();
+  });
+  it("最新一次查询失败：红色徽标与错误条目", () => {
+    render(<ToolPollGroup nodes={[pollNode(1, "任务不存在或不属于本会话", { isError: true })]} />);
+    expect(screen.getByText("查询失败", { selector: "summary .ft-status.is-error" })).toBeVisible();
+    expandGroup();
+    expect(screen.getByText("任务不存在或不属于本会话")).toBeVisible();
   });
 });

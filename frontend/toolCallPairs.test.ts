@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectToolEvents } from "./toolCallPairs";
+import { groupBackgroundStatusPolls, projectToolEvents } from "./toolCallPairs";
 import type { SessionEvent } from "./types";
 
 const event = (
@@ -76,5 +76,75 @@ describe("通用工具调用投影", () => {
       data: { callId: "a", name: "edit", content: "", diff: "--- a\n+++ b\n" },
     };
     expect(projectToolEvents([a, r])).toEqual([{ kind: "tool", key: "1", call: a, result: r }]);
+  });
+});
+
+describe("后台任务状态轮询合并", () => {
+  const poll = (suffix: string) => {
+    const a = call(`c${suffix}`, `c${suffix}`, "background_status", { id: "job-1" });
+    const r = result(`r${suffix}`, `c${suffix}`, "background_status", {
+      id: "job-1",
+      status: "running",
+    });
+    return { a, r };
+  };
+  it("连续轮询合并为单组，穿插的助手消息按原顺序保留在组前", () => {
+    const p1 = poll("1"),
+      p2 = poll("2"),
+      p3 = poll("3");
+    const m1 = event("m1", "assistant.message", { content: "" }),
+      m2 = event("m2", "assistant.attempt", { content: "还在等待" });
+    const nodes = projectToolEvents([m1, p1.a, p1.r, m2, p2.a, p2.r, p3.a, p3.r]);
+    expect(groupBackgroundStatusPolls(nodes)).toEqual([
+      { kind: "event", event: m1 },
+      { kind: "event", event: m2 },
+      {
+        kind: "group",
+        key: "polls-c1",
+        nodes: [
+          { kind: "tool", key: "c1", call: p1.a, result: p1.r },
+          { kind: "tool", key: "c2", call: p2.a, result: p2.r },
+          { kind: "tool", key: "c3", call: p3.a, result: p3.r },
+        ],
+      },
+    ]);
+  });
+  it("单次查询保持工具节点原样", () => {
+    const p = poll("1");
+    expect(groupBackgroundStatusPolls(projectToolEvents([p.a, p.r]))).toEqual([
+      { kind: "tool", key: "c1", call: p.a, result: p.r },
+    ]);
+  });
+  it("其他工具调用或 job 事件切分轮询组", () => {
+    const p1 = poll("1"),
+      p2 = poll("2"),
+      p3 = poll("3");
+    const read = call("c9", "c9", "read", { path: "a.ts" }),
+      readResult = result("r9", "c9", "read"),
+      finished = event("jf", "job.finished", { id: "job-1", status: "completed" });
+    const nodes = projectToolEvents([
+      p1.a,
+      p1.r,
+      read,
+      readResult,
+      finished,
+      p2.a,
+      p2.r,
+      p3.a,
+      p3.r,
+    ]);
+    expect(groupBackgroundStatusPolls(nodes)).toEqual([
+      { kind: "tool", key: "c1", call: p1.a, result: p1.r },
+      { kind: "tool", key: "c9", call: read, result: readResult },
+      { kind: "event", event: finished },
+      {
+        kind: "group",
+        key: "polls-c2",
+        nodes: [
+          { kind: "tool", key: "c2", call: p2.a, result: p2.r },
+          { kind: "tool", key: "c3", call: p3.a, result: p3.r },
+        ],
+      },
+    ]);
   });
 });
