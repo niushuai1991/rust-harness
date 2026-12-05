@@ -62,11 +62,6 @@ export interface TurnNavigatorEntry {
   preview: string;
   previewTruncated: boolean;
 }
-export interface TurnNavigatorPage {
-  entries: TurnNavigatorEntry[];
-  olderCursor: string | null;
-  hasOlder: boolean;
-}
 export interface TimelineTurn {
   startSeq: string;
   runId?: string | null;
@@ -74,12 +69,11 @@ export interface TimelineTurn {
   status: string | null;
   finalMessageId: string | null;
 }
-export interface TimelinePage {
+// 会话时间线的全量快照（harness-contracts TimelineSnapshot）：一次返回全部事件与回合元数据。
+export interface TimelineSnapshot {
   sessionId: string;
   events: SessionEvent[];
-  olderCursor: string | null;
   throughSeq: string;
-  hasOlder: boolean;
   turns?: TimelineTurn[];
 }
 export type LiveEvent =

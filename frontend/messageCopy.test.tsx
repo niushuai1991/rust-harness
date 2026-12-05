@@ -23,9 +23,7 @@ const event = (id: string, sessionId: string, seq: string, content: string): Ses
 const timeline = (sessionId: string, events: SessionEvent[]) => ({
   sessionId,
   events,
-  olderCursor: null,
   throughSeq: events[events.length - 1]?.seq ?? "0",
-  hasOlder: false,
 });
 beforeEach(() => {
   useChat.setState({ events: {}, streams: {}, statuses: {}, timelines: {}, timelineLru: [] });
@@ -78,7 +76,7 @@ beforeEach(() => {
       ];
     if (name === "default_selection_get") return null;
     if (name === "session_list") return [{ id: "a", workspaceId: "w", title: "会话 A" }];
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return timeline(args.sessionId, [
         {
           id: "s",
@@ -134,7 +132,7 @@ describe("消息复制按钮", () => {
     const copy = installClipboard();
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline_page"
+      name === "session_timeline"
         ? timeline(args.sessionId, [
             { id: "s", sessionId: "a", seq: "0", kind: "turn.start", data: {}, createdAt: "" },
             {
@@ -181,15 +179,11 @@ const attempt = () => turnEvent("attempt", "4", "assistant.attempt", { content: 
 const tool = () => turnEvent("tool", "5", "tool.result", { name: "shell", content: "工具输出" });
 const final = () => turnEvent("final", "6", "assistant.message", { content: "最终总结" });
 const end = (status = "completed") => turnEvent("end", "7", "turn.end", { status });
-async function openEvents(events: SessionEvent[], hasOlder = false) {
+async function openEvents(events: SessionEvent[]) {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
-      ? {
-          ...timeline(args.sessionId, events),
-          hasOlder,
-          olderCursor: hasOlder ? events[0].seq : null,
-        }
+    name === "session_timeline"
+      ? timeline(args.sessionId, events)
       : original(name, args),
   );
   render(<App />);
@@ -233,8 +227,12 @@ describe("完整回合复制", () => {
       }),
     );
     expect(copy).toHaveBeenCalledWith("最终总结");
+    // 快照重读后同一事件被工具结果覆盖：总结入口随之消失。
     act(() =>
-      useChat.getState().replaceTimelinePage("a", timeline("a", [start(), user(), tool(), end()])),
+      useChat.getState().replaceTimeline(
+        "a",
+        timeline("a", [start(), user(), { ...tool(), id: "final", seq: "6" }, end()]),
+      ),
     );
     expect(screen.queryByText("最终总结")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("本轮已完成"));
@@ -259,12 +257,17 @@ describe("完整回合复制", () => {
     );
     expect(copy).toHaveBeenCalledWith("中间说明\n\n最终总结");
   });
-  it("跨页回合加载起点前平铺，加载后合并复制", async () => {
+  it("回合起点缺失时平铺展示，补齐后合并复制", async () => {
     const copy = installClipboard();
-    await openEvents([middle(), final(), end()], true);
+    await openEvents([middle(), final(), end()]);
     expect(await screen.findByText("中间说明")).toBeVisible();
     expect(screen.queryByText("本轮已完成")).not.toBeInTheDocument();
-    act(() => useChat.getState().prependTimelinePage("a", timeline("a", [start(), user()])));
+    act(() =>
+      useChat.getState().replaceTimeline(
+        "a",
+        timeline("a", [start(), user(), middle(), final(), end()]),
+      ),
+    );
     expect(screen.getByText("本轮已完成").closest("details")!.open).toBe(false);
     fireEvent.click(
       within(screen.getByText("最终总结").closest("article")!).getByRole("button", {
@@ -275,15 +278,13 @@ describe("完整回合复制", () => {
   });
 });
 
-it("跨页完成回合仅总结可复制并读取完整正文", async () => {
+it("回合起点缺失的完成回合仅总结可复制并读取完整正文", async () => {
   const copy = installClipboard();
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) => {
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return {
         ...timeline(args.sessionId, [middle(), final(), end()]),
-        hasOlder: true,
-        olderCursor: "3",
         turns: [{ startSeq: "1", endSeq: "7", status: "completed", finalMessageId: "final" }],
       };
     if (name === "session_turn_assistant_content") return ["更早说明", "中间说明", "最终总结"];
@@ -301,18 +302,16 @@ it("异常回合及无法确认归属的散消息不显示复制按钮", async (
   await openEvents([start(), user(), middle(), final(), end("error")]);
   expect(await screen.findByText("最终总结")).toBeVisible();
   expect(screen.queryByRole("button", { name: "复制消息" })).not.toBeInTheDocument();
-  act(() => useChat.getState().replaceTimelinePage("a", timeline("a", [middle(), final()])));
+  act(() => useChat.getState().replaceTimeline("a", timeline("a", [middle(), final()])));
   expect(screen.queryByRole("button", { name: "复制消息" })).not.toBeInTheDocument();
 });
 
-it("跨页运行回合收到完成事件后显示总结复制入口", async () => {
+it("回合起点缺失的运行回合收到完成事件后显示总结复制入口", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? {
           ...timeline(args.sessionId, [middle(), final()]),
-          hasOlder: true,
-          olderCursor: "3",
           turns: [{ startSeq: "1", endSeq: null, status: null, finalMessageId: null }],
         }
       : original(name, args),
@@ -325,16 +324,14 @@ it("跨页运行回合收到完成事件后显示总结复制入口", async () =
   expect(screen.getAllByRole("button", { name: "复制消息" })).toHaveLength(1);
 });
 
-it("跨页复制读取失败时提示并允许重试", async () => {
+it("回合复制读取失败时提示并允许重试", async () => {
   const copy = installClipboard();
   let attempts = 0;
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) => {
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return {
         ...timeline(args.sessionId, [middle(), final(), end()]),
-        hasOlder: true,
-        olderCursor: "3",
         turns: [{ startSeq: "1", endSeq: "7", status: "completed", finalMessageId: "final" }],
       };
     if (name === "session_turn_assistant_content") {
@@ -354,14 +351,12 @@ it("跨页复制读取失败时提示并允许重试", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it("跨页过程提示更早步骤尚未加载", async () => {
+it("回合起点缺失时过程提示更早步骤尚未加载", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
-    name === "session_timeline_page"
+    name === "session_timeline"
       ? {
           ...timeline(args.sessionId, [middle(), final(), end()]),
-          hasOlder: true,
-          olderCursor: "3",
           turns: [{ startSeq: "1", endSeq: "7", status: "completed", finalMessageId: "final" }],
         }
       : original(name, args),
@@ -383,7 +378,7 @@ it("空的轮尾助手消息不显示复制按钮", async () => {
   expect(screen.queryByRole("button", { name: "复制消息" })).not.toBeInTheDocument();
 });
 
-it("模型切换提示不会遮蔽跨页回合起点", () => {
+it("模型切换提示不会遮蔽回合起点", () => {
   const note = turnEvent("note", "0", "ui.model_note", { text: "切换模型" });
   render(
     <ConversationEvents

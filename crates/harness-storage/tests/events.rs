@@ -189,7 +189,7 @@ async fn purge_request_snapshots_drops_only_that_kind_and_vacuum_succeeds() {
 }
 
 #[tokio::test]
-async fn timeline_page_reads_latest_then_strictly_older_bounded_windows() {
+async fn timeline_snapshot_returns_full_session_in_seq_order() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
     let session = db.create_session("work-a", "long").await.unwrap();
@@ -203,49 +203,27 @@ async fn timeline_page_reads_latest_then_strictly_older_bounded_windows() {
         .unwrap();
     }
 
-    let latest = db.timeline_page(&session.id, None, None).await.unwrap();
-    assert_eq!(latest.through_seq, "205");
-    assert!(latest.has_older);
-    assert_eq!(latest.older_cursor.as_deref(), Some("126"));
-    assert_eq!(latest.events.len(), 80);
-    assert_eq!(latest.events.first().unwrap().seq, "126");
-    assert_eq!(latest.events.last().unwrap().seq, "205");
-
-    let older = db
-        .timeline_page(&session.id, Some(126), Some(80))
-        .await
-        .unwrap();
-    assert_eq!(older.through_seq, "205");
-    assert!(older.has_older);
-    assert_eq!(older.older_cursor.as_deref(), Some("46"));
-    assert_eq!(older.events.len(), 80);
-    assert_eq!(older.events.first().unwrap().seq, "46");
-    assert_eq!(older.events.last().unwrap().seq, "125");
+    let snapshot = db.timeline_snapshot(&session.id).await.unwrap();
+    assert_eq!(snapshot.through_seq, "205");
+    assert_eq!(snapshot.events.len(), 205);
+    assert_eq!(snapshot.events.first().unwrap().seq, "1");
+    assert_eq!(snapshot.events.last().unwrap().seq, "205");
     assert!(
-        latest
+        snapshot
             .events
-            .iter()
-            .all(|event| older.events.iter().all(|other| other.id != event.id))
+            .windows(2)
+            .all(|pair| pair[0].seq.parse::<u64>().unwrap() < pair[1].seq.parse::<u64>().unwrap())
     );
 
-    let capped = db
-        .timeline_page(&session.id, None, Some(255))
-        .await
-        .unwrap();
-    assert_eq!(capped.events.len(), 200);
-    assert_eq!(capped.events.first().unwrap().seq, "6");
-    assert_eq!(capped.events.last().unwrap().seq, "205");
-
     let empty = db.create_session("work-a", "empty").await.unwrap();
-    let page = db.timeline_page(&empty.id, None, None).await.unwrap();
-    assert_eq!(page.through_seq, "0");
-    assert!(page.events.is_empty());
-    assert!(!page.has_older);
-    assert_eq!(page.older_cursor, None);
+    let snapshot = db.timeline_snapshot(&empty.id).await.unwrap();
+    assert_eq!(snapshot.through_seq, "0");
+    assert!(snapshot.events.is_empty());
+    assert!(snapshot.turns.is_empty());
 }
 
 #[tokio::test]
-async fn timeline_page_hides_inherited_history_behind_side_boundary() {
+async fn timeline_snapshot_hides_inherited_history_behind_side_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
     let s = db.create_session("w", "side").await.unwrap();
@@ -288,30 +266,29 @@ async fn timeline_page_hides_inherited_history_behind_side_boundary() {
         .await
         .unwrap();
 
-    let page = db.timeline_page(&s.id, None, None).await.unwrap();
+    let snapshot = db.timeline_snapshot(&s.id).await.unwrap();
     // 只剩侧聊新回合的 4 条事件；继承历史、边界与合成消息均不出现。
     assert_eq!(
-        page.events
+        snapshot
+            .events
             .iter()
             .map(|e| e.seq.as_str())
             .collect::<Vec<_>>(),
         ["6", "7", "8", "9"]
     );
-    assert!(!page.has_older);
-    assert_eq!(page.older_cursor, None);
-    assert_eq!(page.through_seq, "9");
-    assert_eq!(page.turns.len(), 1);
-    assert_eq!(page.turns[0].start_seq, start.seq);
-    assert_eq!(page.turns[0].end_seq.as_deref(), Some(end.seq.as_str()));
-    assert_eq!(page.turns[0].final_message_id, Some(answer.id));
-    assert_eq!(page.events[1].id, question.id);
+    assert_eq!(snapshot.through_seq, "9");
+    assert_eq!(snapshot.turns.len(), 1);
+    assert_eq!(snapshot.turns[0].start_seq, start.seq);
+    assert_eq!(snapshot.turns[0].end_seq.as_deref(), Some(end.seq.as_str()));
+    assert_eq!(snapshot.turns[0].final_message_id, Some(answer.id));
+    assert_eq!(snapshot.events[1].id, question.id);
     // 全量读取不受边界影响：模型上下文、导出与事件接口仍能看到继承历史。
     let all = db.events(&s.id, 0).await.unwrap();
     assert_eq!(all.len(), 9);
 }
 
 #[tokio::test]
-async fn timeline_page_returns_empty_for_side_without_new_turns() {
+async fn timeline_snapshot_returns_empty_for_side_without_new_turns() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
     let s = db.create_session("w", "fresh-side").await.unwrap();
@@ -328,19 +305,18 @@ async fn timeline_page_returns_empty_for_side_without_new_turns() {
     db.append(&s.id, "side.boundary", json!({"afterSeq":"3"}))
         .await
         .unwrap();
-    let page = db.timeline_page(&s.id, None, None).await.unwrap();
-    assert!(page.events.is_empty());
-    assert!(!page.has_older);
-    assert!(page.turns.is_empty());
+    let snapshot = db.timeline_snapshot(&s.id).await.unwrap();
+    assert!(snapshot.events.is_empty());
+    assert!(snapshot.turns.is_empty());
     // through_seq 反映真实最大 seq，便于前端与全量读取对齐。
-    assert_eq!(page.through_seq, "3");
+    assert_eq!(snapshot.through_seq, "3");
 }
 
 #[tokio::test]
-async fn timeline_page_identifies_completed_turn_across_page_boundary() {
+async fn timeline_snapshot_identifies_completed_turn_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
-    let s = db.create_session("w", "cross-page").await.unwrap();
+    let s = db.create_session("w", "turn-meta").await.unwrap();
     let start = db
         .append(&s.id, "turn.start", json!({"runId":"r"}))
         .await
@@ -359,13 +335,12 @@ async fn timeline_page_identifies_completed_turn_across_page_boundary() {
         .append(&s.id, "turn.end", json!({"status":"completed"}))
         .await
         .unwrap();
-    let page = db.timeline_page(&s.id, None, None).await.unwrap();
-    assert!(page.has_older);
-    assert_eq!(page.turns.len(), 1);
-    assert_eq!(page.turns[0].start_seq, start.seq);
-    assert_eq!(page.turns[0].end_seq.as_deref(), Some(end.seq.as_str()));
+    let snapshot = db.timeline_snapshot(&s.id).await.unwrap();
+    assert_eq!(snapshot.turns.len(), 1);
+    assert_eq!(snapshot.turns[0].start_seq, start.seq);
+    assert_eq!(snapshot.turns[0].end_seq.as_deref(), Some(end.seq.as_str()));
     assert_eq!(
-        page.turns[0].final_message_id.as_deref(),
+        snapshot.turns[0].final_message_id.as_deref(),
         Some(final_message.id.as_str())
     );
 }
@@ -433,72 +408,6 @@ async fn turn_copy_rejects_excessive_payload_without_partial_result() {
 }
 
 #[tokio::test]
-async fn turn_navigator_directory_pages_and_summarizes_user_messages() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = Store::open(&dir.path().join("nav.db")).await.unwrap();
-    let session = db.create_session("work-a", "nav").await.unwrap();
-    let other = db.create_session("work-a", "other").await.unwrap();
-    let first = db
-        .append(
-            &session.id,
-            "user.message",
-            json!({"content":"  第一条\n 消息  "}),
-        )
-        .await
-        .unwrap();
-    db.append(
-        &session.id,
-        "assistant.message",
-        json!({"content":"不要显示"}),
-    )
-    .await
-    .unwrap();
-    let second = db
-        .append(
-            &session.id,
-            "user.message",
-            json!({"attachments":[{"name":"file"}]}),
-        )
-        .await
-        .unwrap();
-    let third = db
-        .append(
-            &session.id,
-            "user.message",
-            json!({"content":"🧑‍💻".repeat(161)}),
-        )
-        .await
-        .unwrap();
-    db.append(&other.id, "user.message", json!({"content":"其他会话"}))
-        .await
-        .unwrap();
-    let latest = db
-        .turn_navigator_page(&session.id, None, Some(2))
-        .await
-        .unwrap();
-    assert_eq!(
-        latest
-            .entries
-            .iter()
-            .map(|e| e.event_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![second.id.as_str(), third.id.as_str()]
-    );
-    assert_eq!(latest.entries[0].preview, "用户输入");
-    assert!(latest.entries[1].preview_truncated);
-    assert_eq!(latest.entries[1].preview, "🧑‍💻".repeat(160));
-    assert!(latest.has_older);
-    let earlier = db
-        .turn_navigator_page(&session.id, Some(second.seq.parse().unwrap()), Some(2))
-        .await
-        .unwrap();
-    assert_eq!(earlier.entries.len(), 1);
-    assert_eq!(earlier.entries[0].event_id, first.id);
-    assert_eq!(earlier.entries[0].preview, "第一条 消息");
-    assert!(!earlier.has_older);
-}
-
-#[tokio::test]
 async fn recovery_marks_unapplied_steering_failed_once_without_changing_applied() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
@@ -545,10 +454,10 @@ async fn recovery_marks_unapplied_steering_failed_once_without_changing_applied(
 }
 
 #[tokio::test]
-async fn timeline_page_carries_run_id_and_steer_status_from_outside_page() {
+async fn timeline_snapshot_carries_run_id_and_steer_status_from_settlement() {
     let dir = tempfile::tempdir().unwrap();
     let db = Store::open(&dir.path().join("events.db")).await.unwrap();
-    let session = db.create_session("w", "pagination").await.unwrap();
+    let session = db.create_session("w", "steer-status").await.unwrap();
     db.append(&session.id, "turn.start", json!({"runId":"run-1"}))
         .await
         .unwrap();
@@ -569,13 +478,15 @@ async fn timeline_page_carries_run_id_and_steer_status_from_outside_page() {
     )
     .await
     .unwrap();
-    let page = db
-        .timeline_page(&session.id, Some(3), Some(1))
-        .await
+    let snapshot = db.timeline_snapshot(&session.id).await.unwrap();
+    let queued = snapshot
+        .events
+        .iter()
+        .find(|event| event.kind == "steer.queued")
         .unwrap();
-    assert_eq!(page.events[0].data["steerStatus"], "steer.applied");
-    assert_eq!(page.turns[0].run_id.as_deref(), Some("run-1"));
-    assert!(page.turns[0].end_seq.is_none());
+    assert_eq!(queued.data["steerStatus"], "steer.applied");
+    assert_eq!(snapshot.turns[0].run_id.as_deref(), Some("run-1"));
+    assert!(snapshot.turns[0].end_seq.is_none());
 }
 
 #[tokio::test]

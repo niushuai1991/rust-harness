@@ -159,10 +159,6 @@ pub struct SessionEvent {
     pub created_at: String,
 }
 
-/// Desktop timeline default and hard maximum page sizes. The durable log itself is never capped.
-pub const DEFAULT_TIMELINE_PAGE_SIZE: u16 = 80;
-pub const MAX_TIMELINE_PAGE_SIZE: u16 = 200;
-
 /// `purge_request_snapshots` 的结果：删除的事件行数与释放字节估算（按 `LENGTH(data)` 计）。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -171,31 +167,13 @@ pub struct PurgeSummary {
     pub bytes: u64,
 }
 
+/// 会话时间线的全量快照：一次返回侧聊继承边界之后的全部事件与回合元数据。
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct TurnNavigatorEntry {
-    pub event_id: String,
-    pub seq: String,
-    pub preview: String,
-    pub preview_truncated: bool,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct TurnNavigatorPage {
-    pub entries: Vec<TurnNavigatorEntry>,
-    pub older_cursor: Option<String>,
-    pub has_older: bool,
-}
-
-/// A bounded, cursor-addressable window into one session's durable event log.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct TimelinePage {
+pub struct TimelineSnapshot {
     pub session_id: String,
     pub events: Vec<SessionEvent>,
-    pub older_cursor: Option<String>,
     pub through_seq: String,
-    pub has_older: bool,
     pub turns: Vec<TimelineTurn>,
 }
 

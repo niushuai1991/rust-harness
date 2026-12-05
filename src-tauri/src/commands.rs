@@ -19,11 +19,6 @@ pub const DEFAULT_SELECTION_KEY: &str = "app.default_selection";
 fn error(e: impl std::fmt::Display) -> AppError {
     AppError::new("DESKTOP", e.to_string())
 }
-fn parse_timeline_before(before_seq: Option<&str>) -> AppResult<Option<u64>> {
-    before_seq
-        .map(|cursor| cursor.parse::<u64>().map_err(error))
-        .transpose()
-}
 
 #[tauri::command]
 #[specta::specta]
@@ -768,40 +763,14 @@ pub async fn session_events(
         .map_err(error)?;
     state.store.events(&session_id, after).await
 }
+/// 一次性返回会话时间线全量快照（侧聊边界后的全部事件与回合元数据）。
 #[tauri::command]
 #[specta::specta]
-pub async fn session_turn_navigator_page(
+pub async fn session_timeline(
     state: Backend<'_>,
     session_id: String,
-    before_seq: Option<String>,
-    limit: Option<u16>,
-) -> AppResult<TurnNavigatorPage> {
-    state
-        .store
-        .turn_navigator_page(
-            &session_id,
-            parse_timeline_before(before_seq.as_deref())?,
-            limit,
-        )
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn session_timeline_page(
-    state: Backend<'_>,
-    session_id: String,
-    before_seq: Option<String>,
-    limit: Option<u16>,
-) -> AppResult<TimelinePage> {
-    state
-        .store
-        .timeline_page(
-            &session_id,
-            parse_timeline_before(before_seq.as_deref())?,
-            limit,
-        )
-        .await
+) -> AppResult<TimelineSnapshot> {
+    state.store.timeline_snapshot(&session_id).await
 }
 
 #[tauri::command]
@@ -2038,8 +2007,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         session_restore,
         session_title_generate,
         session_events,
-        session_timeline_page,
-        session_turn_navigator_page,
+        session_timeline,
         session_turn_assistant_content,
         session_send,
         session_resume,

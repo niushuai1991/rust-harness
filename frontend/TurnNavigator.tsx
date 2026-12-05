@@ -7,18 +7,8 @@ type Props = {
   entries: TurnNavigatorEntry[];
   activeId: string | null;
   onJump: (id: string) => void;
-  onLoadOlder: () => void;
-  hasOlder: boolean;
-  loading: boolean;
 };
-export function TurnNavigator({
-  entries,
-  activeId,
-  onJump,
-  onLoadOlder,
-  hasOlder,
-  loading,
-}: Props) {
+export function TurnNavigator({ entries, activeId, onJump }: Props) {
   const list = useRef<HTMLDivElement>(null),
     [labels, setLabels] = useState<Record<string, string>>({}),
     [tip, setTip] = useState<{ entry: TurnNavigatorEntry; left: number; top: number } | null>(null);
@@ -69,19 +59,7 @@ export function TurnNavigator({
   };
   return (
     <nav className="turn-nav" aria-label="会话回合导航">
-      <div
-        ref={list}
-        className="turn-nav-list"
-        onScroll={(e) => {
-          setTip(null);
-          if (e.currentTarget.scrollTop <= 8 && hasOlder && !loading) onLoadOlder();
-        }}
-      >
-        {hasOlder && (
-          <button className="turn-nav-more" onClick={onLoadOlder} disabled={loading}>
-            {loading ? "…" : "↑"}
-          </button>
-        )}
+      <div ref={list} className="turn-nav-list" onScroll={() => setTip(null)}>
         {entries.map((entry) => (
           <button
             key={entry.eventId}

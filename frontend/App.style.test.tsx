@@ -43,7 +43,7 @@ beforeEach(() => {
           updatedAt: "2026-11-24T00:00:00Z",
         },
       ];
-    if (name === "session_timeline_page")
+    if (name === "session_timeline")
       return {
         sessionId: args.sessionId,
         events: [
@@ -56,9 +56,7 @@ beforeEach(() => {
             createdAt: "",
           },
         ],
-        olderCursor: null,
         throughSeq: "1",
-        hasOlder: false,
       };
     if (name === "approval_mode_get") return "ask";
     if (name === "session_plan_get") return false;

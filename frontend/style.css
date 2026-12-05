@@ -1432,21 +1432,6 @@ h1 {
 .mcp-connections button {
   font-size: 11px;
 }
-.timeline-page-control {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  margin: 4px 0 18px;
-}
-.timeline-page-control button {
-  font-size: 11px;
-  padding: 6px 11px;
-}
-.timeline-page-control small {
-  font-size: 10px;
-  color: var(--muted);
-}
 .provider-layout {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
@@ -5570,8 +5555,7 @@ button.run-session:hover {
 .turn-nav-list::-webkit-scrollbar {
   display: none;
 }
-.turn-nav-item,
-.turn-nav-more {
+.turn-nav-item {
   display: block;
   width: 100%;
   height: 27px;
@@ -5641,14 +5625,6 @@ button.run-session:hover {
   .turn-nav-item {
     transition: none;
   }
-}
-.turn-nav-retry {
-  position: absolute;
-  left: 12px;
-  top: 8px;
-  z-index: 11;
-  font-size: 11px;
-  padding: 5px;
 }
 .turn-nav {
   display: flex;

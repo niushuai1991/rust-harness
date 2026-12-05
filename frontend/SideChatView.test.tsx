@@ -65,17 +65,11 @@ function baseProps(overrides: Partial<Parameters<typeof SideChatView>[0]> = {}) 
     ...overrides,
   };
 }
-function page(
-  sessionId: string,
-  events: SessionEvent[] = [],
-  options: { olderCursor?: string | null; hasOlder?: boolean } = {},
-) {
+function page(sessionId: string, events: SessionEvent[] = []) {
   return {
     sessionId,
     events,
-    olderCursor: options.olderCursor ?? null,
     throughSeq: events.at(-1)?.seq ?? "0",
-    hasOlder: options.hasOlder ?? false,
   };
 }
 beforeEach(() => {
@@ -92,7 +86,7 @@ beforeEach(() => {
   mocks.command.mockReset();
   mocks.send.mockReset();
   mocks.command.mockImplementation(async (name: string, args: Record<string, unknown>) =>
-    name === "session_timeline_page" ? page(String(args.sessionId)) : [],
+    name === "session_timeline" ? page(String(args.sessionId)) : [],
   );
 });
 afterEach(cleanup);
@@ -101,7 +95,7 @@ describe("侧聊视图", () => {
   it("打开时拉取侧聊时间线并显示空白起点提示", async () => {
     render(<SideChatView {...baseProps()} />);
     expect(await screen.findByText("侧聊从空白开始")).toBeInTheDocument();
-    expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", { sessionId: "side-1" });
+    expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "side-1" });
     expect(screen.getByText(/来自「/)).toBeInTheDocument();
   });
 
@@ -175,7 +169,7 @@ describe("侧聊视图", () => {
       createdAt: "",
     };
     mocks.command.mockImplementation(async (name: string, args: Record<string, unknown>) =>
-      name === "session_timeline_page" ? page(String(args.sessionId), [turnStart]) : [],
+      name === "session_timeline" ? page(String(args.sessionId), [turnStart]) : [],
     );
     render(<SideChatView {...baseProps({ activeIds: new Set(["side-1"]) })} />);
     const input = await screen.findByLabelText("侧聊消息");
@@ -248,28 +242,11 @@ describe("侧聊视图", () => {
     expect(useSidePanel.getState().chatInitial).toBeNull();
   });
 
-  it("加载更早消息使用游标并在到达开头后提示", async () => {
-    mocks.command.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-      if (name !== "session_timeline_page") return [];
-      if (args.beforeSeq) return page("side-1", [], { olderCursor: null, hasOlder: false });
-      return page("side-1", [], { olderCursor: "50", hasOlder: true });
-    });
-    render(<SideChatView {...baseProps()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "加载更早消息" }));
-    await waitFor(() =>
-      expect(mocks.command).toHaveBeenCalledWith("session_timeline_page", {
-        sessionId: "side-1",
-        beforeSeq: "50",
-      }),
-    );
-    expect(await screen.findByText("已到侧聊开头")).toBeInTheDocument();
-  });
-
   it("侧聊回合结束事件触发补拉最新时间线", async () => {
     render(<SideChatView {...baseProps()} />);
     await waitFor(() => expect(mocks.listeners.has("session-steering-event")).toBe(true));
     const calls = mocks.command.mock.calls.filter(
-      ([name]) => name === "session_timeline_page",
+      ([name]) => name === "session_timeline",
     ).length;
     for (const handler of [...(mocks.listeners.get("session-steering-event") ?? [])])
       await act(async () =>
@@ -286,7 +263,7 @@ describe("侧聊视图", () => {
       );
     await waitFor(() =>
       expect(
-        mocks.command.mock.calls.filter(([name]) => name === "session_timeline_page").length,
+        mocks.command.mock.calls.filter(([name]) => name === "session_timeline").length,
       ).toBeGreaterThan(calls),
     );
   });
