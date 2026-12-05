@@ -15,9 +15,11 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 type Recorder = Arc<Mutex<Vec<BrowserCommand>>>;
+type SessionRecorder = Arc<Mutex<Vec<Option<String>>>>;
 
 struct RecordedBackend {
     commands: Recorder,
+    sessions: SessionRecorder,
 }
 
 #[async_trait]
@@ -29,6 +31,9 @@ impl BrowserBackend for RecordedBackend {
             ..Default::default()
         })
     }
+    fn set_active_session(&self, session_id: Option<String>) {
+        self.sessions.lock().unwrap().push(session_id);
+    }
     async fn close(&self) -> AppResult<()> {
         Ok(())
     }
@@ -36,12 +41,14 @@ impl BrowserBackend for RecordedBackend {
 
 struct RecordedFactory {
     commands: Recorder,
+    sessions: SessionRecorder,
 }
 
 impl harness_browser::BackendFactory for RecordedFactory {
     fn create(&self) -> futures::future::BoxFuture<'_, AppResult<Arc<dyn BrowserBackend>>> {
         let commands = self.commands.clone();
-        Box::pin(async move { Ok(Arc::new(RecordedBackend { commands }) as _) })
+        let sessions = self.sessions.clone();
+        Box::pin(async move { Ok(Arc::new(RecordedBackend { commands, sessions }) as _) })
     }
 }
 
@@ -110,10 +117,12 @@ async fn fixture() -> (Arc<Runtime>, harness_contracts::SessionInfo) {
 async fn browser_tools_are_registered_and_go_through_approval() {
     let (runtime, session) = fixture().await;
     let commands: Recorder = Arc::default();
+    let sessions: SessionRecorder = Arc::default();
     let _owner = harness_browser::install_with(
         runtime.clone(),
         RecordedFactory {
             commands: commands.clone(),
+            sessions: sessions.clone(),
         },
     )
     .unwrap();
@@ -180,6 +189,7 @@ async fn navigate_forward_action_maps_to_forward_command() {
         runtime.clone(),
         RecordedFactory {
             commands: commands.clone(),
+            sessions: Arc::default(),
         },
     )
     .unwrap();
@@ -222,6 +232,7 @@ async fn denied_browser_call_never_reaches_backend() {
         runtime.clone(),
         RecordedFactory {
             commands: commands.clone(),
+            sessions: Arc::default(),
         },
     )
     .unwrap();
@@ -260,4 +271,53 @@ async fn denied_browser_call_never_reaches_backend() {
                 .unwrap()
                 .contains("APPROVAL_DENIED")
     }));
+}
+
+#[tokio::test]
+async fn browser_commands_carry_active_session_for_panel_events() {
+    let (runtime, session) = fixture().await;
+    let commands: Recorder = Arc::default();
+    let sessions: SessionRecorder = Arc::default();
+    let _owner = harness_browser::install_with(
+        runtime.clone(),
+        RecordedFactory {
+            commands: commands.clone(),
+            sessions: sessions.clone(),
+        },
+    )
+    .unwrap();
+    let model = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            call(
+                "c1",
+                "browser_navigate",
+                json!({"url": "http://localhost:9/"}),
+            ),
+            ModelAnswer::default(),
+        ])),
+        requests: Mutex::new(vec![]),
+        tool_names: Mutex::new(vec![]),
+    });
+    let task = tokio::spawn(runtime.clone().run_session(
+        session.id.clone(),
+        "打开页面".into(),
+        model,
+    ));
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(r) = runtime.approvals.list().first() {
+                break r.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    runtime.approvals.resolve(&pending.id, true).unwrap();
+    task.await.unwrap().unwrap();
+    // 每次命令执行前把发起会话告知后端，供可视后端的面板联动事件按会话归属。
+    assert_eq!(
+        sessions.lock().unwrap().as_slice(),
+        [Some(session.id.clone())]
+    );
 }

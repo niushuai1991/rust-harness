@@ -7764,3 +7764,72 @@ it("受理事件不在当前页时已应用的插话仍显示状态", () => {
   expect(screen.getByText("较早的插话")).toBeVisible();
   expect(screen.getByText("已纳入上下文")).toBeVisible();
 });
+
+describe("侧面板 tab 会话隔离", () => {
+  it("模型打开的网页只挂在归属会话：切换会话隐藏，切回恢复", async () => {
+    vi.stubGlobal("isTauri", true);
+    try {
+      render(<App />);
+      await openSessionA();
+      fireEvent.click(screen.getByRole("button", { name: "侧面板" }));
+      await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
+      await emitTauriEvent("web-panel-agent-open", {
+        url: "https://a.example.com/",
+        sessionId: "a",
+      });
+      expect(useSidePanel.getState()).toMatchObject({
+        open: true,
+        view: "web",
+        webUrl: "https://a.example.com/",
+      });
+      // 切到会话 B：会话 A 的网页 tab 隐藏，视图回缺省更改。
+      await openSidebarSession(/会话 B/);
+      expect(useSidePanel.getState()).toMatchObject({
+        activeSessionId: "b",
+        view: "changes",
+        webUrl: null,
+      });
+      expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
+      // 切回会话 A：网页视图与地址整体恢复。
+      await openSidebarSession(/会话 A/);
+      expect(useSidePanel.getState()).toMatchObject({
+        activeSessionId: "a",
+        view: "web",
+        webUrl: "https://a.example.com/",
+      });
+      expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("其他会话打开浏览器只记录不弹出，切到该会话才显示", async () => {
+    vi.stubGlobal("isTauri", true);
+    try {
+      render(<App />);
+      await openSessionA();
+      fireEvent.click(screen.getByRole("button", { name: "侧面板" }));
+      await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
+      // 归属会话 B（自动化/子代理）：当前面板不被打扰，仍停留在主页视图。
+      await emitTauriEvent("web-panel-agent-open", {
+        url: "https://b.example.com/",
+        sessionId: "b",
+      });
+      expect(useSidePanel.getState()).toMatchObject({
+        open: true,
+        view: "home",
+        webUrl: null,
+      });
+      expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
+      // 切到会话 B：B 的网页 tab 与地址出现。
+      await openSidebarSession(/会话 B/);
+      expect(useSidePanel.getState()).toMatchObject({
+        activeSessionId: "b",
+        view: "web",
+        webUrl: "https://b.example.com/",
+      });
+      expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

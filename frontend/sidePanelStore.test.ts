@@ -155,3 +155,148 @@ describe("计划标签页", () => {
     expect(useSidePanel.getState().planTabId).toBeNull();
   });
 });
+
+describe("会话隔离", () => {
+  it("初始为无会话哨兵桶，setActiveSession 切换展示桶", () => {
+    useSidePanel.getState().reset();
+    expect(useSidePanel.getState().activeSessionId).toBe("");
+    useSidePanel.getState().setActiveSession("s1");
+    expect(useSidePanel.getState().activeSessionId).toBe("s1");
+    // 目标桶缺失时回缺省视图，面板开合不受切换影响。
+    useSidePanel.getState().openHome();
+    useSidePanel.getState().setActiveSession("s2");
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "changes" });
+  });
+  it("会话各自的网页、PDF、预览与计划 tab 互不可见，切回恢复", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.openWeb("https://a.example.com");
+    panel.openPdf("report.pdf");
+    panel.openPreview("src/a.ts");
+    panel.openPlanDetail("p1", "计划一");
+    panel.openChat("side-1", "s1");
+    expect(useSidePanel.getState()).toMatchObject({
+      view: "chat",
+      webUrl: "https://a.example.com",
+      pdfPath: "report.pdf",
+      previewPath: "src/a.ts",
+      planTabId: "p1",
+      chatSessionId: "side-1",
+    });
+    // 切到会话二：会话一的 tab 全部隐藏，视图回缺省。
+    useSidePanel.getState().setActiveSession("s2");
+    expect(useSidePanel.getState()).toMatchObject({
+      view: "changes",
+      webUrl: null,
+      pdfPath: null,
+      previewPath: null,
+      planTabs: [],
+      planTabId: null,
+      chatSessionId: null,
+      chatParentSessionId: null,
+    });
+    // 会话二打开自己的网页，地址与会话一互不影响。
+    useSidePanel.getState().openWeb("https://b.example.com");
+    expect(useSidePanel.getState()).toMatchObject({
+      view: "web",
+      webUrl: "https://b.example.com",
+    });
+    // 切回会话一：tab 与视图整体恢复。
+    useSidePanel.getState().setActiveSession("s1");
+    expect(useSidePanel.getState()).toMatchObject({
+      view: "chat",
+      webUrl: "https://a.example.com",
+      pdfPath: "report.pdf",
+      previewPath: "src/a.ts",
+      planTabId: "p1",
+      chatSessionId: "side-1",
+    });
+  });
+  it("openWeb 指定归属会话时只记录不弹面板", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.setActiveSession("s2");
+    panel.close();
+    panel.openWeb("https://x.example.com", "s1");
+    // 非当前会话：只写归属桶，面板保持关闭、当前视图不变。
+    expect(useSidePanel.getState()).toMatchObject({ open: false, view: "changes", webUrl: null });
+    expect(useSidePanel.getState().sessionTabs.s1).toMatchObject({
+      view: "web",
+      webUrl: "https://x.example.com",
+    });
+    useSidePanel.getState().setActiveSession("s1");
+    expect(useSidePanel.getState()).toMatchObject({ view: "web", webUrl: "https://x.example.com" });
+  });
+  it("updateWebUrl 与计划 tab 操作都归属当前会话的桶", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.openWeb("https://a.example.com");
+    panel.openPlanDetail("p1");
+    panel.setActiveSession("s2");
+    panel.updateWebUrl("https://late.example.com");
+    panel.openPlanDetail("p2");
+    panel.setPlanTabTitle("p2", "计划二");
+    expect(useSidePanel.getState()).toMatchObject({
+      webUrl: "https://late.example.com",
+      planTabId: "p2",
+    });
+    expect(useSidePanel.getState().planTabs).toEqual([{ sessionId: "p2", title: "计划二" }]);
+    useSidePanel.getState().setActiveSession("s1");
+    expect(useSidePanel.getState()).toMatchObject({
+      webUrl: "https://a.example.com",
+      planTabId: "p1",
+    });
+    expect(useSidePanel.getState().planTabs).toEqual([{ sessionId: "p1", title: "计划" }]);
+  });
+  it("close 只关面板，会话桶保留；reset 全部还原", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.openWeb("https://a.example.com");
+    panel.setActiveSession("s2");
+    panel.openPreview("b.ts");
+    panel.close();
+    expect(useSidePanel.getState().open).toBe(false);
+    panel.setActiveSession("s1");
+    panel.openHome();
+    expect(useSidePanel.getState()).toMatchObject({ open: true, view: "home" });
+    expect(useSidePanel.getState().webUrl).toBe("https://a.example.com");
+    useSidePanel.getState().reset();
+    expect(useSidePanel.getState()).toMatchObject({
+      open: false,
+      activeSessionId: "",
+      view: "changes",
+      webUrl: null,
+    });
+    expect(useSidePanel.getState().sessionTabs).toEqual({});
+  });
+  it("forgetSessions 清理被删会话的桶与桶内引用", () => {
+    useSidePanel.getState().reset();
+    const panel = useSidePanel.getState();
+    panel.setActiveSession("s1");
+    panel.openWeb("https://a.example.com");
+    panel.openChat("side-1", "s1");
+    panel.setChatDraft("side-1", "草稿");
+    panel.openPlanDetail("p3");
+    panel.setActiveSession("s2");
+    panel.openPreview("b.ts");
+    // 当前会话 s2 打开过指向 s3 的计划 tab；删除 s1（当前桶）、s3（被引用）、side-1（侧聊会话）。
+    panel.openPlanDetail("s3");
+    panel.forgetSessions(["s1", "s3", "side-1"]);
+    const state = useSidePanel.getState();
+    expect(state.sessionTabs.s1).toBeUndefined();
+    expect(state.sessionTabs.s2).toMatchObject({ previewPath: "b.ts", planTabId: null });
+    expect(state.sessionTabs.s2.planTabs.map((t) => t.sessionId)).toEqual([]);
+    expect(state.chatDrafts).toEqual({});
+    // 当前桶未被删除：视图保留（计划索引），被清掉的只有引用数据。
+    expect(state).toMatchObject({
+      view: "plans",
+      planTabId: null,
+      webUrl: null,
+      chatSessionId: null,
+    });
+  });
+});

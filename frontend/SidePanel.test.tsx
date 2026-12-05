@@ -201,14 +201,48 @@ it("本地 PDF 在右侧独立视图显示并可切换回来", async () => {
   expect(await screen.findByText("PDF 视图 D:/reports/a.pdf")).toBeInTheDocument();
 });
 
-it("切换会话不会让相对 PDF 预览指向另一个会话的文件", async () => {
+it("切换会话后上一个会话的 PDF tab 隐藏，切回恢复", async () => {
   const { rerender } = render(<SidePanel workspaceId="w" currentSessionId="a" />);
-  act(() => useSidePanel.getState().openPdf("output/report.pdf"));
+  act(() => {
+    useSidePanel.getState().setActiveSession("a");
+    useSidePanel.getState().openPdf("output/report.pdf");
+  });
   expect(await screen.findByText("PDF 会话 a")).toBeInTheDocument();
+  act(() => useSidePanel.getState().setActiveSession("b"));
   rerender(<SidePanel workspaceId="w" currentSessionId="b" />);
-  expect(screen.getByText("PDF 会话 a")).toBeInTheDocument();
-  act(() => useSidePanel.getState().openPdf("output/report.pdf"));
-  expect(await screen.findByText("PDF 会话 b")).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "PDF" })).not.toBeInTheDocument();
+  act(() => useSidePanel.getState().setActiveSession("a"));
+  rerender(<SidePanel workspaceId="w" currentSessionId="a" />);
+  expect(screen.getByRole("tab", { name: "PDF" })).toBeInTheDocument();
+});
+
+it("网页、PDF 与侧聊 tab 随会话隔离：切换隐藏、切回恢复", async () => {
+  const { rerender } = render(
+    <SidePanel workspaceId="w" currentSessionId="a" sideChat={sideChatProps} />,
+  );
+  act(() => {
+    useSidePanel.getState().setActiveSession("a");
+    useSidePanel.getState().openWeb("https://a.example.com/");
+    useSidePanel.getState().openPdf("D:/a.pdf");
+    useSidePanel.getState().openChat("side-a", "a");
+  });
+  expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "PDF" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "侧聊" })).toBeInTheDocument();
+  // 切到会话 b：会话 a 的 tab 全部隐藏，视图回缺省更改。
+  act(() => useSidePanel.getState().setActiveSession("b"));
+  rerender(<SidePanel workspaceId="w" currentSessionId="b" sideChat={sideChatProps} />);
+  expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "PDF" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "侧聊" })).not.toBeInTheDocument();
+  expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+  // 切回会话 a：tab 与视图整体恢复。
+  act(() => useSidePanel.getState().setActiveSession("a"));
+  rerender(<SidePanel workspaceId="w" currentSessionId="a" sideChat={sideChatProps} />);
+  expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "PDF" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "侧聊" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("侧聊视图 side-a / a")).toBeVisible();
 });
 
 describe("侧聊抽屉", () => {
