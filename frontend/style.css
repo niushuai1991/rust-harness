@@ -802,6 +802,10 @@ h1 {
   appearance: none;
   background: transparent;
   margin: 0;
+  /* 隔离全局 input 样式：保留边框或内边距时，thumb 行程按缩小的内容盒计算，与轨道填充、刻度点错位。 */
+  border: 0;
+  padding: 0;
+  border-radius: 0;
 }
 .me-slider::-webkit-slider-runnable-track {
   background: transparent;
@@ -810,6 +814,8 @@ h1 {
 .me-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
+  /* 伪元素不受全局 border-box 规则约束，显式声明保证 16px 为含边框总宽，行程端点与刻度点一致。 */
+  box-sizing: border-box;
   width: 16px;
   height: 16px;
   margin-top: 1px;
@@ -823,6 +829,7 @@ h1 {
   height: 18px;
 }
 .me-slider::-moz-range-thumb {
+  box-sizing: border-box;
   width: 16px;
   height: 16px;
   border-radius: 50%;
