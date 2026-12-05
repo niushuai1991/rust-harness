@@ -7327,6 +7327,23 @@ describe("运行中插话", () => {
     expect(screen.getByRole("button", { name: "取消生成" })).toBeInTheDocument();
     await act(async () => release());
   });
+  it("运行中空输入隐藏发送按钮，输入后展开恢复发送", async () => {
+    let release!: () => void;
+    mocks.send.mockImplementation(async () => new Promise<void>((resolve) => (release = resolve)));
+    await renderOpenA();
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "开始" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await screen.findByRole("button", { name: "取消生成" });
+    // 发送后输入清空：运行中空输入时发送按钮隐藏而非置灰，中断按钮保留。
+    expect(screen.queryByRole("button", { name: "发送消息" })).toBeNull();
+    // 输入内容后按钮重新出现且可发送。
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "补充要求" } });
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeEnabled();
+    // 再次清空后按钮再次隐藏。
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "" } });
+    expect(screen.queryByRole("button", { name: "发送消息" })).toBeNull();
+    await act(async () => release());
+  });
 });
 
 describe("插话时间线", () => {
