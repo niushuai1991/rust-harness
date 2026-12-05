@@ -220,6 +220,7 @@ export function McpEditor({
           <label>
             导入服务器 JSON
             <textarea
+              spellCheck={false}
               value={raw}
               onChange={(e) => {
                 setRaw(e.target.value);

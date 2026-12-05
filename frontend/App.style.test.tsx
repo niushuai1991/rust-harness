@@ -52,7 +52,7 @@ beforeEach(() => {
             sessionId: args.sessionId,
             seq: "1",
             kind: "assistant.message",
-            data: { content: "内容 a" },
+            data: { content: "内容 a\n\n```js\nconst answer = 42;\n```" },
             createdAt: "",
           },
         ],
@@ -213,4 +213,56 @@ it("实际样式下运行中空输入发送按钮折叠隐藏，输入后展开"
   expect(sendButton).not.toHaveClass("send-collapsed");
   expect(sendButton.getAttribute("aria-hidden")).toBeNull();
   await act(async () => release());
+});
+
+// jsdom 的 getComputedStyle 不解析 auto 继承（user-select）与继承属性（cursor）：
+// 元素未被规则命中时返回空串，等价于 Chromium 的 auto 语义。这里沿祖先链取最近的
+// 非空声明来模拟真实判定：user-select 最近声明为 text/all 则可选，none 则不可选；
+// cursor 最近声明即显示的光标。
+function nearestComputedStyle(element: Element, property: "userSelect" | "cursor"): string {
+  let node: Element | null = element;
+  while (node) {
+    const value = getComputedStyle(node)[property];
+    if (value) return value;
+    node = node.parentElement;
+  }
+  return "";
+}
+const selectable = (element: Element) =>
+  ["text", "all"].includes(nearestComputedStyle(element, "userSelect"));
+
+it("实际样式下界面文字默认不可选且显示箭头光标", async () => {
+  render(<App />);
+  const row = (await screen.findByText("会话 A")).closest("button")!;
+  const label = row.querySelector("span")!;
+  // 全局默认：body 不可选、箭头光标，侧栏会话标题与按钮文字沿祖先链保持不可选。
+  expect(getComputedStyle(document.body).userSelect).toBe("none");
+  expect(getComputedStyle(document.body).cursor).toBe("default");
+  expect(selectable(label)).toBe(false);
+  // 会话行是按钮，保留手型光标这一既有交互语义；纯文字组头显示箭头。
+  expect(nearestComputedStyle(label, "cursor")).toBe("pointer");
+  const sectionHead = document.querySelector(".section-label span")!;
+  expect(sectionHead).not.toBeNull();
+  expect(selectable(sectionHead)).toBe(false);
+  expect(nearestComputedStyle(sectionHead, "cursor")).toBe("default");
+  expect(selectable(screen.getByRole("button", { name: "新建聊天" }))).toBe(false);
+});
+
+it("实际样式下正文、代码块与输入框可选中", async () => {
+  render(<App />);
+  fireEvent.click((await screen.findByText("会话 A")).closest("button")!);
+  await screen.findByText("内容 a");
+  // 助手正文与代码块是内容：可拖选；代码块头部语言标签保持不可选。
+  const prose = screen.getByText("内容 a").closest(".prose")!;
+  expect(selectable(prose)).toBe(true);
+  const code = document.querySelector(".markdown-code-block pre");
+  expect(code).not.toBeNull();
+  expect(selectable(code!)).toBe(true);
+  expect(selectable(document.querySelector(".markdown-code-header span")!)).toBe(false);
+  // 输入框始终可选且显示文本光标，并关闭拼写检查红波浪线。
+  const textarea = screen.getByLabelText("消息") as HTMLTextAreaElement;
+  // jsdom 不反射 spellcheck IDL 属性，断言渲染出的 DOM 属性。
+  expect(textarea.getAttribute("spellcheck")).toBe("false");
+  expect(getComputedStyle(textarea).userSelect).toBe("text");
+  expect(getComputedStyle(textarea).cursor).toBe("text");
 });

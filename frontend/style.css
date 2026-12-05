@@ -23,6 +23,84 @@
 body {
   margin: 0;
 }
+/* 原生文本选择策略：界面文字默认不可选（箭头光标），只有内容恢复可选。
+   判定标准见 docs/specs/desktop-native-feel.md：模型/工具产出、文件内容、
+   用户输入与报错可选；导航、标签、按钮与配置项名称不可选。 */
+body {
+  user-select: none;
+  cursor: default;
+}
+/* 输入控件始终可选且显示文本光标。 */
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text;
+  cursor: text;
+}
+/* 控件兜底：夹在可选内容区里的按钮与折叠标题不参与拖选。 */
+button,
+summary {
+  user-select: none;
+}
+/* 内容区里的界面小块显式关选：代码块头部（语言标签与复制按钮）。 */
+.markdown-code-header {
+  user-select: none;
+}
+/* 链接与图标不作为拖拽源拖出窗口。 */
+a,
+img,
+svg {
+  -webkit-user-drag: none;
+}
+/* 内容白名单：恢复选择。cursor: auto 让文字上显示 I 形光标、空白处箭头、链接手型。 */
+.message-body,
+.proc-note,
+.turn-status,
+.model-note,
+.inline-error,
+.tool-card pre,
+.tcard-body,
+.file-edit-log,
+.tool-diff,
+.shell-detail,
+.shell-command-text,
+.zc-body,
+.zc-plan-preview,
+.ask-options,
+.ask-popover,
+.approval-prompt,
+.plugin-cards,
+.markdown-code-block pre,
+.diff-body,
+.diff-note,
+.diff-file-heading,
+.preview-body,
+.preview-text,
+.preview-head,
+.plans-panel,
+.plan-entry,
+.plan-history,
+.side-chat-error,
+.composer-todo-panel,
+.composer-jobs-panel,
+.task-popover,
+.turn-nav-tooltip,
+code,
+.settings-path-note,
+.settings-key-note,
+.settings-local-note,
+.settings-example-copy,
+.memory-preview,
+.memory-editor-path,
+.memory-entry-row {
+  user-select: text;
+  cursor: auto;
+}
+/* 通用工具类：新增内容区域直接加 .selectable 恢复可选。 */
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
 button,
 input,
 textarea,

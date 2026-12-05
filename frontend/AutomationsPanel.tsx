@@ -368,6 +368,7 @@ export function AutomationsPanel({
           <label>
             任务内容
             <textarea
+              spellCheck={false}
               value={draft.prompt}
               onChange={(e) => setDraft((d) => ({ ...d, prompt: e.target.value }))}
               placeholder="到期时要执行什么，将作为消息发送到目标会话…"

@@ -92,6 +92,7 @@ export function QuestionCard({
             <textarea
               className="ask-textarea"
               aria-label="自定义答复"
+              spellCheck={false}
               placeholder="输入答复文本…"
               autoFocus
               value={freeText}
