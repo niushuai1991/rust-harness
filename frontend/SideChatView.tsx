@@ -389,6 +389,7 @@ export function SideChatView({
         <textarea
           aria-label="侧聊消息"
           autoFocus
+          spellCheck={false}
           value={draft}
           placeholder={
             modelId ? "在侧聊中提问…（Enter 发送，Shift+Enter 换行）" : "模型未就绪，暂不能发送"

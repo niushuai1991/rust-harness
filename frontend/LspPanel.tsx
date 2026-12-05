@@ -172,6 +172,7 @@ export function LspPanel({ workspaceId }: { workspaceId: string }) {
             初始化选项（JSON）
             <textarea
               aria-label="初始化选项"
+              spellCheck={false}
               value={draft.options}
               onChange={(e) => setDraft({ ...draft, options: e.target.value })}
             />
@@ -187,6 +188,7 @@ export function LspPanel({ workspaceId }: { workspaceId: string }) {
         <textarea
           aria-label="服务器配置"
           rows={14}
+          spellCheck={false}
           value={jsonText}
           onChange={(e) => setJsonText(e.target.value)}
         />

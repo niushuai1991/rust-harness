@@ -98,6 +98,7 @@ export function ComposerInput({
       <textarea
         aria-label="消息"
         ref={textareaRef}
+        spellCheck={false}
         placeholder={
           sessionCreating
             ? "正在准备会话…"
