@@ -191,12 +191,14 @@ function SteeringTurn({
   running,
   failed = false,
   steerStatuses,
+  copyRange = true,
   ...extras
 }: {
   events: SessionEvent[];
   turn?: TimelineTurn;
   running: boolean;
   failed?: boolean;
+  copyRange?: boolean;
 } & EventCardExtras) {
   const queued = new Set(
     events.filter((e) => e.kind === "steer.queued").map((e) => String(e.data.id)),
@@ -287,7 +289,7 @@ function SteeringTurn({
           copyEnabled
           copyText={copyText}
           copyTurn={
-            turn?.endSeq
+            copyRange && turn?.endSeq
               ? { sessionId: event.sessionId, startSeq: turn.startSeq, endSeq: turn.endSeq }
               : undefined
           }
@@ -304,10 +306,13 @@ function SteeringTurn({
 function CompletedTurn({
   events,
   turn,
+  copyRange = true,
   ...extras
-}: { events: SessionEvent[]; turn?: TimelineTurn } & EventCardExtras) {
+}: { events: SessionEvent[]; turn?: TimelineTurn; copyRange?: boolean } & EventCardExtras) {
   if (events.some((event) => event.kind === "steer.queued"))
-    return <SteeringTurn events={events} turn={turn} running={false} {...extras} />;
+    return (
+      <SteeringTurn events={events} turn={turn} running={false} copyRange={copyRange} {...extras} />
+    );
   const finalIndex = turn
     ? events.findIndex((e) => e.id === turn.finalMessageId)
     : events.map((e) => e.kind).lastIndexOf("assistant.message");
@@ -346,7 +351,7 @@ function CompletedTurn({
           copyEnabled
           copyText={copyText}
           copyTurn={
-            turn?.endSeq
+            copyRange && turn?.endSeq
               ? { sessionId: final.sessionId, startSeq: turn.startSeq, endSeq: turn.endSeq }
               : undefined
           }
@@ -373,6 +378,107 @@ function OpenTurnSection({ events, ...extras }: { events: SessionEvent[] } & Eve
       {rest.length > 0 && <ProcessGroup events={rest} running hideCopy {...extras} />}
     </Fragment>
   );
+}
+const TOKEN_USAGE_UNAVAILABLE = "TOKEN_USAGE_UNAVAILABLE";
+function eventErrorCode(event: SessionEvent) {
+  const error = event.data.error;
+  return error && typeof error === "object" && !Array.isArray(error)
+    ? (error as Record<string, unknown>).code
+    : undefined;
+}
+function isTokenUsageUnavailable(event: SessionEvent) {
+  return (
+    (event.kind === "assistant.attempt" || event.kind === "turn.end") &&
+    eventErrorCode(event) === TOKEN_USAGE_UNAVAILABLE
+  );
+}
+function isTokenUsageUnavailableTurn(events: SessionEvent[]) {
+  const end = events.at(-1);
+  if (end?.kind === "turn.end" && typeof eventErrorCode(end) === "string")
+    return eventErrorCode(end) === TOKEN_USAGE_UNAVAILABLE;
+  const lastAttempt = events.filter((event) => event.kind === "assistant.attempt").at(-1);
+  return lastAttempt ? isTokenUsageUnavailable(lastAttempt) : false;
+}
+function nextTurnBoundary(events: SessionEvent[], after: number) {
+  for (let index = after + 1; index < events.length; index++)
+    if (events[index].kind === "turn.start" || events[index].kind === "turn.end")
+      return { event: events[index], index };
+  return null;
+}
+// 继续回合通过 resumesEndSeq 和原 messageId 与前一回合关联。TOKEN_USAGE_UNAVAILABLE
+// 回合一旦被继续，就将关联回合呈现为同一回复单元；仅隐藏已被替代的错误及回合边界，不改动事件日志。
+function resumedTokenUsageTurn(events: SessionEvent[], startIndex: number, endIndex: number) {
+  const firstStart = events[startIndex];
+  const initialRun = events.slice(startIndex, endIndex + 1);
+  const messageId =
+    typeof firstStart.data.messageId === "string" && firstStart.data.messageId
+      ? firstStart.data.messageId
+      : `legacy-resume:${firstStart.id}`;
+  if (
+    events[endIndex]?.kind !== "turn.end" ||
+    events[endIndex].data.status !== "error" ||
+    !isTokenUsageUnavailableTurn(initialRun)
+  )
+    return null;
+  const hiddenAttempts = new Set<string>();
+  let currentStartIndex = startIndex,
+    currentEndIndex = endIndex,
+    groupEndIndex = endIndex,
+    running = false,
+    linked = false;
+  while (true) {
+    const previousRun = events.slice(currentStartIndex, currentEndIndex + 1);
+    const previousEnd = events[currentEndIndex];
+    const next = nextTurnBoundary(events, currentEndIndex);
+    if (
+      !next ||
+      next.event.kind !== "turn.start" ||
+      !["error", "cancelled", "interrupted"].includes(String(previousEnd.data.status)) ||
+      String(next.event.data.resumesEndSeq ?? "") !== previousEnd.seq ||
+      next.event.data.messageId !== messageId
+    )
+      break;
+    if (isTokenUsageUnavailableTurn(previousRun))
+      for (const attempt of previousRun)
+        if (attempt.kind === "assistant.attempt" && isTokenUsageUnavailable(attempt))
+          hiddenAttempts.add(attempt.id);
+    linked = true;
+    currentStartIndex = next.index;
+    const following = nextTurnBoundary(events, currentStartIndex);
+    if (!following || following.event.kind === "turn.start") {
+      groupEndIndex = following ? following.index - 1 : events.length - 1;
+      running = true;
+      break;
+    }
+    currentEndIndex = following.index;
+    groupEndIndex = currentEndIndex;
+  }
+  if (!linked) return null;
+  const finalEnd = running ? undefined : events[groupEndIndex];
+  const mergedEvents = events
+    .slice(startIndex, groupEndIndex + 1)
+    .filter(
+      (event) =>
+        !hiddenAttempts.has(event.id) &&
+        (event.kind !== "turn.start" || event.id === firstStart.id) &&
+        (event.kind !== "turn.end" || (!running && event.id === finalEnd?.id)),
+    );
+  const finalMessageId =
+    mergedEvents.filter((event) => event.kind === "assistant.message").at(-1)?.id ?? null;
+  const turn: TimelineTurn = {
+    startSeq: firstStart.seq,
+    runId: typeof firstStart.data.runId === "string" ? firstStart.data.runId : null,
+    endSeq: finalEnd?.seq ?? null,
+    status: finalEnd ? String(finalEnd.data.status) : null,
+    finalMessageId,
+  };
+  return {
+    endIndex: groupEndIndex,
+    events: mergedEvents,
+    running,
+    status: turn.status,
+    turn,
+  };
 }
 export function ConversationEvents({
   events,
@@ -442,6 +548,40 @@ export function ConversationEvents({
     }
     if (event.kind === "turn.end" && start >= 0) {
       flushLoose();
+      const resumed = resumedTokenUsageTurn(events, start, index);
+      if (resumed) {
+        cards.push(
+          resumed.running ? (
+            <OpenTurnSection
+              key={`resumed-${events[start].id}`}
+              events={resumed.events}
+              {...extras}
+            />
+          ) : resumed.status === "completed" ? (
+            <CompletedTurn
+              key={`resumed-${events[start].id}`}
+              events={resumed.events}
+              turn={resumed.turn}
+              copyRange={false}
+              {...extras}
+            />
+          ) : resumed.events.some((item) => item.kind === "steer.queued") ? (
+            <SteeringTurn
+              key={`resumed-${events[start].id}`}
+              events={resumed.events}
+              turn={resumed.turn}
+              running={false}
+              failed
+              {...extras}
+            />
+          ) : (
+            <EventList key={`resumed-${events[start].id}`} events={resumed.events} {...extras} />
+          ),
+        );
+        start = -1;
+        index = resumed.endIndex;
+        continue;
+      }
       const turn = events.slice(start, index + 1);
       let meta = turns.find((item) => item.startSeq === turn[0].seq);
       if (meta && !meta.endSeq)

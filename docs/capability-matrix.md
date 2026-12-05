@@ -11,7 +11,7 @@
 |DeepSeek/智谱双供应商与Chat/Responses/Anthropic|已实现并接线|六条固定路由、三协议本地HTTP/SSE工具审批及重启回放、复制兼容与凭据隔离；两供应商六条真实连接及 Agent 工具链路已通过；模型设置两级结构、智谱 Coding Plan 额度卡、模型选择交互的桌面 UI 与真实模型/额度抽查待用户，见[模型设置规范](specs/model-settings.md)、[Coding Plan 额度规范](specs/coding-plan-usage.md)、[模型选择规范](specs/model-selection.md)|
 |ChatGPT 账号供应商（浏览器 OAuth 登录、token 自动刷新与吊销、ChatGPT 后端 Responses 变体、CLI login/logout 与桌面登录卡片）|已实现并接线|OAuth 模块 16 项单测与 6 项 mock issuer e2e（回调保存/state 校验/取消/刷新轮换/永久失败）通过；真实抽查通过：Chrome 授权登录、`login status`、gpt-5.6-luna 真实流式回合、effort 档位、工具闭环（write→审批→read）、桌面已登录状态两端共享。已知缺口：内置模型目录为 codex 全量列表，free 套餐仅部分模型可用（其余 400），待按账号从 /models 过滤；国内访问需代理（CLI 走 HTTPS_PROXY 环境变量，桌面走供应商代理字段）|
 |SQLite WAL、游标、恢复、FTS、JSONL、附件/spill|已实现并验证|持久顺序、未知结果结算、导入事务；schema2备份迁移、回滚和重试；附件导入、会话隔离、分块读取、下载与重启回归|
-|回合回复呈现|已实现并验证|完成回合过程默认折叠，轮尾复制按顺序合并助手正文；用户消息、异常回合和回合外事件不显示复制按钮；跨页回合按需读取整轮正文，前端回归覆盖状态切换、跨页及异常处理；桌面 UI 抽查待用户，见[回合回复呈现规范](specs/turn-reply-presentation.md)|
+|回合回复呈现|已实现并验证|完成回合过程默认折叠，轮尾复制按顺序合并助手正文；用户消息、异常回合和回合外事件不显示复制按钮；`TOKEN_USAGE_UNAVAILABLE` 异常回合经 `resumesEndSeq` 与 `messageId` 关联继续后合并呈现，只隐藏已被继续的旧错误，事件日志保留不变；前端回归覆盖未继续、运行中、继续完成、关联不匹配、旧回合标识兼容和整轮复制；前端 746 项测试与生产构建、改动文件格式检查通过；桌面 UI 抽查待用户，见[回合回复呈现规范](specs/turn-reply-presentation.md)|
 |会话时间线全量加载|已实现并验证|桌面时间线改为 `session_timeline` 全量快照：打开会话或侧聊时一次性返回侧聊边界后的全部事件与回合元数据，无游标、无页大小限制，聊天区直接显示完整历史；回合导航目录由已加载事件派生，不再有独立目录接口；计划面板「演变历史」改读 `session_events` 全量事件并过滤状态记录，取消 3 页上限。非活动会话仍按最多 4 个会话的 LRU 释放，主会话与抽屉中打开的侧聊固定不淘汰。storage 全量快照/侧聊边界/回合元数据/插话状态结算、Zustand 快照合并与实时追加、App/SideChat 全量加载竞态均有回归覆盖；超长会话一次性载入的内存与首屏耗时随历史线性增长（用户取舍），虚拟列表与摘要化未实现|
 |原项目/执行副本分离与人工同步|已实现|冲突、预览hash、ignore、链接、Git独立副本回归；桌面右侧面板行级diff审阅与文件预览已实现（见[右侧面板规范](specs/side-panel.md)），UI抽查待用户|
 |Windows受限token/Low IL/ACL/Job/stdio|已实现|真实Windows内部允许、外部拒绝、取消子树和split生命周期测试|
