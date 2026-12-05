@@ -740,14 +740,15 @@ export default function App() {
   const draftBucketKey = `${draftWorkspaceId}`;
   // composer 当前编辑值：草稿态读当前落点桶，会话态读 text；写入按态分发到对应存储。
   const composerText = drafting ? (draftBuckets[draftBucketKey] ?? "") : text;
-  const canResume =
-    !!sessionId &&
-    !isRunning &&
-    !!resumeEnd &&
-    !composerText.trim() &&
-    !attachments.length &&
-    !quotes.length &&
-    !currentQuestion;
+  // composer 是否有可发送内容：正文、附件、引用或草稿附件任一非空。
+  const hasSendPayload =
+    !!composerText.trim() ||
+    attachments.length > 0 ||
+    quotes.length > 0 ||
+    draftAttachments.length > 0;
+  const canResume = !!sessionId && !isRunning && !!resumeEnd && !hasSendPayload && !currentQuestion;
+  // 运行中且无可发送内容时发送按钮折叠隐藏（而非置灰）；提问挂起与继续任务形态保持常显。
+  const sendCollapsed = isRunning && !currentQuestion && !hasSendPayload;
   function setComposerText(value: string) {
     if (drafting) setDraftBuckets((old) => ({ ...old, [draftBucketKey]: value }));
     else setText(value);
@@ -3047,19 +3048,17 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    className="send"
+                    className={`send${sendCollapsed ? " send-collapsed" : ""}`}
                     type="submit"
                     aria-label={canResume ? "继续任务" : "发送消息"}
                     title={canResume ? "继续任务" : undefined}
+                    aria-hidden={sendCollapsed || undefined}
+                    tabIndex={sendCollapsed ? -1 : undefined}
                     disabled={
                       sessionCreating ||
                       importing ||
                       planState.busy ||
-                      (!canResume &&
-                        !composerText.trim() &&
-                        !attachments.length &&
-                        !quotes.length &&
-                        !draftAttachments.length) ||
+                      (!canResume && !hasSendPayload) ||
                       (!sessionId && (!drafting || draftWorkspaceId === null)) ||
                       (!modelId && !/^\/plan\s*$/.test(composerText.trim()))
                     }

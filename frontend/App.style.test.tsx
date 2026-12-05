@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import App from "./App";
 import "./style.css";
 import { useChat } from "./store";
 import { useSidePanel } from "./sidePanelStore";
 
-const mocks = vi.hoisted(() => ({ command: vi.fn() }));
+const mocks = vi.hoisted(() => ({ command: vi.fn(), send: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("./api", () => ({
   desktop: () => true,
   command: mocks.command,
-  send: vi.fn(),
+  send: mocks.send,
   resume: vi.fn(),
   errorText: (error: unknown) => String(error),
 }));
@@ -21,6 +21,7 @@ beforeEach(() => {
   useChat.setState({ events: {}, streams: {}, statuses: {}, timelines: {}, timelineLru: [] });
   useSidePanel.getState().reset();
   mocks.command.mockReset();
+  mocks.send.mockReset();
   mocks.command.mockImplementation(async (name: string, args: any) => {
     if (name === "workspace_list")
       return [
@@ -151,4 +152,65 @@ it("实际样式下输入框加号、后台任务、子代理图标同组靠左�
   expect(right!.querySelector(".usage-ring-wrap")).not.toBeNull();
   expect(getComputedStyle(right!).marginLeft).toBe("auto");
   expect(getComputedStyle(bottom).flexWrap).toBe("wrap");
+});
+
+it("实际样式下运行中空输入发送按钮折叠隐藏，输入后展开", async () => {
+  let release!: () => void;
+  mocks.send.mockImplementation(async () => new Promise<void>((resolve) => (release = resolve)));
+  const original = mocks.command.getMockImplementation()!;
+  mocks.command.mockImplementation(async (name: string, args: any) => {
+    if (name === "model_list")
+      return [
+        {
+          id: "m",
+          name: "测试模型",
+          compatibility: "standard",
+          providerId: "custom",
+          apiMode: "chatCompletions",
+          maxOutputTokens: null,
+          baseUrl: "https://example.test",
+          model: "m",
+          credentialRef: "",
+          efforts: ["low", "high"],
+          effort: null,
+          enabled: true,
+          builtin: false,
+        },
+      ];
+    if (name === "provider_list")
+      return [
+        {
+          id: "custom",
+          name: "自定义供应商",
+          builtin: false,
+          compatibility: "standard",
+          endpoints: [{ apiMode: "chatCompletions", baseUrl: "https://example.test" }],
+          defaultModel: "m",
+          credentialRef: "",
+          enabled: true,
+          builtinModels: [],
+          disabledModels: [],
+        },
+      ];
+    return original(name, args);
+  });
+  render(<App />);
+  fireEvent.click((await screen.findByText("会话 A")).closest("button")!);
+  await screen.findByText("内容 a");
+  fireEvent.change(screen.getByLabelText("消息"), { target: { value: "开始" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+  const cancel = await screen.findByRole("button", { name: "取消生成" });
+  const controls = cancel.closest<HTMLElement>(".send-controls")!;
+  const sendButton = controls.querySelector<HTMLElement>("button[aria-label='发送消息']")!;
+  expect(sendButton).not.toBeNull();
+  // 空输入时折叠隐藏：宽度收为 0（类与 transition 生效）、透明、不可交互，并退出无障碍树。
+  expect(sendButton).toHaveClass("send-collapsed");
+  expect(getComputedStyle(sendButton).opacity).toBe("0");
+  expect(sendButton.getAttribute("aria-hidden")).toBe("true");
+  expect(sendButton.getAttribute("tabindex")).toBe("-1");
+  // 输入内容后展开：恢复按钮形态并重新进入无障碍树。
+  fireEvent.change(screen.getByLabelText("消息"), { target: { value: "补充要求" } });
+  expect(sendButton).not.toHaveClass("send-collapsed");
+  expect(sendButton.getAttribute("aria-hidden")).toBeNull();
+  await act(async () => release());
 });
