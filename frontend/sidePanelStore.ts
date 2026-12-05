@@ -201,15 +201,16 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
     return current.text;
   },
   // 关闭侧聊视图：丢弃当前会话桶的绑定，其他视图与已输入草稿保留。
+  // chatInitial 是顶层状态（不属于会话桶），清空动作在 patchTab 之外写顶层字段。
   closeChat: () =>
-    set((s) =>
-      patchTab(s, s.activeSessionId, {
+    set((s) => ({
+      chatInitial: null,
+      ...patchTab(s, s.activeSessionId, {
         chatSessionId: null,
         chatParentSessionId: null,
-        chatInitial: null,
         view: s.view === "chat" ? "changes" : s.view,
       }),
-    ),
+    })),
   setView: (view) => set((s) => patchTab(s, s.activeSessionId, { view })),
   // 网页面板导航完成后同步实际地址（地址栏与「网页」tab 存在性），归属当前会话。
   updateWebUrl: (url) => set((s) => patchTab(s, s.activeSessionId, { webUrl: url })),
