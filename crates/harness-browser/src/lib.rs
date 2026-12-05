@@ -70,6 +70,7 @@ impl ManagerState {
     async fn run(
         &self,
         command: BrowserCommand,
+        session_id: &str,
         cancel: CancellationToken,
     ) -> AppResult<CommandOutcome> {
         let mut slot = self.slot.lock().await;
@@ -77,6 +78,8 @@ impl ManagerState {
             *slot = Some(self.factory.create().await?);
         }
         let backend = slot.as_ref().expect("backend ensured");
+        // 命令串行执行：先把发起会话告知后端（可视后端的面板联动事件归属用）。
+        backend.set_active_session(Some(session_id.to_string()));
         *self.idle_at.lock().unwrap() = Some(Instant::now());
         let work = backend.execute(command);
         tokio::pin!(work);
@@ -301,12 +304,12 @@ impl ExternalTool for Tool {
 
     async fn execute(
         &self,
-        _context: ToolContext,
+        context: ToolContext,
         args: Value,
         cancel: CancellationToken,
     ) -> AppResult<ToolResult> {
         let command = build_command(&self.name, &args)?;
-        let outcome = self.state.run(command, cancel).await?;
+        let outcome = self.state.run(command, &context.session_id, cancel).await?;
         Ok(ToolResult {
             structured_content: None,
             content: serde_json::to_string(&outcome)

@@ -530,17 +530,29 @@ export default function App() {
     setImporting(false);
     setDraftAttachments([]);
   }, [sessionId, workspaceId]);
-  // 切换工作区时重置右侧面板（预览路径与视图归属工作区，避免串状态）。
+  // 切换工作区只关面板：tab 状态按会话分桶保留，切回原会话时恢复。
   useEffect(() => {
-    useSidePanel.getState().reset();
+    useSidePanel.getState().close();
   }, [workspaceId]);
-  // 模型在内嵌浏览器打开页面时自动弹出右侧「网页」视图。
+  // 会话切换同步面板展示桶：网页/计划/PDF/侧聊等 tab 随会话隔离显示与恢复。
+  useEffect(() => {
+    useSidePanel.getState().setActiveSession(sessionId);
+  }, [sessionId]);
+  // 模型在内嵌浏览器打开页面时按归属会话联动右侧「网页」视图：payload 为
+  // {url, sessionId}；归属非当前会话（自动化/子代理）只记录不弹出。旧宿主纯 URL 回退当前会话。
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false,
       stop = () => {};
-    listen<string>("web-panel-agent-open", (event) => {
-      useSidePanel.getState().openWeb(String(event.payload));
+    listen<unknown>("web-panel-agent-open", (event) => {
+      const payload = event.payload as { url?: unknown; sessionId?: unknown } | string;
+      let url = "",
+        owner: string | undefined;
+      if (payload && typeof payload === "object") {
+        if (typeof payload.url === "string") url = payload.url;
+        if (typeof payload.sessionId === "string" && payload.sessionId) owner = payload.sessionId;
+      } else url = String(payload);
+      if (url) useSidePanel.getState().openWeb(url, owner);
     })
       .then((un) => {
         if (disposed) un();
@@ -2169,17 +2181,8 @@ export default function App() {
         timelineLru: old.timelineLru.filter((id) => !deleted.has(id)),
         pinnedTimelineIds: old.pinnedTimelineIds.filter((id) => !deleted.has(id)),
       }));
-      const side = useSidePanel.getState();
-      if (
-        (side.chatSessionId && deleted.has(side.chatSessionId)) ||
-        (side.chatParentSessionId && deleted.has(side.chatParentSessionId))
-      )
-        side.closeChat();
-      useSidePanel.setState((old) => ({
-        chatDrafts: Object.fromEntries(
-          Object.entries(old.chatDrafts).filter(([id]) => !deleted.has(id)),
-        ),
-      }));
+      // 面板状态统一经 forgetSessions 清理：删除桶、各桶内指向被删会话的侧聊绑定与计划标签页。
+      useSidePanel.getState().forgetSessions([...deleted]);
       if (deleted.has(activeSessionId.current)) {
         setSessionId("");
         setText("");

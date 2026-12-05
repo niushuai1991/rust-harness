@@ -46,6 +46,9 @@ pub struct BrowserBridge {
     ignore_certificate_errors: AtomicBool,
     /// 最近一次 `NavigationCompleted` 的结果（导航命令等待后判定成败）。
     last_nav: Mutex<Option<NavOutcome>>,
+    /// 当前执行浏览器命令的会话（工具执行前由管理器注入）：面板刚被命令创建时
+    /// 的 `web-panel-agent-open` 事件按它归属到对应会话。
+    active_session: Mutex<Option<String>>,
 }
 
 /// 最近一次 `NavigationCompleted` 的结果；供导航命令等待后判定成败。
@@ -75,12 +78,18 @@ pub fn new_bridge(app: tauri::AppHandle, ignore_certificate_errors: bool) -> Arc
         current: Mutex::new(None),
         last_nav: Mutex::new(None),
         ignore_certificate_errors: AtomicBool::new(ignore_certificate_errors),
+        active_session: Mutex::new(None),
     })
 }
 
 impl BrowserBridge {
     fn webview(&self) -> Option<tauri::Webview> {
         self.app.get_webview(crate::web_panel::LABEL)
+    }
+
+    /// 记录当前执行浏览器命令的会话（命令串行执行，直接覆盖）。
+    pub(crate) fn set_active_session(&self, session_id: Option<String>) {
+        *self.active_session.lock().unwrap() = session_id;
     }
 
     fn nav_current(&self) -> u64 {
@@ -196,7 +205,9 @@ impl BrowserBridge {
         // 预置当前 URL：后端随后的导航完成前，前端经 agent-open 弹出面板时
         // 不会再对同一 URL 发起第二次导航。
         *self.current.lock().unwrap() = Some(url.clone());
-        let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-agent-open", url);
+        // 事件带上发起会话：前端按会话归属网页 tab，非当前会话只记录不弹出。
+        let payload = agent_open_payload(&url, self.active_session.lock().unwrap().as_deref());
+        let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-agent-open", payload);
         Ok((view, NavDemand::AlreadyStarted))
     }
 
@@ -289,6 +300,11 @@ fn check_url(url: &str) -> AppResult<()> {
         crate::web_panel::validated_url(url).map_err(|e| AppError::new("URL_FORBIDDEN", e))?;
     }
     Ok(())
+}
+
+/// `web-panel-agent-open` 事件载荷：URL 加发起会话（未知时为 null，前端回退当前会话归属）。
+fn agent_open_payload(url: &str, session_id: Option<&str>) -> Value {
+    json!({"url": url, "sessionId": session_id})
 }
 
 /// 面板历史导航动作 → 命令契约。
@@ -874,6 +890,10 @@ impl WebView2Backend {
 
 #[async_trait::async_trait]
 impl BrowserBackend for WebView2Backend {
+    fn set_active_session(&self, session_id: Option<String>) {
+        self.bridge.set_active_session(session_id);
+    }
+
     async fn execute(&self, command: BrowserCommand) -> AppResult<CommandOutcome> {
         match command {
             BrowserCommand::Navigate { url } => self.navigate(&url).await,
@@ -1041,5 +1061,17 @@ mod tests {
         assert_eq!(history_command("forward").unwrap(), BrowserCommand::Forward);
         assert_eq!(history_command("reload").unwrap(), BrowserCommand::Reload);
         assert_eq!(history_command("home").unwrap_err().code, "TOOL_ARGUMENTS");
+    }
+
+    #[test]
+    fn agent_open_payload_carries_url_and_optional_session() {
+        assert_eq!(
+            agent_open_payload("https://example.com/", Some("s1")),
+            json!({"url": "https://example.com/", "sessionId": "s1"})
+        );
+        assert_eq!(
+            agent_open_payload("https://example.com/", None),
+            json!({"url": "https://example.com/", "sessionId": null})
+        );
     }
 }

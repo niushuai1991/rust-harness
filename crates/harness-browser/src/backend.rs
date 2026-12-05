@@ -23,6 +23,9 @@ use std::{
 #[async_trait]
 pub trait BrowserBackend: Send + Sync {
     async fn execute(&self, command: BrowserCommand) -> AppResult<CommandOutcome>;
+    /// 标记当前执行浏览器命令的会话：可视后端据此让面板联动事件按会话归属。
+    /// 命令经管理器串行执行，直接覆盖；headless 后端无面板联动，默认忽略。
+    fn set_active_session(&self, _session_id: Option<String>) {}
     /// 终止浏览器进程并释放会话资源。
     async fn close(&self) -> AppResult<()>;
 }
