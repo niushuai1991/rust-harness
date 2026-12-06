@@ -3573,7 +3573,7 @@ describe("草稿态附件", () => {
 });
 
 describe("子代理与任务状态可视化", () => {
-  it("hides composer entries without active jobs or running subagents", async () => {
+  it("无活跃后台任务和运行中子代理时隐藏输入框下方入口", async () => {
     await renderOpenA();
     expect(document.querySelector(".composer-jobs")).toBeNull();
     expect(document.querySelector(".composer-subagent")).toBeNull();

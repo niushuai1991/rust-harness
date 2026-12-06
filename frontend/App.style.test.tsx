@@ -114,10 +114,10 @@ it("实际样式下审批和拒绝入口可见", async () => {
   expect(within(approval).getByRole("button", { name: "拒绝" })).toBeVisible();
 });
 
-it("actual styles hide inactive composer icons and keep right controls aligned", async () => {
+it("实际样式下无活跃后台任务与子代理时隐藏图标入口，其余控件靠右", async () => {
   render(<App />);
   await screen.findByText("会话 A");
-  // Drafts have no active jobs or subagents.
+  // 草稿态：没有活跃后台任务与运行中子代理，两个入口都不渲染。
   const draftTools = screen
     .getByRole("button", { name: "添加内容" })
     .closest<HTMLElement>(".composer-tools");
@@ -132,7 +132,7 @@ it("actual styles hide inactive composer icons and keep right controls aligned",
     .closest<HTMLElement>(".composer-tools")!;
   expect(tools.parentElement).toBe(bottom);
   expect(bottom.firstElementChild).toBe(tools);
-  // Inactive task and subagent icons stay hidden.
+  // 无活跃后台任务与运行中子代理时，后台任务与子代理图标都不渲染。
   const plus = within(tools).getByRole("button", { name: "添加内容" });
   expect(plus).toBeInTheDocument();
   expect(tools.querySelector(".composer-jobs")).toBeNull();
