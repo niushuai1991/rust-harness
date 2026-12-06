@@ -429,7 +429,7 @@ pub enum ApprovalPolicy {
     Edit,
     /// 完全访问：全部自动放行（改动仍只落工作副本，进原项目仍需 apply）。
     Auto,
-    /// 只读：需审批工具一律自动拒绝。
+    /// 只读：需审批工具一律自动拒绝；内置 shell 的只读命令白名单（与计划模式同一判定）免审批放行。
     Never,
     /// 自主：全部自动放行，但 `shell` 命中[`dangerous_shell_rule`]时询问。
     Guarded,
@@ -462,13 +462,23 @@ impl ApprovalPolicy {
     /// 单次审批裁决：各宿主共用的唯一决策实现。
     ///
     /// `request.escalated` 表示无沙箱重跑：绕过沙箱边界的操作不适用「自动编辑」档的
-    /// 文件放行语义，仍交交互裁决；`never` 一律拒绝，`auto` 放行，`guarded` 走危险规则。
+    /// 文件放行语义，仍交交互裁决；`never` 对只读白名单之外的工具一律拒绝，`auto` 放行，`guarded` 走危险规则。
     pub fn decide(self, request: &ApprovalRequest) -> Option<bool> {
         match self {
             Self::Ask => None,
             Self::Edit if request.escalated => None,
             Self::Edit => matches!(request.tool.as_str(), "write" | "edit").then_some(true),
             Self::Auto => Some(true),
+            Self::Never if request.tool == "shell" && !request.escalated => {
+                // 只读：内置 shell 沿用计划模式的只读命令白名单（`read_only_shell_command`），
+                // 只放行可静态证明只读的命令；提权重跑绕过沙箱，不放宽。
+                let command = request
+                    .arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                Some(read_only_shell_command(command))
+            }
             Self::Never => Some(false),
             Self::Guarded => {
                 // 交互终端（ConPTY PowerShell）无法静态预审后续输入，一律保守询问；
@@ -1424,7 +1434,63 @@ mod approval_policy_tests {
             ApprovalPolicy::Edit.decide(&request("write", serde_json::json!({}))),
             Some(true)
         );
-        assert_eq!(ApprovalPolicy::Never.decide(&shell("ls")), Some(false));
+        assert_eq!(
+            ApprovalPolicy::Never.decide(&shell("cargo test")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn never_allows_readonly_shell_whitelist() {
+        // 只读模式复用只读 shell 白名单（`read_only_shell_command`）：白名单命令免审批放行，其余仍一律拒绝。
+        for command in [
+            "Get-Content a.txt",
+            "Get-Content -LiteralPath note.txt -Raw",
+            "gc a.txt",
+            "ls -la",
+            "rg foo src",
+            "git log --oneline",
+        ] {
+            assert_eq!(
+                ApprovalPolicy::Never.decide(&shell(command)),
+                Some(true),
+                "只读模式应放行：{command}"
+            );
+        }
+        for command in [
+            "Set-Content a.txt hi",
+            "Out-File a.txt",
+            "cmd /c del x.txt",
+            "cargo test",
+            "Get-Content $env:TEMP",
+            "Get-Content a.txt > out.txt",
+            "",
+        ] {
+            assert_eq!(
+                ApprovalPolicy::Never.decide(&shell(command)),
+                Some(false),
+                "只读模式应拒绝：{command}"
+            );
+        }
+        // 提权重跑绕过沙箱，白名单不放宽。
+        let mut escalated = shell("Get-Content a.txt");
+        escalated.escalated = true;
+        assert_eq!(ApprovalPolicy::Never.decide(&escalated), Some(false));
+        // 白名单只作用于内置 shell：后台命令与文件编辑仍拒绝。
+        assert_eq!(
+            ApprovalPolicy::Never.decide(&request(
+                "background_run",
+                serde_json::json!({"command": "Get-Content a.txt"})
+            )),
+            Some(false)
+        );
+        assert_eq!(
+            ApprovalPolicy::Never.decide(&request(
+                "write",
+                serde_json::json!({"path": "a.txt", "content": "x"})
+            )),
+            Some(false)
+        );
     }
 
     #[test]
@@ -1493,7 +1559,7 @@ mod approval_policy_tests {
 
     #[test]
     fn ask_auto_never_decide_uniformly() {
-        let shell_req = shell("ls");
+        let shell_req = shell("cargo test");
         let write_req = request("write", serde_json::json!({"path": "a.txt"}));
         let mcp_req = request("mcp__srv__tool", serde_json::json!({}));
         for req in [&shell_req, &write_req, &mcp_req] {
@@ -1502,7 +1568,7 @@ mod approval_policy_tests {
             assert_eq!(
                 ApprovalPolicy::Never.decide(req),
                 Some(false),
-                "never 恒拒绝"
+                "never 对非只读白名单工具恒拒绝"
             );
         }
     }

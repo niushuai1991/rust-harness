@@ -147,6 +147,98 @@ async fn never_policy_denies_approval_without_pending_wait() {
 }
 
 #[tokio::test]
+async fn never_policy_allows_readonly_shell_without_pending() {
+    // 只读模式按只读 shell 白名单放行（含 `Get-Content`）；写命令仍由该档拒绝。
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("note.txt"), "keep").unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "never-shell")
+        .await
+        .unwrap();
+    runtime.set_approval_policy(&session.id, Some(ApprovalPolicy::Never));
+    let read = if cfg!(windows) {
+        "Get-Content note.txt"
+    } else {
+        "cat note.txt"
+    };
+    let write = if cfg!(windows) {
+        "Set-Content note.txt changed"
+    } else {
+        "rm note.txt"
+    };
+    let model = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            ModelAnswer {
+                calls: vec![
+                    ToolCall {
+                        id: "read".into(),
+                        name: "shell".into(),
+                        arguments: json!({"command": read}),
+                    },
+                    ToolCall {
+                        id: "write".into(),
+                        name: "shell".into(),
+                        arguments: json!({"command": write}),
+                    },
+                ],
+                ..Default::default()
+            },
+            ModelAnswer::default(),
+        ])),
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime
+            .clone()
+            .run_session(session.id.clone(), "读".into(), model),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        runtime.approvals.list().is_empty(),
+        "只读白名单命令不经 pending 等待"
+    );
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "tool.result"
+            && e.data["callId"] == "read"
+            && e.data["isError"] == false),
+        "只读白名单命令应执行成功"
+    );
+    assert!(
+        events.iter().any(|e| e.kind == "tool.result"
+            && e.data["callId"] == "write"
+            && e.data["isError"] == true
+            && e.data["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("APPROVAL_DENIED")),
+        "写命令仍被只读模式拒绝"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "approval.resolved" && e.data["allow"] == true),
+        "只读白名单命令应留下允许裁决"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "approval.resolved" && e.data["allow"] == false),
+        "写命令应留下拒绝裁决"
+    );
+}
+
+#[tokio::test]
 async fn edit_policy_auto_allows_write_but_interactively_asks_shell() {
     let (_temp, runtime, session) = setup("edit").await;
     runtime.set_approval_policy(&session, Some(ApprovalPolicy::Edit));
