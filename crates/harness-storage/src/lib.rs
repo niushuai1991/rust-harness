@@ -13,7 +13,7 @@ use std::{
 };
 
 /// 无项目会话（workspace_id 空串哨兵）沿用同一 schema；不新增迁移。
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// 会话列表「项目」视图置顶工作区集合的 settings KV 键。
 pub const PINNED_WORKSPACES_KEY: &str = "workspace.pinned.v1";
 /// 已移除项目登记（重开同源路径时挂回旧会话与自动化）的 settings KV 键。
@@ -194,6 +194,23 @@ impl Store {
                 .map_err(db_error)?;
             tx.commit().await.map_err(db_error)?;
         }
+        if version <= 5 {
+            let mut tx = pool.begin().await.map_err(db_error)?;
+            // 会话最后一次实际执行所用的模型与档位；历史行保持 NULL，界面按「未记录」处理。
+            sqlx::query("ALTER TABLE sessions ADD COLUMN model_id TEXT")
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            sqlx::query("ALTER TABLE sessions ADD COLUMN model_effort TEXT")
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            sqlx::query("PRAGMA user_version = 6")
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+        }
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS events_session_kind_seq ON events(session_id,kind,seq)",
         )
@@ -233,6 +250,8 @@ impl Store {
             updated_at: now(),
             parent_id: None,
             execution_mode,
+            model_id: None,
+            model_effort: None,
         };
         sqlx::query("INSERT INTO sessions(id,workspace_id,title,created_at,updated_at,title_state,execution_mode) VALUES(?,?,?,?,?,?,?)")
             .bind(&s.id)
@@ -248,13 +267,30 @@ impl Store {
         Ok(s)
     }
     pub async fn session(&self, id: &str) -> AppResult<SessionInfo> {
-        sqlx::query("SELECT id,workspace_id,title,created_at,updated_at,archived_at,execution_mode FROM sessions WHERE id=?")
+        sqlx::query("SELECT id,workspace_id,title,created_at,updated_at,archived_at,execution_mode,model_id,model_effort FROM sessions WHERE id=?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
             .map_err(db_error)?
             .map(|r| session_row(&r))
             .ok_or_else(|| AppError::new("NOT_FOUND", "会话不存在"))
+    }
+    /// 记录会话最近一次实际执行所用的模型与档位：只在回合真正开始时写入，
+    /// 选择器切换但未发送消息不改动它。会话不存在时静默跳过（记录只是执行副作用）。
+    pub async fn set_session_model(
+        &self,
+        id: &str,
+        model_id: &str,
+        effort: Option<&str>,
+    ) -> AppResult<()> {
+        sqlx::query("UPDATE sessions SET model_id=?,model_effort=? WHERE id=?")
+            .bind(model_id)
+            .bind(effort)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(())
     }
     pub async fn session_title_auto_pending(&self, id: &str) -> AppResult<bool> {
         let state: Option<String> =
@@ -405,7 +441,7 @@ impl Store {
         archived: Option<bool>,
     ) -> AppResult<Vec<SessionInfo>> {
         let rows = sqlx::query(
-            "SELECT id,workspace_id,title,created_at,updated_at,archived_at,execution_mode FROM sessions \
+            "SELECT id,workspace_id,title,created_at,updated_at,archived_at,execution_mode,model_id,model_effort FROM sessions \
              WHERE (? IS NULL OR workspace_id=?)
               AND ((? IS NULL AND archived=0) OR (? = 1 AND archived=1) OR (? = 0)) \
              ORDER BY updated_at DESC",
@@ -861,6 +897,8 @@ impl Store {
             parent_id: None,
             // 导入会话不带执行位置，跟随导入后工作区的默认值。
             execution_mode: None,
+            model_id: None,
+            model_effort: None,
         };
         let mut tx = self.pool.begin().await.map_err(db_error)?;
         sqlx::query("INSERT INTO sessions(id,workspace_id,title,created_at,updated_at,title_state) VALUES(?,?,?,?,?,'manual')")
@@ -964,6 +1002,8 @@ fn session_row(r: &sqlx::sqlite::SqliteRow) -> SessionInfo {
             .get::<Option<String>, _>("execution_mode")
             .as_deref()
             .and_then(mode_from_text),
+        model_id: r.get("model_id"),
+        model_effort: r.get("model_effort"),
     }
 }
 

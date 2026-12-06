@@ -802,7 +802,16 @@ pub async fn session_send(
     attachments: Option<Vec<String>>,
     quotes: Option<Vec<String>>,
 ) -> AppResult<()> {
-    let provider = state.models.build_model_with(&model_id, effort).await?;
+    let provider = state
+        .models
+        .build_model_with(&model_id, effort.clone())
+        .await?;
+    // 会话「最后执行模型」只在回合真正开始时写入：选择器切换但未发送消息不改变它；
+    // 记录失败不阻断发送（只是界面恢复用的缓存字段，缺失时按「未记录」处理）。
+    let _ = state
+        .store
+        .set_session_model(&session_id, &model_id, effort.as_deref())
+        .await;
     let runtime = state.inner().clone();
     let mut live = runtime.subscribe();
     let sid = session_id.clone();
@@ -848,7 +857,15 @@ pub async fn session_resume(
     effort: Option<String>,
     on_event: Channel<LiveEvent>,
 ) -> AppResult<()> {
-    let provider = state.models.build_model_with(&model_id, effort).await?;
+    let provider = state
+        .models
+        .build_model_with(&model_id, effort.clone())
+        .await?;
+    // 继续执行同样改变会话「最后执行模型」：档位随本次执行一起记录；记录失败不阻断继续。
+    let _ = state
+        .store
+        .set_session_model(&session_id, &model_id, effort.as_deref())
+        .await;
     let runtime = state.inner().clone();
     let mut live = runtime.subscribe();
     let sid = session_id.clone();

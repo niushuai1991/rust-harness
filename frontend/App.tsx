@@ -430,6 +430,14 @@ export default function App() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelNotes, setModelNotes] = useState<ModelNote[]>([]);
   const modelNoteSeq = useRef(0);
+  // 全局默认模型选择：启动恢复的值与用户主动切换同步到这里。草稿态和「从未执行」
+  // 的会话回落到它；有执行记录的会话按记录恢复，见 syncSessionModel。
+  const defaultSelection = useRef<{ modelId: string; effort: string | null }>({
+    modelId: "",
+    effort: null,
+  });
+  // 会话切换恢复模型的入口（每次渲染刷新），供只依赖 workspaceId 的加载 effect 调用。
+  const syncSessionModelRef = useRef<(session: SessionInfo | null) => void>(() => {});
   const sessionTitleOverrides = useRef(new Map<string, string>()),
     manualSessionTitles = useRef(new Set<string>());
   useEffect(() => {
@@ -907,6 +915,7 @@ export default function App() {
         : null;
       setModelId(restored?.id ?? "");
       setEffort(restoredEffort);
+      defaultSelection.current = { modelId: restored?.id ?? "", effort: restoredEffort };
     });
   }, []);
   // 打开/切换项目即视为使用：跨重启保留，下次启动恢复该项目；启动装载本身不写回（值来自 KV）。
@@ -974,6 +983,7 @@ export default function App() {
             setDrafting(true);
             setDraftWorkspaceId(targetWorkspaceId);
             setDraftExecOverride(null);
+            syncSessionModelRef.current(null);
           }
           return;
         }
@@ -983,14 +993,17 @@ export default function App() {
           pendingJump.current = "";
           setDrafting(false);
           setDraftWorkspaceId(null);
+          syncSessionModelRef.current(list.find((s) => s.id === jump) ?? null);
           setSessionId(jump);
         } else if (firstWorkspaceLoad) {
           setDrafting(true);
           setDraftWorkspaceId(targetWorkspaceId);
           setDraftExecOverride(null);
+          syncSessionModelRef.current(null);
         } else {
           setDrafting(false);
           setDraftWorkspaceId(null);
+          syncSessionModelRef.current(list[0] ?? null);
           setSessionId(list[0]?.id ?? "");
         }
       } catch (e) {
@@ -1001,21 +1014,15 @@ export default function App() {
       disposed = true;
     };
   }, [workspaceId, workspacesLoaded]);
-  const {
-    navState,
-    navActive,
-    jumping,
-    jumpToTurn,
-    syncNavPosition,
-    cancelJump,
-  } = useTurnNavigation({
-    sessionId,
-    events,
-    activeSessionId,
-    autoFollow,
-    conversationRef,
-    setError,
-  });
+  const { navState, navActive, jumping, jumpToTurn, syncNavPosition, cancelJump } =
+    useTurnNavigation({
+      sessionId,
+      events,
+      activeSessionId,
+      autoFollow,
+      conversationRef,
+      setError,
+    });
   useEffect(() => {
     if (!sessionId) return;
     autoFollow.current = true;
@@ -1275,6 +1282,7 @@ export default function App() {
     setText("");
     setPjQuery("");
     setPjMenuOpen(true);
+    syncSessionModelRef.current(null);
   }
   // 项目组头新建聊天：与「新建聊天」一致进入草稿态（不立即创建会话），落点预设为该组项目
   // （无项目组为哨兵空串）；落点已由组头指定，不自动弹出项目菜单。发送首条消息时才真正
@@ -1288,6 +1296,7 @@ export default function App() {
     setSessionId("");
     setText("");
     setPjQuery("");
+    syncSessionModelRef.current(null);
   }
   async function addAttachment() {
     const id = sessionId,
@@ -1417,6 +1426,7 @@ export default function App() {
     const from = models.find((m) => m.id === modelId);
     setModelId(id);
     setEffort(kept);
+    defaultSelection.current = { modelId: id, effort: kept };
     void command("default_selection_save", {
       selection: { modelId: id, effort: kept, workspaceId: workspaceId || null },
     }).catch(() => {});
@@ -1428,10 +1438,44 @@ export default function App() {
   function chooseEffort(value: string) {
     const next = value === "" ? null : value;
     setEffort(next);
+    defaultSelection.current = { modelId, effort: next };
     void command("default_selection_save", {
       selection: { modelId, effort: next, workspaceId: workspaceId || null },
     }).catch(() => {});
   }
+  // 会话切换时的模型选择同步：有执行记录且模型仍可用则恢复该记录，否则保持当前选择。
+  // 仅切换选择器不发送消息不会写记录，所以切走再切回会回到「最后执行」的模型。
+  function syncSessionModel(session: SessionInfo | null) {
+    if (!session) {
+      const { modelId: fallbackId, effort: fallbackEffort } = defaultSelection.current;
+      if (!fallbackId) return;
+      setModelId(fallbackId);
+      setEffort(fallbackEffort);
+      return;
+    }
+    const recordId = session.modelId;
+    if (!recordId) return;
+    const model = models.find((m) => m.id === recordId);
+    const provider = model && providers.find((p) => p.id === model.providerId);
+    // 记录里的模型或供应商已停用/删除：保持当前选择，避免把不可用模型塞回选择器。
+    if (!model || !model.enabled || !provider?.enabled) return;
+    const recorded = session.modelEffort;
+    setModelId(model.id);
+    setEffort(
+      recorded && model.efforts.includes(recorded) ? recorded : (model.efforts.at(-1) ?? null),
+    );
+  }
+  // 本会话刚发起执行：后端在回合开始时写入「最后执行模型」，前端同步本地镜像，
+  // 切走再切回时无需额外请求即可恢复。
+  function rememberSessionModel(id: string, model: string, level: string | null) {
+    const apply = (items: SessionInfo[]) =>
+      items.map((item) =>
+        item.id === id ? { ...item, modelId: model, modelEffort: level } : item,
+      );
+    setSessions(apply);
+    setAllSessions(apply);
+  }
+  syncSessionModelRef.current = syncSessionModel;
   function addModelNote(text: string) {
     const id = sessionId;
     if (!id) return;
@@ -1552,6 +1596,8 @@ export default function App() {
     hashes: string[],
     messageQuotes: string[] = [],
   ) {
+    // 本回合用的模型即会话「最后执行模型」；本地先同步，切走再切回按它恢复。
+    rememberSessionModel(id, modelId, effort);
     setRunning((old) => ({ ...old, [id]: true }));
     await attempt(async () => {
       // 无引用时保持原参数个数，避免既有 send 断言与调用形态漂移。
@@ -1571,6 +1617,7 @@ export default function App() {
     e.preventDefault();
     if (canResume && resumeEnd && !sessionCreating && !importing && !planState.busy && modelId) {
       const id = sessionId;
+      rememberSessionModel(id, modelId, effort);
       setRunning((old) => ({ ...old, [id]: true }));
       await attempt(async () => {
         await resume(id, resumeEnd.seq, modelId, receiveEvent, effort);
@@ -1953,6 +2000,7 @@ export default function App() {
       if (deletedSessionIds.current.has(target.id)) return;
       if (target.workspaceId !== workspaceId) throw new Error("子会话不属于当前工作区。");
       setSessions((old) => (old.some((s) => s.id === target!.id) ? old : [target!, ...old]));
+      syncSessionModel(target);
       setSessionId(target.id);
       setDrafting(false);
       setDraftWorkspaceId(null);
@@ -2079,6 +2127,7 @@ export default function App() {
         setDraftWorkspaceId(workspaceId || null);
         setDraftExecOverride(null);
         setDraftPlan(false);
+        syncSessionModelRef.current(null);
       }
       setNotice(`已存档会话「${item.title}」。`);
     } catch (e) {
@@ -2119,6 +2168,7 @@ export default function App() {
         setDraftWorkspaceId(activeWorkspaceId.current || null);
         setDraftExecOverride(null);
         setDraftPlan(false);
+        syncSessionModelRef.current(null);
       }
       setSessionDelete(null);
       setNotice(`已永久删除会话「${item.title}」。`);
@@ -2184,6 +2234,10 @@ export default function App() {
       );
       setModelId(usable[0]?.id ?? "");
       setEffort(usable[0]?.efforts.at(-1) ?? null);
+      defaultSelection.current = {
+        modelId: usable[0]?.id ?? "",
+        effort: usable[0]?.efforts.at(-1) ?? null,
+      };
     }
   }
   function chooseView(mode: ViewMode) {
