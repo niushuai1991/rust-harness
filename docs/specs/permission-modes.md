@@ -20,7 +20,7 @@
 
 | 值 | UI 标签 | 决策（`decide` 返回） | 说明 |
 |---|---|---|---|
-| `never` | 只读 | 需审批工具一律 `Some(false)` | 免审批只读白名单仍可用（read/search 等） |
+| `never` | 只读 | 需审批工具一律 `Some(false)`；内置 `shell` 的命令命中只读命令白名单（`read_only_shell_command`，与[会话计划模式](plan-mode.md)同一判定）→ `Some(true)`，提权重跑（`escalated`）仍 `Some(false)` | 白名单之外的 shell 命令与其余需审批工具照旧拒绝；免审批只读白名单仍可用（read/search 等） |
 | `ask` | 每次确认（默认） | 一律 `None` 交互询问 | 现行为 |
 | `edit` | 自动编辑 | tool ∈ {`write`,`edit`} → `Some(true)`，其余 `None` | 写文件落副本本身可审阅，先放行；shell 等仍确认 |
 | `auto` | 完全访问 | 一律 `Some(true)` | 改动仍只落副本；shell 仍受受限令牌沙箱约束 |
@@ -29,6 +29,7 @@
 - `decide` 返回 `Some(allow)` 时审批不经 pending 等待直接结算；事件流仍完整记录 `approval.request` 与 `approval.resolved`，回放语义不变。
 - `None` 时回落宿主交互裁决：CLI 终端 y/n、桌面审批卡片、ACP `session/request_permission`。
 - `shell`/`background_run` 命令缺失或为空白时按需确认处理（保守）。
+- `never` 档对内置 `shell` 复用[会话计划模式](plan-mode.md)的只读命令白名单：白名单命令免审批放行（`Some(true)`），其余命令、`background_run`、终端工具与提权重跑一律拒绝。
 - 修订说明（2026-11-22）：闸门从工具名 `shell` 扩展为「命令承载类工具」（`shell`、`background_run`）与交互终端（`terminal_open`）。此前 `background_run`（执行任意命令，直接模式还是无沙箱宿主令牌）与 `terminal_open`（ConPTY PowerShell，后续 `terminal_write` 免审批）因工具名不同绕过危险检查，与「自主，危险命令仍需确认」的用户预期不符。`schedule_write`/`agent_send`/`agent_fork` 等非命令承载工具维持放行：定时任务到期回合内的 shell 仍守卫，子代理沿父策略。
 
 ## 会话策略与运行时默认档
@@ -84,7 +85,7 @@
 
 ## 边界与非目标
 
-- 副本+apply 边界、Windows 沙箱、免审批只读白名单、审批 600 秒超时兜底均不变。
+- 副本+apply 边界、Windows 沙箱、免审批只读白名单、审批 600 秒超时兜底均不变；只读档的 shell 白名单放行只涉及读取，不新增写入能力。
 - 不做额外的沙箱档位与「直写原项目」审批档位；直接执行模式（执行根=源项目目录、shell 无沙箱）见[直接执行规范](direct-execution.md)。
 - 危险命令识别基于字符串启发式，动态片段保守询问兜底；不承诺穷尽危险命令。
 - 会话策略不落库：会话内切换重启后回到默认档（与 CLI `/approval` 会话内切换同语义）。
