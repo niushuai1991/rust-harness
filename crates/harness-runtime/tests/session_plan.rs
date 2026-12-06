@@ -348,6 +348,123 @@ async fn plan_rejects_unverified_long_lived_activity_records() {
 }
 
 #[tokio::test]
+async fn plan_can_reenter_after_completed_normal_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("data")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "plan")
+        .await
+        .unwrap();
+    runtime.session_plan_set(&session.id, true).await.unwrap();
+    runtime.session_plan_set(&session.id, false).await.unwrap();
+    runtime.set_approval_policy(&session.id, Some(ApprovalPolicy::Auto));
+
+    runtime
+        .clone()
+        .run_session(
+            session.id.clone(),
+            "执行普通任务".into(),
+            Arc::new(Provider(Mutex::new(Some(ModelAnswer {
+                calls: vec![ToolCall {
+                    id: "write-approved".into(),
+                    name: "write".into(),
+                    arguments: json!({"path":"approved.txt","content":"done"}),
+                }],
+                usage: json!({"prompt_tokens":0,"completion_tokens":0}),
+                ..Default::default()
+            })))),
+        )
+        .await
+        .unwrap();
+    assert!(
+        std::path::Path::new(&workspace.replica_path)
+            .join("approved.txt")
+            .exists()
+    );
+
+    runtime.session_plan_set(&session.id, true).await.unwrap();
+    assert!(runtime.session_plan_get(&session.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn plan_reentry_rejects_unsettled_or_unknown_activity() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("data")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Replica)
+        .unwrap();
+    for kind in ["job.started", "terminal.opened", "schedule.created"] {
+        let session = runtime
+            .store
+            .create_session(&workspace.id, kind)
+            .await
+            .unwrap();
+        runtime.session_plan_set(&session.id, true).await.unwrap();
+        runtime.session_plan_set(&session.id, false).await.unwrap();
+        runtime
+            .append(&session.id, kind, json!({"id":"pending"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .session_plan_set(&session.id, true)
+                .await
+                .unwrap_err()
+                .code,
+            "PLAN_MODE_UNVERIFIED",
+            "未结算活动 {kind} 不得因曾使用计划模式而被忽略"
+        );
+    }
+
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "unknown result")
+        .await
+        .unwrap();
+    runtime.session_plan_set(&session.id, true).await.unwrap();
+    runtime.session_plan_set(&session.id, false).await.unwrap();
+    runtime
+        .append(&session.id, "turn.start", json!({}))
+        .await
+        .unwrap();
+    runtime
+        .append(&session.id, "tool.call", json!({"id":"unknown-call"}))
+        .await
+        .unwrap();
+    runtime
+        .append(
+            &session.id,
+            "tool.result",
+            json!({"callId":"unknown-call","status":"unknown"}),
+        )
+        .await
+        .unwrap();
+    runtime
+        .append(&session.id, "turn.end", json!({"status":"completed"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime
+            .session_plan_set(&session.id, true)
+            .await
+            .unwrap_err()
+            .code,
+        "PLAN_MODE_UNVERIFIED",
+        "未知工具结果不得被当作已完成的普通回合"
+    );
+}
+
+#[tokio::test]
 async fn plan_cannot_reenter_after_tool_result_outside_plan() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
