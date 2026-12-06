@@ -769,41 +769,87 @@ impl Runtime {
                     ));
                 }
             }
-            // Older turns have no proof their hooks and external tools left no detached work.
+            // 首次进入仍拒绝普通历史；计划模式用过后，普通回合必须完整结算才能重入。
             let events = self.store.events(session, 0).await?;
             let mut verified_plan = false;
+            let mut has_plan_history = false;
+            let mut turn_plan_mode = None;
+            let mut pending_calls = HashSet::new();
             let mut research_children = std::collections::HashSet::new();
+            let unverified = || {
+                AppError::new(
+                    "PLAN_MODE_UNVERIFIED",
+                    "存在未结算或无法验证的活动，暂不能进入计划模式",
+                )
+            };
             for event in &events {
                 if event.kind == "session.plan" {
                     verified_plan = event.data["enabled"].as_bool().unwrap_or(true);
-                } else {
-                    // 只读调研子代理（计划模式派生）不构成未验证后台工作。
-                    if event.kind == "subagent.created"
-                        && event.data["planMode"].as_bool() == Some(true)
-                        && let Some(id) = event.data["sessionId"].as_str()
-                    {
-                        research_children.insert(id.to_owned());
-                    }
-                    if !verified_plan
-                        && matches!(
-                            event.kind.as_str(),
-                            "turn.start"
-                                | "tool.call"
-                                | "tool.result"
-                                | "job.started"
-                                | "terminal.opened"
-                                | "schedule.created"
-                                | "subagent.created"
-                                | "plugin.command.started"
-                                | "plugin.command.result"
-                        )
-                    {
-                        return Err(AppError::new(
-                            "PLAN_MODE_UNVERIFIED",
-                            "已有回合可能遗留后台工作，请使用新会话",
-                        ));
-                    }
+                    has_plan_history |= verified_plan;
+                    continue;
                 }
+                // 只读调研子代理（计划模式派生）不构成未验证后台工作。
+                if event.kind == "subagent.created"
+                    && event.data["planMode"].as_bool() == Some(true)
+                    && let Some(id) = event.data["sessionId"].as_str()
+                {
+                    research_children.insert(id.to_owned());
+                }
+                match event.kind.as_str() {
+                    "turn.start" => {
+                        if turn_plan_mode.is_some() || (!verified_plan && !has_plan_history) {
+                            return Err(unverified());
+                        }
+                        // 整个退出计划模式的回合仍属于已审批的计划执行回合。
+                        turn_plan_mode = Some(verified_plan);
+                    }
+                    "turn.end" => {
+                        let Some(started_in_plan) = turn_plan_mode.take() else {
+                            if has_plan_history {
+                                return Err(unverified());
+                            }
+                            continue;
+                        };
+                        if !pending_calls.is_empty()
+                            || (!started_in_plan
+                                && event.data["status"].as_str() != Some("completed"))
+                        {
+                            return Err(unverified());
+                        }
+                    }
+                    "tool.call" => {
+                        if turn_plan_mode.is_none()
+                            || !event.data["id"]
+                                .as_str()
+                                .is_some_and(|id| pending_calls.insert(id.to_owned()))
+                        {
+                            return Err(unverified());
+                        }
+                    }
+                    "tool.result" => {
+                        let Some(call_id) = event.data["callId"].as_str() else {
+                            return Err(unverified());
+                        };
+                        if turn_plan_mode.is_none()
+                            || event.data["status"] == "unknown"
+                            || !pending_calls.remove(call_id)
+                        {
+                            return Err(unverified());
+                        }
+                    }
+                    "job.started"
+                    | "terminal.opened"
+                    | "schedule.created"
+                    | "plugin.command.started"
+                    | "plugin.command.result" => return Err(unverified()),
+                    "subagent.created" if event.data["planMode"].as_bool() != Some(true) => {
+                        return Err(unverified());
+                    }
+                    _ => {}
+                }
+            }
+            if turn_plan_mode.is_some() || !pending_calls.is_empty() {
+                return Err(unverified());
             }
             let children = self.children_of(session);
             if !children.is_empty() {
