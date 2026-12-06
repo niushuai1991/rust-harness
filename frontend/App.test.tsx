@@ -2875,10 +2875,7 @@ describe("后台任务可视化", () => {
     await screen.findByText("npm run build");
     const composerBottom = document.querySelector(".composer-bottom")!;
     const icon = screen.getByRole("button", { name: "运行中后台任务" });
-    const subagent = screen.getByRole("button", { name: "子代理" });
     expect(composerBottom.contains(icon)).toBe(true);
-    // DOM 顺序在子代理按钮之前（子代理左侧）。
-    expect(icon.compareDocumentPosition(subagent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(icon).toHaveTextContent("1");
     fireEvent.click(icon);
     const panel = await screen.findByRole("region", { name: "运行中后台任务" });
@@ -2923,9 +2920,7 @@ describe("终端事件可视化", () => {
   it("消息流渲染终端打开与关闭卡片", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline"
-        ? timeline(args.sessionId, terminalEvents)
-        : original(name, args),
+      name === "session_timeline" ? timeline(args.sessionId, terminalEvents) : original(name, args),
     );
     render(<App />);
     await openSidebarSession(/会话 A/);
@@ -3578,6 +3573,12 @@ describe("草稿态附件", () => {
 });
 
 describe("子代理与任务状态可视化", () => {
+  it("hides composer entries without active jobs or running subagents", async () => {
+    await renderOpenA();
+    expect(document.querySelector(".composer-jobs")).toBeNull();
+    expect(document.querySelector(".composer-subagent")).toBeNull();
+  });
+
   it("子代理事件渲染卡片并跳转子会话；列表隐藏子代理，由输入框下方面板承载", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) => {
@@ -4457,13 +4458,10 @@ describe("斜杠命令补全", () => {
     expect(input).toHaveValue("");
     const goal = screen.getByRole("button", { name: "目标模式" });
     expect(goal).toBeInTheDocument();
-    // 目标图标与加号、后台任务、子代理同组靠左，排在加号与后台任务之间。
     const tools = goal.closest<HTMLElement>(".composer-tools");
     expect(tools).not.toBeNull();
     const plus = within(tools!).getByRole("button", { name: "添加内容" });
-    const jobs = within(tools!).getByRole("button", { name: "运行中后台任务" });
     expect(plus.compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(goal.compareDocumentPosition(jobs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
   it("目标模式下发送的消息展开为预置提示词，发送后目标图标消失", async () => {
     mocks.send.mockResolvedValue(undefined);

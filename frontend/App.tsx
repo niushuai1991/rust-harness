@@ -840,6 +840,12 @@ export default function App() {
     }
     return open.size;
   }, [events]);
+  useEffect(() => {
+    if (taskCount === 0) setJobsOpen(false);
+  }, [taskCount]);
+  useEffect(() => {
+    if (runningSubagentCount === 0) setSubagentOpen(false);
+  }, [runningSubagentCount]);
   const generation = useRef(0),
     end = useRef<HTMLDivElement>(null),
     conversationRef = useRef<HTMLElement>(null),
@@ -1001,21 +1007,15 @@ export default function App() {
       disposed = true;
     };
   }, [workspaceId, workspacesLoaded]);
-  const {
-    navState,
-    navActive,
-    jumping,
-    jumpToTurn,
-    syncNavPosition,
-    cancelJump,
-  } = useTurnNavigation({
-    sessionId,
-    events,
-    activeSessionId,
-    autoFollow,
-    conversationRef,
-    setError,
-  });
+  const { navState, navActive, jumping, jumpToTurn, syncNavPosition, cancelJump } =
+    useTurnNavigation({
+      sessionId,
+      events,
+      activeSessionId,
+      autoFollow,
+      conversationRef,
+      setError,
+    });
   useEffect(() => {
     if (!sessionId) return;
     autoFollow.current = true;
@@ -2855,7 +2855,7 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {sessionId && (
+                {sessionId && taskCount > 0 && (
                   <div className="composer-jobs-wrap">
                     <button
                       type="button"
@@ -2877,43 +2877,45 @@ export default function App() {
                     )}
                   </div>
                 )}
-                <div className="composer-subagent-wrap">
-                  <button
-                    type="button"
-                    className="composer-subagent"
-                    aria-label="子代理"
-                    title="子代理"
-                    aria-haspopup="dialog"
-                    aria-controls="subagent-popover"
-                    aria-expanded={subagentOpen}
-                    disabled={!panelWorkspaceId}
-                    onClick={() => setSubagentOpen((v) => !v)}
-                  >
-                    <Bot size={17} />
-                    {runningSubagentCount > 0 && (
-                      <span className="subagent-count">
-                        {runningSubagentCount > 9 ? "9+" : runningSubagentCount}
-                      </span>
+                {runningSubagentCount > 0 && (
+                  <div className="composer-subagent-wrap">
+                    <button
+                      type="button"
+                      className="composer-subagent"
+                      aria-label="子代理"
+                      title="子代理"
+                      aria-haspopup="dialog"
+                      aria-controls="subagent-popover"
+                      aria-expanded={subagentOpen}
+                      disabled={!panelWorkspaceId}
+                      onClick={() => setSubagentOpen((v) => !v)}
+                    >
+                      <Bot size={17} />
+                      {runningSubagentCount > 0 && (
+                        <span className="subagent-count">
+                          {runningSubagentCount > 9 ? "9+" : runningSubagentCount}
+                        </span>
+                      )}
+                    </button>
+                    {subagentOpen && (
+                      <SubagentPanel
+                        sessions={subagentSessions}
+                        activeIds={activeIds}
+                        sideIds={sideSessionIds}
+                        onOpen={(s) => {
+                          if (sideSessionIds.has(s.id)) {
+                            openSideChat(s.id, sessionId);
+                            setSubagentOpen(false);
+                            return;
+                          }
+                          void openFromSidebar(s);
+                        }}
+                        onCancel={(id) => void cancelSubagent(id)}
+                        onClose={() => setSubagentOpen(false)}
+                      />
                     )}
-                  </button>
-                  {subagentOpen && (
-                    <SubagentPanel
-                      sessions={subagentSessions}
-                      activeIds={activeIds}
-                      sideIds={sideSessionIds}
-                      onOpen={(s) => {
-                        if (sideSessionIds.has(s.id)) {
-                          openSideChat(s.id, sessionId);
-                          setSubagentOpen(false);
-                          return;
-                        }
-                        void openFromSidebar(s);
-                      }}
-                      onCancel={(id) => void cancelSubagent(id)}
-                      onClose={() => setSubagentOpen(false)}
-                    />
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
               <div className="composer-bottom-right">
                 <div className="model-select">

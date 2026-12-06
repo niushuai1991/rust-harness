@@ -114,15 +114,15 @@ it("实际样式下审批和拒绝入口可见", async () => {
   expect(within(approval).getByRole("button", { name: "拒绝" })).toBeVisible();
 });
 
-it("实际样式下输入框加号、后台任务、子代理图标同组靠左，其余控件靠右", async () => {
+it("actual styles hide inactive composer icons and keep right controls aligned", async () => {
   render(<App />);
   await screen.findByText("会话 A");
-  // 草稿态：加号与子代理已在同一图标组，后台任务入口不渲染。
+  // Drafts have no active jobs or subagents.
   const draftTools = screen
     .getByRole("button", { name: "添加内容" })
     .closest<HTMLElement>(".composer-tools");
   expect(draftTools).not.toBeNull();
-  expect(within(draftTools!).getByRole("button", { name: "子代理" })).toBeInTheDocument();
+  expect(draftTools!.querySelector(".composer-subagent")).toBeNull();
   expect(screen.queryByRole("button", { name: "运行中后台任务" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("会话 A").closest("button")!);
   await screen.findByText("内容 a");
@@ -132,12 +132,11 @@ it("实际样式下输入框加号、后台任务、子代理图标同组靠左�
     .closest<HTMLElement>(".composer-tools")!;
   expect(tools.parentElement).toBe(bottom);
   expect(bottom.firstElementChild).toBe(tools);
-  // 组内从左到右：加号、后台任务、子代理。
+  // Inactive task and subagent icons stay hidden.
   const plus = within(tools).getByRole("button", { name: "添加内容" });
-  const jobs = within(tools).getByRole("button", { name: "运行中后台任务" });
-  const subagent = within(tools).getByRole("button", { name: "子代理" });
-  expect(plus.compareDocumentPosition(jobs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(jobs.compareDocumentPosition(subagent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(plus).toBeInTheDocument();
+  expect(tools.querySelector(".composer-jobs")).toBeNull();
+  expect(tools.querySelector(".composer-subagent")).toBeNull();
   expect(getComputedStyle(tools).display).toBe("flex");
   // 模型选择、用量环与发送按钮归入右侧控件组，以自动左外边距靠右；窄到放不下时整组换行，不溢出输入框。
   const right = within(bottom)
