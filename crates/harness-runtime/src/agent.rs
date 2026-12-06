@@ -5531,9 +5531,12 @@ impl Runtime {
     }
 
     /// 侧聊派生（/side）：复制父会话历史作为模型参考背景，但界面从空白开始——
-    /// 复制事件后追加合成说明消息与继承边界（`side.boundary`，封口式：`afterSeq`
-    /// 记自身位置），登记父子关系并把侧聊挂到父会话名下（列表据此隐藏，经父会话
-    /// 的子代理入口切回）。
+    /// 复制事件后补齐未结算的工具调用、追加合成说明消息与继承边界（`side.boundary`，
+    /// 封口式：`afterSeq` 记自身位置），登记父子关系并把侧聊挂到父会话名下（列表据此
+    /// 隐藏，经父会话的子代理入口切回）。
+    ///
+    /// 父会话回合运行中也能派生：拿不到会话边界锁时按当前已持久化快照复制，
+    /// 未闭合回合会在说明消息里标注，主会话回合不受影响。
     pub async fn fork_as_side(&self, id: &str) -> AppResult<SessionInfo> {
         if self.parent_of(id).is_some() {
             return Err(AppError::new(
@@ -5541,8 +5544,9 @@ impl Runtime {
                 "当前会话已是子会话，不能再派生侧聊；请回到主会话操作",
             ));
         }
-        let _boundary = self.session_boundary(id).await;
-        // 等待边界锁期间归属可能变化（如并发工具调用收养了本会话），复查一次。
+        // 回合运行中派生不阻塞：拿不到会话边界锁说明父会话正在执行回合，
+        // 直接按当前已持久化快照复制（未结算的工具调用在下面补齐）。
+        let _boundary = self.try_session_boundary(id);
         if self.parent_of(id).is_some() {
             return Err(AppError::new(
                 "AGENT_SCOPE",
@@ -5551,9 +5555,15 @@ impl Runtime {
         }
         let original = self.store.session(id).await?;
         let events = self.store.events(id, 0).await?;
+        // 快照可能截在回合中间（父会话正在运行）：未闭合回合要在说明消息里标注，
+        // 未结算的工具调用要补保守结果——否则投影出的请求带着没有结果的 tool_calls。
+        let unfinished = unfinished_turn(&events);
+        let unsettled_calls = unsettled_tool_calls(&events);
         let title = self.next_side_title(&original).await?;
         let side = self
             .replay_into_new_session(&original, events, title)
+            .await?;
+        self.settle_inherited_tool_calls(&side.id, unsettled_calls)
             .await?;
         // 说明消息属于"继承包"，先落；边界事件随后封口，`afterSeq` 记自身位置，
         // 界面时间线按 `seq > afterSeq` 取段——继承历史、说明消息与边界一并隐藏。
@@ -5562,7 +5572,7 @@ impl Runtime {
                 &side.id,
                 "user.message",
                 json!({
-                    "content": "以上对话继承自父会话，仅供你参考背景。请不要主动延续父会话的进行中工作，只回答我在本侧聊中提出的新问题；除非我在本侧聊中明确提出，不要修改工作区文件。",
+                    "content": inherited_notice(unfinished),
                     "source": "side_inherited",
                 }),
             )
@@ -5586,6 +5596,33 @@ impl Runtime {
         )
         .await?;
         Ok(side)
+    }
+
+    /// 侧聊继承包里的未结算工具调用补一条保守结果：父会话回合仍在进行中，本侧聊不等它，
+    /// 与恢复路径的「执行中断」结果同形（`isError` + `status:"unknown"`，不伪造成功）。
+    async fn settle_inherited_tool_calls(
+        &self,
+        session: &str,
+        calls: Vec<(Value, bool)>,
+    ) -> AppResult<()> {
+        for (call, has_call_event) in calls {
+            if !has_call_event {
+                self.append(session, "tool.call", call.clone()).await?;
+            }
+            self.append(
+                session,
+                "tool.result",
+                json!({
+                    "callId": call["id"],
+                    "name": call["name"],
+                    "content": "父会话回合仍在进行中，本侧聊未等待该调用结算；外部操作是否完成未知，未自动重试。",
+                    "isError": true,
+                    "status": "unknown",
+                }),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// 重复派生时按已占用标题递增编号：`· 侧聊`、`· 侧聊 2`、`· 侧聊 3`……
@@ -6059,6 +6096,57 @@ fn workspace_context(
     }
     Ok(context)
 }
+/// 侧聊继承说明消息：父会话回合仍在进行中时额外标注快照截断位置。
+fn inherited_notice(unfinished_turn: bool) -> &'static str {
+    if unfinished_turn {
+        "以上对话继承自父会话，仅供你参考背景。父会话当前回合仍在进行中，其后续进展不在本历史中。请不要主动延续父会话的进行中工作，只回答我在本侧聊中提出的新问题；除非我在本侧聊中明确提出，不要修改工作区文件。"
+    } else {
+        "以上对话继承自父会话，仅供你参考背景。请不要主动延续父会话的进行中工作，只回答我在本侧聊中提出的新问题；除非我在本侧聊中明确提出，不要修改工作区文件。"
+    }
+}
+
+/// 快照末尾是否存在未闭合回合：最后一个 `turn.start` 晚于最后一个 `turn.end`。
+/// 父会话回合运行中派生侧聊时，快照正截在这样的位置。
+fn unfinished_turn(events: &[SessionEvent]) -> bool {
+    let start = events.iter().rposition(|e| e.kind == "turn.start");
+    let end = events.iter().rposition(|e| e.kind == "turn.end");
+    match (start, end) {
+        (Some(start), Some(end)) => start > end,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// 未结算的工具调用：`assistant.message.toolCalls` 中缺少 `tool.result` 的调用，
+/// 并标注该调用是否已有独立的 `tool.call` 事件（与恢复路径一致，缺则补）。
+fn unsettled_tool_calls(events: &[SessionEvent]) -> Vec<(Value, bool)> {
+    let settled: HashSet<&str> = events
+        .iter()
+        .filter(|e| e.kind == "tool.result")
+        .filter_map(|e| e.data["callId"].as_str())
+        .collect();
+    let announced: HashSet<&str> = events
+        .iter()
+        .filter(|e| e.kind == "tool.call")
+        .filter_map(|e| e.data["id"].as_str())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut calls = Vec::new();
+    for call in events
+        .iter()
+        .filter(|e| e.kind == "assistant.message")
+        .flat_map(|e| e.data["toolCalls"].as_array().into_iter().flatten())
+    {
+        if let Some(id) = call["id"].as_str()
+            && !settled.contains(id)
+            && seen.insert(id.to_owned())
+        {
+            calls.push((call.clone(), announced.contains(id)));
+        }
+    }
+    calls
+}
+
 pub fn project_messages(events: &[SessionEvent]) -> Vec<ModelMessage> {
     project_turn(events).0
 }

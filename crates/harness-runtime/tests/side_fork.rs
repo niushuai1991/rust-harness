@@ -120,3 +120,88 @@ async fn side_fork_titles_are_numbered_for_multiple_opens() {
     assert_eq!(first.title, "父会话 · 侧聊");
     assert_eq!(second.title, "父会话 · 侧聊 2");
 }
+
+#[tokio::test]
+async fn side_fork_does_not_wait_for_running_turn() {
+    let (_temp, runtime, _workspace_id, session_id) = setup().await;
+    runtime
+        .append(&session_id, "user.message", json!({"content": "hi"}))
+        .await
+        .unwrap();
+    // 模拟回合进行中：会话串行锁由回合持有（execute_message 在回合全程持有该锁）。
+    let guard = runtime.session_boundary(&session_id).await;
+    let side = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        runtime.fork_as_side(&session_id),
+    )
+    .await
+    .expect("父会话回合运行中时也必须立即派生侧聊，不得等待边界锁")
+    .unwrap();
+    drop(guard);
+    let events = runtime.store.events(&side.id, 0).await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "user.message" && e.data["content"] == json!("hi"))
+    );
+}
+
+#[tokio::test]
+async fn side_fork_settles_unfinished_turn_tool_calls() {
+    let (_temp, runtime, _workspace_id, session_id) = setup().await;
+    // 回合刚落到「助手发起工具调用」：没有 tool.result，也没有 turn.end。
+    runtime
+        .append(&session_id, "turn.start", json!({"runId": "run-1"}))
+        .await
+        .unwrap();
+    runtime
+        .append(
+            &session_id,
+            "user.message",
+            json!({"content": "跑一下测试"}),
+        )
+        .await
+        .unwrap();
+    runtime
+        .append(
+            &session_id,
+            "assistant.message",
+            json!({
+                "content": "",
+                "toolCalls": [{"id": "call-1", "name": "shell", "arguments": {"command": "cargo test"}}],
+            }),
+        )
+        .await
+        .unwrap();
+
+    let side = runtime.fork_as_side(&session_id).await.unwrap();
+    let events = runtime.store.events(&side.id, 0).await.unwrap();
+    // 未结算的调用必须补一条保守结果，否则投影出的请求含未配对 tool_calls。
+    let settled = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.data["callId"] == json!("call-1"))
+        .expect("未结算的工具调用必须补齐 tool.result");
+    assert_eq!(settled.data["isError"], json!(true));
+    assert_eq!(settled.data["status"], json!("unknown"));
+    // 合成说明消息要标注父会话回合仍在进行中。
+    let notice = events
+        .iter()
+        .find(|e| e.kind == "user.message" && e.data["source"] == json!("side_inherited"))
+        .expect("合成说明消息");
+    assert!(
+        notice.data["content"]
+            .as_str()
+            .unwrap()
+            .contains("仍在进行中")
+    );
+    // 补齐结果与说明消息都落在继承包内（边界之前）。
+    let boundary = events
+        .iter()
+        .position(|e| e.kind == "side.boundary")
+        .expect("继承边界");
+    let settled_at = events
+        .iter()
+        .position(|e| e.kind == "tool.result" && e.data["callId"] == json!("call-1"))
+        .unwrap();
+    assert!(settled_at < boundary);
+}
