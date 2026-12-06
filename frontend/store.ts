@@ -137,12 +137,7 @@ export const useChat = create<State>((set) => ({
 function emptyTimeline(): TimelineState {
   return { throughSeq: "0", turns: [] };
 }
-function storeTimeline(
-  state: State,
-  id: string,
-  timeline: TimelineState,
-  events: SessionEvent[],
-) {
+function storeTimeline(state: State, id: string, timeline: TimelineState, events: SessionEvent[]) {
   const lru = [id, ...state.timelineLru.filter((item) => item !== id)],
     allEvents = { ...state.events, [id]: events },
     timelines = { ...state.timelines, [id]: timeline };

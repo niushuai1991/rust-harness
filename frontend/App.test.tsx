@@ -2066,19 +2066,21 @@ describe("同步审阅（右侧面板）", () => {
   });
 });
 describe("右侧面板", () => {
-  it("顶栏侧面板开关：打开进入主页视图，再点关闭", async () => {
+  it("顶栏右侧面板开关：打开进入主页标签，再点隐藏面板", async () => {
     await renderOpenA();
-    const toggle = screen.getByRole("button", { name: "侧面板" });
+    const toggle = screen.getByRole("button", { name: "打开右侧面板" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
     expect(useSidePanel.getState()).toMatchObject({ open: true, view: "home" });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-label", "关闭右侧面板");
     expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(useSidePanel.getState().open).toBe(false);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-label", "打开右侧面板");
   });
-  it("顶栏“查看更改”开关面板：默认勾选非冲突文件，展开懒加载行级差异，Escape 关闭", async () => {
+  it("顶栏“查看更改”打开更改标签页：默认勾选非冲突文件，展开懒加载行级差异，Escape 关闭", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name: string, args: any) => {
       if (name === "workspace_diff")
@@ -3718,10 +3720,8 @@ describe("子代理与任务状态可视化", () => {
       "aria-selected",
       "true",
     );
-    expect(within(drawer).getByRole("tab", { name: "计划" })).toHaveAttribute(
-      "aria-selected",
-      "false",
-    );
+    // 计划索引标签只在打开索引后出现，独立计划标签页不依赖它。
+    expect(within(drawer).queryByRole("tab", { name: "计划" })).not.toBeInTheDocument();
   });
   it("实时写入计划后自动打开右侧计划抽屉并刷新面板数据", async () => {
     const original = mocks.command.getMockImplementation()!;
@@ -3999,7 +3999,7 @@ describe("计划抽屉跨工作区", () => {
     await waitFor(() => expect(resolveList).toBeTypeOf("function"));
     expect(useSidePanel.getState()).toMatchObject({
       open: false,
-      view: "changes",
+      view: "home",
       previewPath: null,
       webUrl: null,
     });
@@ -4025,8 +4025,10 @@ describe("计划抽屉跨工作区", () => {
       "aria-selected",
       "true",
     );
-    expect(within(panel).getByRole("tab", { name: "更改" })).toBeDisabled();
-    expect(within(panel).getByRole("tab", { name: "预览" })).toBeDisabled();
+    // 无项目会话不预置更改与预览标签：它们只在有内容可看时按需出现。
+    expect(within(panel).queryByRole("tab", { name: "更改" })).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("tab", { name: "预览" })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("tab", { name: "主页" })).toBeInTheDocument();
   });
 });
 describe("模型选择", () => {
@@ -7698,7 +7700,7 @@ describe("侧面板 tab 会话隔离", () => {
     try {
       render(<App />);
       await openSessionA();
-      fireEvent.click(screen.getByRole("button", { name: "侧面板" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开右侧面板" }));
       await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
       await emitTauriEvent("web-panel-agent-open", {
         url: "https://a.example.com/",
@@ -7709,11 +7711,11 @@ describe("侧面板 tab 会话隔离", () => {
         view: "web",
         webUrl: "https://a.example.com/",
       });
-      // 切到会话 B：会话 A 的网页 tab 隐藏，视图回缺省更改。
+      // 切到会话 B：会话 A 的网页标签隐藏，只剩缺省主页。
       await openSidebarSession(/会话 B/);
       expect(useSidePanel.getState()).toMatchObject({
         activeSessionId: "b",
-        view: "changes",
+        view: "home",
         webUrl: null,
       });
       expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
@@ -7734,7 +7736,7 @@ describe("侧面板 tab 会话隔离", () => {
     try {
       render(<App />);
       await openSessionA();
-      fireEvent.click(screen.getByRole("button", { name: "侧面板" }));
+      fireEvent.click(screen.getByRole("button", { name: "打开右侧面板" }));
       await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
       // 归属会话 B（自动化/子代理）：当前面板不被打扰，仍停留在主页视图。
       await emitTauriEvent("web-panel-agent-open", {

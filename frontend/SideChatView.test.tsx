@@ -245,9 +245,7 @@ describe("侧聊视图", () => {
   it("侧聊回合结束事件触发补拉最新时间线", async () => {
     render(<SideChatView {...baseProps()} />);
     await waitFor(() => expect(mocks.listeners.has("session-steering-event")).toBe(true));
-    const calls = mocks.command.mock.calls.filter(
-      ([name]) => name === "session_timeline",
-    ).length;
+    const calls = mocks.command.mock.calls.filter(([name]) => name === "session_timeline").length;
     for (const handler of [...(mocks.listeners.get("session-steering-event") ?? [])])
       await act(async () =>
         handler({

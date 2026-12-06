@@ -99,9 +99,7 @@ describe("计划与目标面板", () => {
     await screen.findByText("会话一");
     fireEvent.click(screen.getByRole("button", { name: "演变历史" }));
     await screen.findByText("该会话暂无状态记录。");
-    expect(
-      mocks.command.mock.calls.filter(([name]) => name === "session_events"),
-    ).toHaveLength(1);
+    expect(mocks.command.mock.calls.filter(([name]) => name === "session_events")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     expect(mocks.command.mock.calls.filter(([name]) => name === "plan_overview")).toHaveLength(2);
   });
