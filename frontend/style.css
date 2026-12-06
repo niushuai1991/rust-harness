@@ -2596,31 +2596,69 @@ h1 {
   padding: 3px;
   overflow-x: auto;
   scrollbar-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .side-panel-tabs::-webkit-scrollbar {
   display: none;
 }
-.side-panel-tabs button {
+/* 单个标签：tab 按钮 + 独立关闭按钮并排，关闭按钮不再嵌套在 tab 内。 */
+.side-tab {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.side-tab.is-active {
+  background: var(--panel);
+  box-shadow: 0 1px 3px rgba(32, 33, 36, 0.14);
+}
+.side-tab > button[role="tab"] {
   border: 0;
   background: transparent;
-  border-radius: 6px;
-  padding: 5px 13px;
+  border-radius: 6px 0 0 6px;
+  padding: 5px 2px 5px 11px;
   font-size: 12px;
   color: var(--muted);
   justify-content: center;
   flex-shrink: 0;
-}
-.side-panel-tabs button[aria-selected="true"] {
-  background: var(--panel);
-  color: var(--text);
-  font-weight: 550;
-  box-shadow: 0 1px 3px rgba(32, 33, 36, 0.14);
-}
-.side-panel-tabs .plan-tab {
-  max-width: 130px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.side-tab.is-active > button[role="tab"] {
+  color: var(--text);
+  font-weight: 550;
+}
+.side-tab-close {
+  border: 0;
+  background: transparent;
+  border-radius: 0 6px 6px 0;
+  padding: 4px 6px 4px 2px;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+}
+.side-tab-close:hover {
+  background: var(--selected);
+  color: var(--text);
+}
+/* 标签栏右侧的新建标签页按钮。 */
+.tab-add {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 7px;
+  padding: 5px;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.tab-add:hover {
+  background: var(--surface);
+  color: var(--text);
 }
 .side-panel-tabs .tab-dot {
   width: 6px;
@@ -2628,6 +2666,59 @@ h1 {
   border-radius: 50%;
   background: #ba694a;
   flex-shrink: 0;
+}
+/* 新标签页：入口卡片区。 */
+.side-new-tab {
+  padding: 26px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.side-new-tab-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.side-new-tab-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.side-new-tab-actions > button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  text-align: left;
+  font-size: 13px;
+}
+.side-new-tab-actions > button:hover {
+  background: var(--surface);
+}
+.side-new-tab-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.side-new-tab-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.side-new-tab-text > span {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
 }
 .side-panel-body {
   flex: 1;

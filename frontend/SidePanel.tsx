@@ -1,12 +1,19 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { useSidePanel } from "./sidePanelStore";
+import { Plus, X } from "lucide-react";
+import {
+  isPlanSideTab,
+  planSideTabSession,
+  useSidePanel,
+  type PlanTab,
+  type SideTabId,
+} from "./sidePanelStore";
 import { ChangesView } from "./ChangesView";
 import { PreviewView } from "./PreviewView";
 import { WebPanel } from "./WebPanel";
 import { PlanDetailPanel, PlansPanel } from "./PlansPanel";
 import { SideChatView, type SideChatViewProps } from "./SideChatView";
 import { SidePanelHome } from "./SidePanelHome";
+import { SidePanelNewTab } from "./SidePanelNewTab";
 const PdfView = lazy(() => import("./PdfView").then((module) => ({ default: module.PdfView })));
 import type { ExecutionMode } from "./types";
 const WIDTH_KEY = "side-panel-width";
@@ -15,14 +22,41 @@ function savedWidth() {
   const value = Number(localStorage.getItem(WIDTH_KEY));
   return Number.isFinite(value) && value >= MIN_WIDTH ? value : 430;
 }
+/// 标签文字：计划详情标签取登记的计划标题，其余为固定名称。
+function tabLabel(tab: SideTabId, planTabs: PlanTab[]) {
+  if (isPlanSideTab(tab)) {
+    const sessionId = planSideTabSession(tab);
+    return planTabs.find((t) => t.sessionId === sessionId)?.title ?? "计划";
+  }
+  switch (tab) {
+    case "home":
+      return "主页";
+    case "changes":
+      return "更改";
+    case "preview":
+      return "预览";
+    case "web":
+      return "网页";
+    case "pdf":
+      return "PDF";
+    case "plans":
+      return "计划";
+    case "chat":
+      return "侧聊";
+    case "new":
+      return "新标签页";
+  }
+}
 export type SideChatHostProps = Omit<SideChatViewProps, "sessionId" | "parentSessionId">;
-// 右侧面板容器：主页 + 更改审阅 + 文件预览 + 侧聊；宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
+// 右侧面板容器：打开时只有主页标签，更改 / 预览 / 计划等按事件打开并可逐个关闭；
+// 宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
 export function SidePanel({
   workspaceId,
   executionMode,
   currentSessionId = "",
   planRevision = 0,
   onOpenSession = () => {},
+  onStartSideChat,
   sideChat,
 }: {
   workspaceId: string;
@@ -30,19 +64,23 @@ export function SidePanel({
   currentSessionId?: string;
   planRevision?: number;
   onOpenSession?: (sessionId: string, workspaceId: string) => void;
+  /// 新标签页里的「侧边聊天」入口：由宿主派生侧聊并打开侧聊标签。
+  onStartSideChat?: () => void;
   sideChat?: SideChatHostProps;
 }) {
   const open = useSidePanel((s) => s.open),
-    view = useSidePanel((s) => s.view),
+    tabs = useSidePanel((s) => s.tabs),
+    activeTab = useSidePanel((s) => s.activeTab),
     previewPath = useSidePanel((s) => s.previewPath),
     webUrl = useSidePanel((s) => s.webUrl),
     pdfPath = useSidePanel((s) => s.pdfPath),
     pdfRevision = useSidePanel((s) => s.pdfRevision),
     planTabs = useSidePanel((s) => s.planTabs),
-    planTabId = useSidePanel((s) => s.planTabId),
     chatSessionId = useSidePanel((s) => s.chatSessionId),
     chatParentSessionId = useSidePanel((s) => s.chatParentSessionId),
-    setView = useSidePanel((s) => s.setView),
+    activateTab = useSidePanel((s) => s.activateTab),
+    closeTab = useSidePanel((s) => s.closeTab),
+    openNewTab = useSidePanel((s) => s.openNewTab),
     close = useSidePanel((s) => s.close);
   const pdfSession = useRef({ revision: pdfRevision, sessionId: currentSessionId });
   if (pdfSession.current.revision !== pdfRevision)
@@ -50,7 +88,8 @@ export function SidePanel({
   const [width, setWidth] = useState(savedWidth);
   const widthRef = useRef(width);
   widthRef.current = width;
-  // 侧聊有待处理审批/提问时在 tab 上提示（侧聊不出现在侧栏，不能只靠会话行徽标）。
+  const chatActive = activeTab === "chat" && !!sideChat;
+  // 侧聊有待处理审批/提问时在标签上提示（侧聊不出现在侧栏，不能只靠会话行徽标）。
   const chatAttention =
     !!chatSessionId &&
     !!sideChat &&
@@ -93,105 +132,102 @@ export function SidePanel({
     handle.addEventListener("pointerup", up);
   }
   if (!open) return null;
+  function renderContent() {
+    if (activeTab === null) return null;
+    if (isPlanSideTab(activeTab))
+      return <PlanDetailPanel sessionId={planSideTabSession(activeTab)} revision={planRevision} />;
+    switch (activeTab) {
+      case "home":
+        return <SidePanelHome workspaceId={workspaceId} />;
+      case "changes":
+        return <ChangesView workspaceId={workspaceId} executionMode={executionMode} />;
+      case "preview":
+        return <PreviewView workspaceId={workspaceId} path={previewPath} />;
+      case "pdf":
+        return pdfPath ? (
+          <Suspense fallback={<div className="side-empty">正在加载 PDF…</div>}>
+            <PdfView key={pdfRevision} path={pdfPath} sessionId={pdfSession.current.sessionId} />
+          </Suspense>
+        ) : (
+          <div className="side-empty">没有可预览的 PDF</div>
+        );
+      case "plans":
+        return (
+          <PlansPanel
+            currentSessionId={currentSessionId}
+            revision={planRevision}
+            onOpenSession={onOpenSession}
+          />
+        );
+      case "web":
+        return <WebPanel url={webUrl} />;
+      case "new":
+        return (
+          <SidePanelNewTab
+            workspaceId={workspaceId}
+            sessionId={currentSessionId}
+            onStartSideChat={onStartSideChat}
+          />
+        );
+      // 侧聊内容由下方常驻挂载渲染。
+      case "chat":
+        return null;
+    }
+  }
   return (
     <aside
       className="side-panel"
       style={{ width }}
-      aria-label={view === "chat" && sideChat ? "侧聊面板" : "文件面板"}
+      aria-label={chatActive ? "侧聊面板" : "文件面板"}
     >
       <header className="side-panel-head">
         <div className="side-panel-tabs" role="tablist" aria-label="面板视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "home"}
-            onClick={() => setView("home")}
-          >
-            主页
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "changes"}
-            disabled={!workspaceId}
-            title={workspaceId ? "" : "无项目会话没有关联项目，没有可审阅的变更"}
-            onClick={() => setView("changes")}
-          >
-            更改
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "preview"}
-            disabled={!workspaceId}
-            title={workspaceId ? "" : "无项目会话没有关联项目"}
-            onClick={() => setView("preview")}
-          >
-            预览
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === "plans" && planTabId === null}
-            onClick={() => useSidePanel.getState().openPlans()}
-          >
-            计划
-          </button>
-          {planTabs.map((tab) => (
-            <button
-              key={tab.sessionId}
-              type="button"
-              role="tab"
-              className="plan-tab"
-              title={tab.title}
-              aria-selected={view === "plans" && planTabId === tab.sessionId}
-              onClick={() => useSidePanel.getState().openPlanDetail(tab.sessionId)}
-            >
-              {tab.title}
-            </button>
-          ))}
-          {chatSessionId && sideChat && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "chat"}
-              onClick={() => setView("chat")}
-            >
-              侧聊
-              {chatAttention && (
-                <span className="tab-dot" role="img" aria-label="侧聊有待处理事项" />
-              )}
-            </button>
-          )}
-          {pdfPath && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "pdf"}
-              onClick={() => setView("pdf")}
-            >
-              PDF
-            </button>
-          )}
-          {webUrl && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "web"}
-              onClick={() => setView("web")}
-            >
-              网页
-            </button>
-          )}
+          {tabs.map((tab) => {
+            const label = tabLabel(tab, planTabs);
+            return (
+              <div key={tab} className={`side-tab${activeTab === tab ? " is-active" : ""}`}>
+                <button
+                  type="button"
+                  role="tab"
+                  title={label}
+                  aria-selected={activeTab === tab}
+                  onClick={() => activateTab(tab)}
+                >
+                  {label}
+                  {tab === "chat" && chatAttention && (
+                    <span className="tab-dot" role="img" aria-label="侧聊有待处理事项" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="side-tab-close"
+                  aria-label={`关闭${label}`}
+                  title={`关闭${label}`}
+                  onClick={() => closeTab(tab)}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
         </div>
+        <button
+          type="button"
+          className="tab-add"
+          aria-label="新建标签页"
+          title="新建标签页"
+          onClick={openNewTab}
+        >
+          <Plus size={14} />
+        </button>
         <button type="button" className="icon-soft" aria-label="关闭面板" onClick={close}>
           <X size={17} />
         </button>
       </header>
-      <div className={`side-panel-body${view === "chat" ? " is-chat" : ""}`}>
-        {/* 侧聊常驻挂载：切到其他视图只隐藏，切回保留草稿与滚动位置。 */}
+      <div className={`side-panel-body${chatActive ? " is-chat" : ""}`}>
+        {/* 侧聊常驻挂载：切到其他标签只隐藏，切回保留草稿与滚动位置。 */}
         {chatSessionId && sideChat && (
-          <div className="side-chat-pane" hidden={view !== "chat"}>
+          <div className="side-chat-pane" hidden={!chatActive}>
             <SideChatView
               key={chatSessionId}
               sessionId={chatSessionId}
@@ -200,30 +236,7 @@ export function SidePanel({
             />
           </div>
         )}
-        {view !== "chat" &&
-          (view === "home" ? (
-            <SidePanelHome workspaceId={workspaceId} />
-          ) : view === "changes" ? (
-            <ChangesView workspaceId={workspaceId} executionMode={executionMode} />
-          ) : view === "preview" ? (
-            <PreviewView workspaceId={workspaceId} path={previewPath} />
-          ) : view === "pdf" && pdfPath ? (
-            <Suspense fallback={<div className="side-empty">正在加载 PDF…</div>}>
-              <PdfView key={pdfRevision} path={pdfPath} sessionId={pdfSession.current.sessionId} />
-            </Suspense>
-          ) : view === "plans" ? (
-            planTabId ? (
-              <PlanDetailPanel sessionId={planTabId} revision={planRevision} />
-            ) : (
-              <PlansPanel
-                currentSessionId={currentSessionId}
-                revision={planRevision}
-                onOpenSession={onOpenSession}
-              />
-            )
-          ) : (
-            <WebPanel url={webUrl} />
-          ))}
+        {renderContent()}
       </div>
       <div
         className="side-panel-resizer"

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SidePanel } from "./SidePanel";
 import { useSidePanel } from "./sidePanelStore";
 vi.mock("./PlansPanel", () => ({
@@ -69,43 +69,136 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("面板标签页生命周期", () => {
+  it("打开面板只有主页标签，更改、预览、计划不预先出现", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openHome());
+    expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
+    for (const label of ["更改", "预览", "计划", "网页", "PDF", "侧聊"])
+      expect(screen.queryByRole("tab", { name: label })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
+  });
+  it("查看更改事件追加更改标签，每个标签都有独立关闭按钮", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openChanges());
+    expect(screen.getByRole("tab", { name: "更改" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭更改" }));
+    expect(screen.queryByRole("tab", { name: "更改" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
+  });
+  it("关闭最后一个标签时面板随之收起", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openHome());
+    fireEvent.click(screen.getByRole("button", { name: "关闭主页" }));
+    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
+    expect(useSidePanel.getState()).toMatchObject({ open: false, tabs: [], activeTab: null });
+  });
+  it("关闭激活标签回到左侧相邻标签，其他标签保留", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openChanges();
+      useSidePanel.getState().openPreview("src/app.ts");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
+    expect(screen.getByRole("tab", { name: "更改" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "主页" })).toBeInTheDocument();
+  });
+  it("关闭面板只隐藏，重开后标签仍在", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openChanges();
+      useSidePanel.getState().openPreview("a.ts");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
+    act(() => useSidePanel.getState().openHome());
+    expect(screen.getByRole("tab", { name: "更改" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "预览" })).toBeInTheDocument();
+  });
+  it("Escape 关闭面板且标签状态保留", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openPreview("a.ts"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
+    act(() => useSidePanel.getState().openChanges());
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "预览" })).toBeInTheDocument();
+  });
+});
+
+describe("新建标签页", () => {
+  it("加号新建标签页，提供更改与侧边聊天入口", () => {
+    const onStartSideChat = vi.fn();
+    render(<SidePanel workspaceId="w" currentSessionId="s1" onStartSideChat={onStartSideChat} />);
+    act(() => useSidePanel.getState().openHome());
+    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    expect(screen.getByRole("tab", { name: "新标签页" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("button", { name: /^更改/ }));
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    fireEvent.click(screen.getByRole("button", { name: /^侧边聊天/ }));
+    expect(onStartSideChat).toHaveBeenCalledTimes(1);
+  });
+  it("无项目会话禁用更改入口，无会话禁用侧边聊天入口", () => {
+    render(<SidePanel workspaceId="" currentSessionId="" onStartSideChat={() => {}} />);
+    act(() => useSidePanel.getState().openNewTab());
+    expect(screen.getByRole("button", { name: /^更改/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^侧边聊天/ })).toBeDisabled();
+  });
+  it("新标签页只有一个，重复点加号只激活", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openNewTab();
+      useSidePanel.getState().openChanges();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "新建标签页" }));
+    expect(screen.getByRole("tab", { name: "新标签页" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("tab").filter((tab) => tab.textContent === "新标签页")).toHaveLength(
+      1,
+    );
+  });
+});
+
 describe("右侧面板容器", () => {
   it("每个计划独立标签页：只显示单会话计划，可切换与关闭", () => {
     render(<SidePanel workspaceId="w" />);
     act(() => useSidePanel.getState().openPlanDetail("s1", "会话一"));
     expect(screen.getByRole("tab", { name: "会话一" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("计划详情 s1")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "计划" })).toHaveAttribute("aria-selected", "false");
-    fireEvent.click(screen.getByRole("tab", { name: "计划" }));
+    // 计划索引标签在打开索引后才出现。
+    expect(screen.queryByRole("tab", { name: "计划" })).not.toBeInTheDocument();
+    act(() => useSidePanel.getState().openPlans());
     expect(screen.getByText("计划索引视图")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "会话一" })).toHaveAttribute("aria-selected", "false");
     act(() => useSidePanel.getState().openPlanDetail("s2", "会话二"));
     expect(screen.getByRole("tab", { name: "会话二" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("计划详情 s2")).toBeInTheDocument();
-    // 计划 tab 在其他视图保留，可随时切回
-    fireEvent.click(screen.getByRole("tab", { name: "更改" }));
+    act(() => useSidePanel.getState().openChanges());
     expect(screen.getByRole("tab", { name: "会话一" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "会话一" }));
     expect(screen.getByText("计划详情 s1")).toBeInTheDocument();
     act(() => useSidePanel.getState().closePlanTab("s1"));
     expect(screen.queryByRole("tab", { name: "会话一" })).not.toBeInTheDocument();
   });
-  it("计划 tab 可切换且计划内容不再是弹窗", async () => {
+  it("计划内容不是弹窗，可从计划标签切回其他视图", async () => {
     const onOpenSession = vi.fn();
     render(<SidePanel workspaceId="w" currentSessionId="s1" onOpenSession={onOpenSession} />);
-    act(() => useSidePanel.getState().openChanges());
-    fireEvent.click(screen.getByRole("tab", { name: "计划" }));
+    act(() => {
+      useSidePanel.getState().openChanges();
+      useSidePanel.getState().openPlans();
+    });
     expect(screen.getByRole("tab", { name: "计划" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByText("计划索引视图")).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "计划与目标" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "预览" }));
-    expect(screen.getByText("预览视图 空")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "更改" }));
+    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
   });
-  it("主页 tab 切回主页视图，输入框与其他 tab 共存", () => {
+  it("主页标签切回主页视图，输入框与其他标签共存", () => {
     render(<SidePanel workspaceId="w" />);
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
+    act(() => useSidePanel.getState().openChanges());
     fireEvent.click(screen.getByRole("tab", { name: "主页" }));
     expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
@@ -114,19 +207,18 @@ describe("右侧面板容器", () => {
     fireEvent.click(screen.getByRole("tab", { name: "主页" }));
     expect(screen.getByLabelText("搜索网页或输入 URL")).toBeInTheDocument();
   });
-  it("默认不渲染，openChanges 后显示更改 tab", () => {
+  it("默认不渲染，打开事件后才出现面板与对应标签", () => {
     render(<SidePanel workspaceId="w" />);
     expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
+    act(() => useSidePanel.getState().openChanges());
     const panel = screen.getByRole("complementary", { name: "文件面板" });
-    expect(panel).toBeInTheDocument();
     expect(panel).toHaveTextContent("更改视图 w");
+    expect(within(panel).getByRole("tab", { name: "更改" })).toBeInTheDocument();
   });
-  it("tab 切换更改与预览，预览携带当前文件路径", () => {
+  it("标签切换携带当前预览文件路径", () => {
     render(<SidePanel workspaceId="w" />);
     act(() => {
+      useSidePanel.getState().openChanges();
       useSidePanel.getState().openPreview("src/app.ts");
     });
     expect(screen.getByText("预览视图 src/app.ts")).toBeInTheDocument();
@@ -135,31 +227,9 @@ describe("右侧面板容器", () => {
     fireEvent.click(screen.getByRole("tab", { name: "预览" }));
     expect(screen.getByText("预览视图 src/app.ts")).toBeInTheDocument();
   });
-  it("Escape 关闭面板且不丢视图状态，重开仍在原视图", () => {
-    render(<SidePanel workspaceId="w" />);
-    act(() => {
-      useSidePanel.getState().openPreview("a.ts");
-    });
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
-    expect(screen.getByText("更改视图 w")).toBeInTheDocument();
-  });
-  it("关闭按钮关闭面板", () => {
-    render(<SidePanel workspaceId="w" />);
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
-    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
-  });
   it("拖拽左缘分隔条调宽并记忆，宽度限制在 280px 到 60% 之间", () => {
     render(<SidePanel workspaceId="w" />);
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
+    act(() => useSidePanel.getState().openChanges());
     const panel = screen.getByRole("complementary", { name: "文件面板" });
     const resizer = screen.getByRole("separator", { name: "调整面板宽度" });
     fireEvent.pointerDown(resizer, { pointerId: 1 });
@@ -175,20 +245,22 @@ describe("右侧面板容器", () => {
   it("已保存的宽度在重开时恢复", () => {
     localStorage.setItem("side-panel-width", "520");
     render(<SidePanel workspaceId="w" />);
-    act(() => {
-      useSidePanel.getState().openChanges();
-    });
+    act(() => useSidePanel.getState().openChanges());
     expect(screen.getByRole("complementary", { name: "文件面板" }).style.width).toBe("520px");
     localStorage.removeItem("side-panel-width");
   });
 });
+
 it("网页面板显示当前地址并可切换回文件预览", () => {
   render(<SidePanel workspaceId="w" />);
-  act(() => useSidePanel.getState().openWeb("https://example.com/"));
+  act(() => {
+    useSidePanel.getState().openPreview("a.ts");
+    useSidePanel.getState().openWeb("https://example.com/");
+  });
   expect(screen.getByRole("tab", { name: "网页" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("https://example.com/")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "预览" }));
-  expect(screen.getByText("预览视图 空")).toBeInTheDocument();
+  expect(screen.getByText("预览视图 a.ts")).toBeInTheDocument();
 });
 
 it("本地 PDF 在右侧独立视图显示并可切换回来", async () => {
@@ -196,12 +268,12 @@ it("本地 PDF 在右侧独立视图显示并可切换回来", async () => {
   act(() => useSidePanel.getState().openPdf("D:/reports/a.pdf"));
   expect(screen.getByRole("tab", { name: "PDF" })).toHaveAttribute("aria-selected", "true");
   expect(await screen.findByText("PDF 视图 D:/reports/a.pdf")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "计划" }));
+  fireEvent.click(screen.getByRole("tab", { name: "主页" }));
   fireEvent.click(screen.getByRole("tab", { name: "PDF" }));
   expect(await screen.findByText("PDF 视图 D:/reports/a.pdf")).toBeInTheDocument();
 });
 
-it("切换会话后上一个会话的 PDF tab 隐藏，切回恢复", async () => {
+it("切换会话后上一个会话的 PDF 标签隐藏，切回恢复", async () => {
   const { rerender } = render(<SidePanel workspaceId="w" currentSessionId="a" />);
   act(() => {
     useSidePanel.getState().setActiveSession("a");
@@ -216,7 +288,7 @@ it("切换会话后上一个会话的 PDF tab 隐藏，切回恢复", async () =
   expect(screen.getByRole("tab", { name: "PDF" })).toBeInTheDocument();
 });
 
-it("网页、PDF 与侧聊 tab 随会话隔离：切换隐藏、切回恢复", async () => {
+it("网页、PDF 与侧聊标签随会话隔离：切换隐藏、切回恢复", async () => {
   const { rerender } = render(
     <SidePanel workspaceId="w" currentSessionId="a" sideChat={sideChatProps} />,
   );
@@ -229,14 +301,14 @@ it("网页、PDF 与侧聊 tab 随会话隔离：切换隐藏、切回恢复", a
   expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "PDF" })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "侧聊" })).toBeInTheDocument();
-  // 切到会话 b：会话 a 的 tab 全部隐藏，视图回缺省更改。
+  // 切到会话 b：会话 a 的标签全部隐藏，只剩缺省主页。
   act(() => useSidePanel.getState().setActiveSession("b"));
   rerender(<SidePanel workspaceId="w" currentSessionId="b" sideChat={sideChatProps} />);
   expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "PDF" })).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "侧聊" })).not.toBeInTheDocument();
-  expect(screen.getByText("更改视图 w")).toBeInTheDocument();
-  // 切回会话 a：tab 与视图整体恢复。
+  expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
+  // 切回会话 a：标签与激活项整体恢复。
   act(() => useSidePanel.getState().setActiveSession("a"));
   rerender(<SidePanel workspaceId="w" currentSessionId="a" sideChat={sideChatProps} />);
   expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
@@ -246,18 +318,29 @@ it("网页、PDF 与侧聊 tab 随会话隔离：切换隐藏、切回恢复", a
 });
 
 describe("侧聊抽屉", () => {
-  it("openChat 显示侧聊 tab 与常驻聊天视图，切到其他视图隐藏但不卸载", () => {
+  it("openChat 显示侧聊标签与常驻聊天视图，切到其他标签隐藏但不卸载", () => {
     render(<SidePanel workspaceId="w" sideChat={sideChatProps} />);
-    act(() => useSidePanel.getState().openChat("side-1", "a"));
+    act(() => {
+      useSidePanel.getState().openPreview("a.ts");
+      useSidePanel.getState().openChat("side-1", "a");
+    });
     expect(screen.getByRole("complementary", { name: "侧聊面板" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "侧聊" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("侧聊视图 side-1 / a")).toBeVisible();
     fireEvent.click(screen.getByRole("tab", { name: "预览" }));
     expect(screen.getByRole("tab", { name: "侧聊" })).toHaveAttribute("aria-selected", "false");
     expect(screen.getByText("侧聊视图 side-1 / a")).not.toBeVisible();
-    expect(screen.getByText("预览视图 空")).toBeVisible();
+    expect(screen.getByText("预览视图 a.ts")).toBeVisible();
     fireEvent.click(screen.getByRole("tab", { name: "侧聊" }));
     expect(screen.getByText("侧聊视图 side-1 / a")).toBeVisible();
+  });
+  it("关闭侧聊标签回到相邻标签并清除绑定", () => {
+    render(<SidePanel workspaceId="w" sideChat={sideChatProps} />);
+    act(() => useSidePanel.getState().openChat("side-1", "a"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭侧聊" }));
+    expect(screen.queryByRole("tab", { name: "侧聊" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "主页" })).toHaveAttribute("aria-selected", "true");
+    expect(useSidePanel.getState().chatSessionId).toBeNull();
   });
   it("侧聊输入框中的 Escape 不关闭面板", () => {
     render(<SidePanel workspaceId="w" sideChat={sideChatProps} />);
@@ -268,7 +351,7 @@ describe("侧聊抽屉", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "侧聊面板" })).not.toBeInTheDocument();
   });
-  it("侧聊有待处理审批时 tab 显示提示点", () => {
+  it("侧聊有待处理审批时标签显示提示点", () => {
     const approval = {
       id: "ap",
       sessionId: "side-1",

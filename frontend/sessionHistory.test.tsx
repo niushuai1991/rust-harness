@@ -130,9 +130,7 @@ describe("会话历史全量加载", () => {
     );
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
-      name === "session_timeline"
-        ? snapshot("a", many)
-        : original(name, args),
+      name === "session_timeline" ? snapshot("a", many) : original(name, args),
     );
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /会话 A/ }));
@@ -161,9 +159,9 @@ describe("回合导航跳转", () => {
     await openA();
     fireEvent.click(await screen.findByRole("button", { name: "跳转到：早先的问题" }));
     expect((await screen.findAllByText("早先的问题")).length).toBeGreaterThan(0);
-    expect(
-      mocks.command.mock.calls.some(([name]) => name === "session_turn_navigator_page"),
-    ).toBe(false);
+    expect(mocks.command.mock.calls.some(([name]) => name === "session_turn_navigator_page")).toBe(
+      false,
+    );
   });
 });
 

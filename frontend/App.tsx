@@ -2387,7 +2387,7 @@ export default function App() {
             <button
               className="soft"
               aria-expanded={sideOpen}
-              onClick={() => useSidePanel.getState().toggle()}
+              onClick={() => useSidePanel.getState().openChanges()}
               disabled={!workspaceId && !sessionId}
             >
               <GitCompareArrows size={16} />
@@ -2409,8 +2409,8 @@ export default function App() {
             <button
               type="button"
               className="icon-soft panel-toggle"
-              aria-label="侧面板"
-              title="侧面板"
+              aria-label={sideOpen ? "关闭右侧面板" : "打开右侧面板"}
+              title={sideOpen ? "关闭右侧面板" : "打开右侧面板"}
               aria-expanded={sideOpen}
               onClick={() =>
                 sideOpen ? useSidePanel.getState().close() : useSidePanel.getState().openHome()
@@ -3049,6 +3049,7 @@ export default function App() {
           useSidePanel.getState().close();
           openFromPanel(id, workspace);
         }}
+        onStartSideChat={() => void startSideConversation()}
         sideChat={{
           workspaceId,
           modelId,
