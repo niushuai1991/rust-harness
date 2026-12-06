@@ -4255,6 +4255,98 @@ describe("模型选择", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByRole("listbox", { name: "选择模型" })).toBeInTheDocument();
   });
+  it("切换会话恢复该会话最后执行模型；未发送的切换不保留", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "model_list") return structuredClone(models);
+      if (name === "provider_list") return structuredClone(builtinCatalog);
+      if (name === "default_selection_get") return null;
+      if (name === "default_selection_save") return null;
+      if (name === "session_list")
+        return [
+          { id: "a", workspaceId: "w", title: "会话 A" },
+          { id: "b", workspaceId: "w", title: "会话 B", modelId: "custom", modelEffort: "high" },
+        ];
+      return original(name, args);
+    });
+    render(<App />);
+    const trigger = await screen.findByLabelText("当前模型");
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+    // 会话 A 从未执行：保持当前选择。
+    await openSessionA();
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+    // 会话 B 有执行记录：切过去按记录恢复模型与档位。
+    await openSidebarSession(/会话 B/);
+    await screen.findByText("内容 b");
+    expect(trigger).toHaveTextContent("自定义 GLM");
+    expect(within(trigger).getByText("high")).toBeInTheDocument();
+    // 只在选择器里换模型、不发消息：切走再切回仍显示会话记录。
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(screen.getByRole("listbox", { name: "选择模型" })).getByText("DeepSeek Flash"),
+    );
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+    await openSidebarSession(/会话 A/);
+    await screen.findByText("内容 a");
+    await openSidebarSession(/会话 B/);
+    await screen.findByText("内容 b");
+    expect(trigger).toHaveTextContent("自定义 GLM");
+    expect(within(trigger).getByText("high")).toBeInTheDocument();
+    // 回到草稿态回落全局默认选择（上一次主动选择）。
+    fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+  });
+  it("用新模型发送后该会话记录随之更新，切回时按新记录恢复", async () => {
+    mocks.send.mockResolvedValue(undefined);
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "model_list") return structuredClone(models);
+      if (name === "provider_list") return structuredClone(builtinCatalog);
+      if (name === "default_selection_get") return null;
+      if (name === "default_selection_save") return null;
+      if (name === "session_list")
+        return [
+          { id: "a", workspaceId: "w", title: "会话 A" },
+          {
+            id: "b",
+            workspaceId: "w",
+            title: "会话 B",
+            modelId: "builtin:deepseek:deepseek-flash",
+            modelEffort: "disabled",
+          },
+        ];
+      return original(name, args);
+    });
+    await renderOpenA();
+    const trigger = await screen.findByLabelText("当前模型");
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(screen.getByRole("listbox", { name: "选择模型" })).getByText("自定义 GLM"),
+    );
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "你好" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+    await waitFor(() =>
+      expect(mocks.send).toHaveBeenCalledWith(
+        "a",
+        "你好",
+        "custom",
+        expect.any(Function),
+        undefined,
+        "max",
+      ),
+    );
+    // 会话 B 显示它自己的记录。
+    await openSidebarSession(/会话 B/);
+    await screen.findByText("内容 b");
+    expect(trigger).toHaveTextContent("DeepSeek Flash");
+    expect(within(trigger).getByText("disabled")).toBeInTheDocument();
+    // 切回会话 A：按刚发送时使用的模型恢复。
+    await openSidebarSession(/会话 A/);
+    await screen.findByText("内容 a");
+    expect(trigger).toHaveTextContent("自定义 GLM");
+    expect(within(trigger).getByText("max")).toBeInTheDocument();
+  });
 });
 describe("侧聊派生", () => {
   const forkToSide = () => {

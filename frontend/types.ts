@@ -47,6 +47,10 @@ export interface SessionInfo {
   parentId?: string | null;
   archivedAt?: string | null;
   executionMode?: ExecutionMode | null;
+  // 会话最后一次实际执行所用的模型与档位；只在执行回合时由后端写入，
+  // 选择器切换但未发送消息不改变它（null 表示从未执行）。
+  modelId?: string | null;
+  modelEffort?: string | null;
 }
 export interface SessionEvent {
   id: string;

@@ -145,6 +145,13 @@ pub struct SessionInfo {
     /// 会话固化的执行位置；None 表示跟随工作区默认（历史会话兼容）。
     #[serde(default)]
     pub execution_mode: Option<ExecutionMode>,
+    /// 会话最后一次实际执行所用的模型（`ModelConfig.id`）；只在执行回合时写入，
+    /// 选择器切换但未发送消息不改变它。None 表示会话尚未执行（历史会话兼容）。
+    #[serde(default)]
+    pub model_id: Option<String>,
+    /// 该次执行使用的推理档位；模型无档位或未知时为 None。
+    #[serde(default)]
+    pub model_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
