@@ -32,6 +32,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 const CLICK_NAVIGATION_WINDOW: Duration = Duration::from_millis(800);
+/// 同文档导航的确认窗口：fragment 变化与同文档历史穿梭不触发
+/// `NavigationCompleted`，等该事件必然白等满 `LOAD_TIMEOUT`（实测单次 15s）。
+const SAME_DOCUMENT_WINDOW: Duration = Duration::from_millis(400);
+/// 同文档探针的 CDP 超时：探针只做地址确认，占用 CALL_TIMEOUT 会放大等待。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 共享桥：面板 webview 的导航信号、当前 URL 与 ref→locator 会话状态（跨后端实例持久）。
 pub struct BrowserBridge {
@@ -131,12 +136,49 @@ impl BrowserBridge {
         }
     }
 
-    /// 等待下一次导航完成并判定成败；超时不视为失败（与既有语义一致）。
-    async fn wait_nav_and_clear(&self, before: u64) -> AppResult<()> {
-        let arrived = self.wait_navigation(before, LOAD_TIMEOUT).await;
+    /// 等待导航落地并判定成败，返回导航是否已确认完成（事件或同文档探针）。
+    ///
+    /// 同文档导航（fragment 变化、同文档历史穿梭）不触发 `NavigationCompleted`：
+    /// 目标已知且与当前页仅 fragment 不同、或目标未知（后退/前进/刷新）时先等
+    /// `SAME_DOCUMENT_WINDOW`，未到即用地址探针确认，探针不成立才继续等满
+    /// `LOAD_TIMEOUT`。跨文档导航保持原语义：等满超时，超时不视为失败。
+    async fn settle_navigation(
+        &self,
+        before: u64,
+        previous: Option<&str>,
+        target: Option<&str>,
+    ) -> AppResult<bool> {
+        let same_document = target.is_some_and(|target| fragment_only_change(previous, target));
+        if !same_document && target.is_some() {
+            if self.wait_navigation(before, LOAD_TIMEOUT).await {
+                self.finish_navigation()?;
+                return Ok(true);
+            }
+            self.refs.lock().unwrap().clear();
+            return Ok(false);
+        }
+        if self.wait_navigation(before, SAME_DOCUMENT_WINDOW).await {
+            self.finish_navigation()?;
+            return Ok(true);
+        }
+        if self.probe_navigation(previous, target).await {
+            return Ok(true);
+        }
+        if !self
+            .wait_navigation(before, LOAD_TIMEOUT - SAME_DOCUMENT_WINDOW)
+            .await
+        {
+            self.refs.lock().unwrap().clear();
+            return Ok(false);
+        }
+        self.finish_navigation()?;
+        Ok(true)
+    }
+
+    /// 事件已到：清 ref 映射，并按 `IsSuccess`/`WebErrorStatus` 判定导航成败。
+    fn finish_navigation(&self) -> AppResult<()> {
         self.refs.lock().unwrap().clear();
-        if arrived
-            && let Some(outcome) = self.last_nav.lock().unwrap().take()
+        if let Some(outcome) = self.last_nav.lock().unwrap().take()
             && !outcome.success
         {
             return Err(AppError::new(
@@ -148,6 +190,30 @@ impl BrowserBridge {
             ));
         }
         Ok(())
+    }
+
+    /// 同文档导航探针：短窗口内没等到事件时，用 CDP 读一次页面地址确认是否
+    /// 已按预期切换（命中则刷新当前 URL 并清 ref 映射）。
+    async fn probe_navigation(&self, previous: Option<&str>, target: Option<&str>) -> bool {
+        let Ok(value) = self
+            .cdp(
+                "Runtime.evaluate",
+                json!({"expression": "location.href", "returnByValue": true}),
+                PROBE_TIMEOUT,
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(probed) = value["result"]["value"].as_str() else {
+            return false;
+        };
+        if !probe_confirms_navigation(previous, target, probed) {
+            return false;
+        }
+        *self.current.lock().unwrap() = Some(probed.to_string());
+        self.refs.lock().unwrap().clear();
+        true
     }
 
     /// 在主线程对面板 webview 的 CoreWebView2 执行一次 COM 调用并等待结果。
@@ -517,6 +583,36 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
     }
 }
 
+/// 同文档导航判定：scheme/host/port/path/query 相同、仅 fragment 不同。
+/// 这类变化（如 reveal.js 的 `#/N` 翻页、同文档历史穿梭）Chromium 不发
+/// `NavigationCompleted`，等该事件必然白等满 `LOAD_TIMEOUT`。
+fn fragment_only_change(current: Option<&str>, target: &str) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    let (Ok(current), Ok(target)) = (tauri::Url::parse(current), tauri::Url::parse(target)) else {
+        return false;
+    };
+    current.scheme() == target.scheme()
+        && current.host_str() == target.host_str()
+        && current.port_or_known_default() == target.port_or_known_default()
+        && current.path() == target.path()
+        && current.query() == target.query()
+        && current.fragment() != target.fragment()
+}
+
+/// 探针确认同文档导航已生效：
+/// - 目标已知：页面地址已等于目标
+/// - 目标未知（后退/前进/刷新）：地址已切换，且只发生在 fragment 上
+fn probe_confirms_navigation(previous: Option<&str>, target: Option<&str>, probed: &str) -> bool {
+    match target {
+        Some(target) => probed == target,
+        None => previous.is_some_and(|previous| {
+            previous != probed && fragment_only_change(Some(previous), probed)
+        }),
+    }
+}
+
 /// `COREWEBVIEW2_WEB_ERROR_STATUS` → 可读描述（导航失败信息用）。
 fn describe_web_error_status(status: i32) -> String {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -605,6 +701,23 @@ impl WebView2Backend {
         ))
     }
 
+    /// 导航后读页面信息：导航未确认完成时把 CDP 失败归为 `NAVIGATION_TIMEOUT`，
+    /// 避免「导航没落地」被误报成「CDP 调用超时」（历史日志里两者无法区分）。
+    async fn page_info_after_nav(&self, confirmed: bool) -> AppResult<(String, String)> {
+        match self.page_info().await {
+            Ok(info) => Ok(info),
+            Err(error) if !confirmed => Err(AppError::new(
+                "NAVIGATION_TIMEOUT",
+                format!(
+                    "导航未在 {}s 内确认完成，且页面信息读取失败：{}",
+                    LOAD_TIMEOUT.as_secs(),
+                    error.message
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn collect(&self) -> AppResult<SnapshotView> {
         let value = self
             .bridge
@@ -688,8 +801,10 @@ impl WebView2Backend {
 
     async fn navigate(&self, url: &str) -> AppResult<CommandOutcome> {
         check_url(url)?;
-        // 在面板创建/导航发起前采样导航计数，避免错过 NavigationCompleted。
+        // 在面板创建/导航发起前采样导航计数与当前地址：前者避免错过
+        // NavigationCompleted，后者用于判定同文档导航。
         let before = self.bridge.nav_current();
+        let previous = self.bridge.current.lock().unwrap().clone();
         let (view, demand) = self.bridge.ensure_webview(Some(url)).await?;
         if demand == NavDemand::Issue {
             // 工具导航走 WebView2 普通导航层：证书错误才会触发
@@ -699,10 +814,14 @@ impl WebView2Backend {
             view.navigate(target)
                 .map_err(|e| AppError::new("NAVIGATION_FAILED", e.to_string()))?;
         }
-        if demand != NavDemand::OnTarget {
-            self.bridge.wait_nav_and_clear(before).await?;
-        }
-        let (current, title) = self.page_info().await?;
+        let confirmed = if demand == NavDemand::OnTarget {
+            true
+        } else {
+            self.bridge
+                .settle_navigation(before, previous.as_deref(), Some(url))
+                .await?
+        };
+        let (current, title) = self.page_info_after_nav(confirmed).await?;
         Ok(CommandOutcome {
             summary: format!("已打开 {current}（{title}）"),
             ..Default::default()
@@ -717,6 +836,7 @@ impl WebView2Backend {
         };
         self.bridge.ensure_webview(None).await?;
         let before = self.bridge.nav_current();
+        let previous = self.bridge.current.lock().unwrap().clone();
         // 历史导航同样走普通导航层（COM GoBack/GoForward），与证书放行语义一致。
         let moved = self
             .bridge
@@ -757,8 +877,11 @@ impl WebView2Backend {
                 },
             ));
         }
-        self.bridge.wait_nav_and_clear(before).await?;
-        let (current, title) = self.page_info().await?;
+        let confirmed = self
+            .bridge
+            .settle_navigation(before, previous.as_deref(), None)
+            .await?;
+        let (current, title) = self.page_info_after_nav(confirmed).await?;
         Ok(CommandOutcome {
             summary: format!("{label} {current}（{title}）"),
             ..Default::default()
@@ -768,10 +891,14 @@ impl WebView2Backend {
     async fn reload(&self) -> AppResult<CommandOutcome> {
         let (view, _) = self.bridge.ensure_webview(None).await?;
         let before = self.bridge.nav_current();
+        let previous = self.bridge.current.lock().unwrap().clone();
         view.reload()
             .map_err(|e| AppError::new("NAVIGATION_FAILED", e.to_string()))?;
-        self.bridge.wait_nav_and_clear(before).await?;
-        let (current, title) = self.page_info().await?;
+        let confirmed = self
+            .bridge
+            .settle_navigation(before, previous.as_deref(), None)
+            .await?;
+        let (current, title) = self.page_info_after_nav(confirmed).await?;
         Ok(CommandOutcome {
             summary: format!("已刷新 {current}（{title}）"),
             ..Default::default()
@@ -1093,6 +1220,64 @@ mod tests {
             agent_open_payload("https://example.com/", None),
             json!({"url": "https://example.com/", "sessionId": null})
         );
+    }
+
+    #[test]
+    fn fragment_only_change_detects_hash_navigation() {
+        let page = "http://localhost:8099/index.html#/2";
+        assert!(fragment_only_change(
+            Some(page),
+            "http://localhost:8099/index.html#/3"
+        ));
+        assert!(fragment_only_change(
+            Some(page),
+            page.split('#').next().unwrap()
+        ));
+        // 同址重复导航不是同文档变化（由 OnTarget 去重处理）。
+        assert!(!fragment_only_change(Some(page), page));
+        // 路径、查询、端口、协议不同都是跨文档导航。
+        assert!(!fragment_only_change(
+            Some(page),
+            "http://localhost:8099/other.html#/3"
+        ));
+        assert!(!fragment_only_change(
+            Some(page),
+            "http://localhost:8099/index.html?v=2#/3"
+        ));
+        assert!(!fragment_only_change(
+            Some(page),
+            "http://localhost:9000/index.html#/3"
+        ));
+        assert!(!fragment_only_change(
+            Some(page),
+            "https://localhost:8099/index.html#/3"
+        ));
+        // 没有上一页（首次创建）与不可解析地址都不按同文档处理。
+        assert!(!fragment_only_change(None, page));
+        assert!(!fragment_only_change(Some("about:blank"), page));
+        assert!(!fragment_only_change(Some(page), "data:text/html,x"));
+    }
+
+    #[test]
+    fn probe_confirms_only_same_document_moves() {
+        let page = "http://localhost:8099/index.html#/2";
+        let target = "http://localhost:8099/index.html#/3";
+        // 目标已知：地址等于目标才算落地。
+        assert!(probe_confirms_navigation(Some(page), Some(target), target));
+        assert!(!probe_confirms_navigation(Some(page), Some(target), page));
+        // 目标未知（后退/前进）：只有 fragment 位移算同文档穿梭。
+        assert!(probe_confirms_navigation(
+            Some(page),
+            None,
+            "http://localhost:8099/index.html#/6"
+        ));
+        assert!(!probe_confirms_navigation(Some(page), None, page));
+        assert!(!probe_confirms_navigation(
+            Some(page),
+            None,
+            "http://localhost:8099/other.html"
+        ));
+        assert!(!probe_confirms_navigation(None, None, page));
     }
 
     #[test]
