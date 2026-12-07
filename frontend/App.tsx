@@ -1275,24 +1275,22 @@ export default function App() {
     void request.then(cleanup, cleanup);
     return request;
   }
-  // 新建聊天：进入草稿态（不立即创建会话），落点默认当前项目，自动弹出项目菜单供切换或新建项目。
+  // 新建聊天：进入草稿态（不立即创建会话），落点取当前激活项目并视为选定（无激活项目时
+  // 落「无项目」），不自动弹出项目菜单，需要换落点时点 chip 打开菜单切换或新建项目。
   function newSession() {
     if (sessionCreating) return;
-    // 草稿落点：无项目会话激活（哨兵空串）时默认落「无项目」；纯启动态保持未选（弹出菜单）。
-    const target = workspaceId === "" && sessionId ? "" : workspaceId || null;
     setDrafting(true);
-    setDraftWorkspaceId(target);
+    setDraftWorkspaceId(workspaceId);
     setDraftExecOverride(null);
     setDraftPlan(false);
     setSessionId("");
     setText("");
     setPjQuery("");
-    setPjMenuOpen(true);
     syncSessionModelRef.current(null);
   }
   // 项目组头新建聊天：与「新建聊天」一致进入草稿态（不立即创建会话），落点预设为该组项目
-  // （无项目组为哨兵空串）；落点已由组头指定，不自动弹出项目菜单。发送首条消息时才真正
-  // session_create，落点非当前工作区时由草稿发送分支经 pendingJump 切换工作区并定位新会话。
+  // （无项目组为哨兵空串）。发送首条消息时才真正 session_create，落点非当前工作区时由草稿
+  // 发送分支经 pendingJump 切换工作区并定位新会话。
   function newSessionIn(targetWorkspaceId: string) {
     if (sessionCreating) return;
     setDrafting(true);
