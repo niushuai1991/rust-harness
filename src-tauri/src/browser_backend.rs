@@ -98,7 +98,7 @@ impl BrowserBridge {
     }
 
     fn nav_current(&self) -> u64 {
-        self.nav_tx.borrow().clone()
+        *self.nav_tx.borrow()
     }
 
     /// 当前「忽略证书错误」开关状态。
@@ -331,10 +331,10 @@ impl BrowserBridge {
                 }
                 Ok(())
             };
-            if let Err(error) = run() {
-                if let Some(tx) = slot.lock().unwrap().take() {
-                    let _ = tx.send(Err(error.to_string()));
-                }
+            if let Err(error) = run()
+                && let Some(tx) = slot.lock().unwrap().take()
+            {
+                let _ = tx.send(Err(error.to_string()));
             }
         })
         .map_err(|e| AppError::new("WEBVIEW_UNAVAILABLE", e.to_string()))?;
@@ -548,13 +548,13 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
             let cert_bridge = bridge.clone();
             let cert_handler = webview2_com::ServerCertificateErrorDetectedEventHandler::create(
                 Box::new(move |_core, args| {
-                    if let Some(args) = args {
-                        if cert_bridge.ignore_certificate_errors() {
-                            unsafe {
-                                args.SetAction(
-                                    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
-                                )?;
-                            }
+                    if let Some(args) = args
+                        && cert_bridge.ignore_certificate_errors()
+                    {
+                        unsafe {
+                            args.SetAction(
+                                COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+                            )?;
                         }
                     }
                     Ok(())

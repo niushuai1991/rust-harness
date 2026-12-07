@@ -369,23 +369,42 @@ pub async fn workspace_file_diff(
         .map_err(error)?
 }
 // Windows 的目录联接和符号链接可能指向网络共享；解析前逐级拒绝重解析点。
+// 裸盘符（C:）与 verbatim 前缀（\\?\C:）单独调用 stat 会失败
+//（ERROR_INVALID_FUNCTION），因此先组装出含根目录的基座再逐级检查。
 #[cfg(windows)]
 fn reject_pdf_reparse_points(path: &Path) -> AppResult<()> {
-    use std::os::windows::fs::MetadataExt;
     let mut current = PathBuf::new();
+    let mut has_root = false;
     for component in path.components() {
         current.push(component.as_os_str());
-        if !current.is_absolute() {
-            continue;
+        match component {
+            std::path::Component::RootDir => {
+                has_root = true;
+                check_reparse_free(&current)?;
+            }
+            std::path::Component::Normal(_)
+            | std::path::Component::CurDir
+            | std::path::Component::ParentDir
+                if has_root =>
+            {
+                check_reparse_free(&current)?;
+            }
+            _ => {}
         }
-        if std::fs::symlink_metadata(&current)
-            .map_err(error)?
-            .file_attributes()
-            & 0x400
-            != 0
-        {
-            return Err(error("PDF 路径不能包含符号链接或目录联接"));
-        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn check_reparse_free(path: &Path) -> AppResult<()> {
+    use std::os::windows::fs::MetadataExt;
+    if std::fs::symlink_metadata(path)
+        .map_err(error)?
+        .file_attributes()
+        & 0x400
+        != 0
+    {
+        return Err(error("PDF 路径不能包含符号链接或目录联接"));
     }
     Ok(())
 }
@@ -791,6 +810,8 @@ pub async fn session_turn_assistant_content(
         .await
 }
 #[tauri::command]
+// 参数与前端 invoke 调用一一对应，保持平铺签名，不折叠成参数对象。
+#[allow(clippy::too_many_arguments)]
 #[specta::specta]
 pub async fn session_send(
     state: Backend<'_>,
