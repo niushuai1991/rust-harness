@@ -108,6 +108,14 @@ impl BrowserBridge {
         let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-cert-ignore", enabled);
     }
 
+    /// 面板 webview 销毁后复位会话状态：ref 映射、当前 URL 与最近导航结果一并失效。
+    pub(crate) fn reset_session_state(&self) {
+        let mut refs = self.refs.lock().unwrap();
+        let mut current = self.current.lock().unwrap();
+        let mut last_nav = self.last_nav.lock().unwrap();
+        reset_panel_state(&mut refs, &mut current, &mut last_nav);
+    }
+
     /// 等待下一次导航完成（`NavigationCompleted`）；超时返回 false，不视为失败。
     async fn wait_navigation(&self, before: u64, timeout: Duration) -> bool {
         let mut rx = self.nav_tx.subscribe();
@@ -305,6 +313,18 @@ fn check_url(url: &str) -> AppResult<()> {
 /// `web-panel-agent-open` 事件载荷：URL 加发起会话（未知时为 null，前端回退当前会话归属）。
 fn agent_open_payload(url: &str, session_id: Option<&str>) -> Value {
     json!({"url": url, "sessionId": session_id})
+}
+
+/// 复位面板会话状态（webview 销毁后调用）：ref 映射、当前 URL 与最近导航结果
+/// 一并失效，重建后的页面从干净状态开始。
+fn reset_panel_state(
+    refs: &mut HashMap<String, String>,
+    current: &mut Option<String>,
+    last_nav: &mut Option<NavOutcome>,
+) {
+    refs.clear();
+    current.take();
+    last_nav.take();
 }
 
 /// 面板历史导航动作 → 命令契约。
@@ -1073,5 +1093,19 @@ mod tests {
             agent_open_payload("https://example.com/", None),
             json!({"url": "https://example.com/", "sessionId": null})
         );
+    }
+
+    #[test]
+    fn reset_panel_state_clears_refs_current_and_last_nav() {
+        let mut refs = HashMap::from([("r1".to_string(), "div".to_string())]);
+        let mut current = Some("https://example.com/".to_string());
+        let mut last_nav = Some(NavOutcome {
+            success: false,
+            error_status: -1,
+        });
+        reset_panel_state(&mut refs, &mut current, &mut last_nav);
+        assert!(refs.is_empty());
+        assert!(current.is_none());
+        assert!(last_nav.is_none());
     }
 }
