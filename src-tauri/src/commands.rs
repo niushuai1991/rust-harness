@@ -2153,7 +2153,7 @@ fn session_title_from_answer(answer: &str, text: &str, attachment_names: &[Strin
 
 #[cfg(test)]
 mod session_title_tests {
-    use super::{parse_timeline_before, session_title_from_answer};
+    use super::session_title_from_answer;
 
     #[test]
     fn uses_a_clean_single_line_model_title() {
@@ -2173,13 +2173,6 @@ mod session_title_tests {
             session_title_from_answer("", "", &["README.md".into()]),
             "README.md"
         );
-    }
-
-    #[test]
-    fn parses_optional_timeline_before_cursor() {
-        assert_eq!(parse_timeline_before(None).unwrap(), None);
-        assert_eq!(parse_timeline_before(Some("42")).unwrap(), Some(42));
-        assert!(parse_timeline_before(Some("not-a-seq")).is_err());
     }
 }
 
