@@ -3498,6 +3498,15 @@ button.run-session:hover {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  /* 与会话行存档按钮一致：默认隐藏，悬停组头或键盘聚焦时浮现。 */
+  opacity: 0;
+  transition:
+    opacity 0.12s,
+    color 0.12s;
+}
+.ws-head:hover .ws-add,
+.ws-add:focus-visible {
+  opacity: 1;
 }
 .ws-add:hover {
   background: var(--surface);
