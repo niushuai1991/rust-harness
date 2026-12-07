@@ -5,7 +5,7 @@ const panel = () => useSidePanel.getState();
 const reset = () => useSidePanel.getState().reset();
 
 describe("面板标签页缺省与按需打开", () => {
-  it("缺省只有主页标签，打开面板不会预先摆出更改、预览、计划", () => {
+  it("缺省只有新标签页标签，打开面板不会预先摆出更改、预览、计划", () => {
     reset();
     expect(panel()).toMatchObject({
       open: false,
@@ -55,15 +55,6 @@ describe("面板标签页缺省与按需打开", () => {
       webUrl: "https://b.example.com",
       pdfPath: "b.pdf",
     });
-  });
-  it("新标签页只有一个，重复打开只激活", () => {
-    reset();
-    panel().openNewTab();
-    expect(panel()).toMatchObject({ open: true, activeTab: "new", view: "new" });
-    expect(panel().tabs).toEqual(["home", "new"]);
-    panel().openNewTab();
-    expect(panel().tabs).toEqual(["home", "new"]);
-    expect(panel().activeTab).toBe("new");
   });
 });
 
@@ -249,7 +240,7 @@ describe("计划标签页", () => {
     panel().closePlanTab("s1");
     expect(panel().planTabs).toEqual([]);
     expect(panel().planTabId).toBeNull();
-    // 计划索引标签仍在，回退到它而不是缺省主页。
+    // 计划索引标签仍在，回退到它而不是缺省新标签页。
     expect(panel()).toMatchObject({ activeTab: "plans", view: "plans" });
   });
   it("openPlans 显示计划索引并清除激活计划 tab，reset 清空", () => {
@@ -270,7 +261,7 @@ describe("会话隔离", () => {
     expect(panel().activeSessionId).toBe("");
     panel().setActiveSession("s1");
     expect(panel().activeSessionId).toBe("s1");
-    // 目标桶缺失时回缺省主页标签，面板开合不受切换影响。
+    // 目标桶缺失时回缺省新标签页标签，面板开合不受切换影响。
     panel().openChanges();
     panel().setActiveSession("s2");
     expect(panel()).toMatchObject({ open: true, view: "home", tabs: ["home"], activeTab: "home" });
@@ -293,7 +284,7 @@ describe("会话隔离", () => {
       chatSessionId: "side-1",
     });
     expect(panel().tabs).toEqual(["home", "web", "pdf", "preview", "plan:p1", "chat"]);
-    // 切到会话二：会话一的标签全部隐藏，只剩缺省主页。
+    // 切到会话二：会话一的标签全部隐藏，只剩缺省新标签页。
     panel().setActiveSession("s2");
     expect(panel()).toMatchObject({
       tabs: ["home"],
