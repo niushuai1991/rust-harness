@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use harness_runtime::Runtime;
 use tauri::{
@@ -12,6 +13,30 @@ pub(crate) const LABEL: &str = "session-link-web";
 /// 「忽略证书错误」用户偏好的 KV 键（跨重启保留；agent 经 browser_configure
 /// 的修改是会话级，不写此键）。
 pub(crate) const IGNORE_CERTIFICATE_ERRORS_KEY: &str = "web_panel.ignore_certificate_errors";
+
+/// 面板创建耗时告警阈值：`add_child` 在主线程同步等待 WebView2 controller
+/// 就绪，期间事件循环不泵消息、整个窗口不响应（历史故障：首次创建阻塞约
+/// 5 分钟，期间界面冻结且 browser_* 全部超时）。
+const SLOW_CREATION_WARN: Duration = Duration::from_secs(2);
+
+/// 面板创建耗时超过阈值时的告警文本（未超过返回 None）。
+fn creation_delay_warning(elapsed: Duration) -> Option<String> {
+    (elapsed >= SLOW_CREATION_WARN).then(|| {
+        format!(
+            "网页面板创建耗时 {:.1}s（阈值 {}s）：期间主线程被 WebView2 创建阻塞，界面无响应",
+            elapsed.as_secs_f64(),
+            SLOW_CREATION_WARN.as_secs()
+        )
+    })
+}
+
+/// 记录面板创建耗时：超阈值告警，其余落 debug 日志，便于事后核对创建代价。
+fn report_creation_elapsed(elapsed: Duration) {
+    match creation_delay_warning(elapsed) {
+        Some(warning) => tracing::warn!("{warning}"),
+        None => tracing::debug!("网页面板创建耗时 {}ms", elapsed.as_millis()),
+    }
+}
 
 pub(crate) fn external_url(raw: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(raw).map_err(|_| "无效的网址".to_string())?;
@@ -80,6 +105,7 @@ pub(crate) async fn create_panel_webview(
             }
             NewWindowResponse::Deny
         });
+    let started = std::time::Instant::now();
     let view = window
         .add_child(
             builder,
@@ -87,6 +113,7 @@ pub(crate) async fn create_panel_webview(
             LogicalSize::new(1.0, 1.0),
         )
         .map_err(|e| e.to_string())?;
+    report_creation_elapsed(started.elapsed());
     view.hide().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     match app.try_state::<Arc<crate::browser_backend::WebView2Backend>>() {
@@ -204,5 +231,21 @@ pub async fn web_panel_set_ignore_certificate_errors(
     {
         let _ = (app, state, enabled);
         Err("忽略证书错误仅支持 Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creation_delay_warning_only_above_threshold() {
+        let just_below = SLOW_CREATION_WARN - Duration::from_millis(1);
+        assert!(creation_delay_warning(just_below).is_none());
+        let warning = creation_delay_warning(SLOW_CREATION_WARN).expect("阈值处应告警");
+        assert!(warning.contains("阻塞"), "{warning}");
+        assert!(warning.contains("2s"), "{warning}");
+        let slow = creation_delay_warning(Duration::from_secs(300)).expect("5 分钟应告警");
+        assert!(slow.contains("300.0s"), "{slow}");
     }
 }
