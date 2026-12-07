@@ -2066,7 +2066,7 @@ describe("同步审阅（右侧面板）", () => {
   });
 });
 describe("右侧面板", () => {
-  it("顶栏右侧面板开关：打开进入主页标签，再点隐藏面板", async () => {
+  it("顶栏右侧面板开关：打开进入新标签页标签，再点隐藏面板", async () => {
     await renderOpenA();
     const toggle = screen.getByRole("button", { name: "打开右侧面板" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -4028,7 +4028,7 @@ describe("计划抽屉跨工作区", () => {
     // 无项目会话不预置更改与预览标签：它们只在有内容可看时按需出现。
     expect(within(panel).queryByRole("tab", { name: "更改" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("tab", { name: "预览" })).not.toBeInTheDocument();
-    expect(within(panel).getByRole("tab", { name: "主页" })).toBeInTheDocument();
+    expect(within(panel).getByRole("tab", { name: "新标签页" })).toBeInTheDocument();
   });
 });
 describe("模型选择", () => {
@@ -7812,7 +7812,7 @@ describe("侧面板 tab 会话隔离", () => {
         view: "web",
         webUrl: "https://a.example.com/",
       });
-      // 切到会话 B：会话 A 的网页标签隐藏，只剩缺省主页。
+      // 切到会话 B：会话 A 的网页标签隐藏，只剩缺省新标签页。
       await openSidebarSession(/会话 B/);
       expect(useSidePanel.getState()).toMatchObject({
         activeSessionId: "b",
@@ -7839,7 +7839,7 @@ describe("侧面板 tab 会话隔离", () => {
       await openSessionA();
       fireEvent.click(screen.getByRole("button", { name: "打开右侧面板" }));
       await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
-      // 归属会话 B（自动化/子代理）：当前面板不被打扰，仍停留在主页视图。
+      // 归属会话 B（自动化/子代理）：当前面板不被打扰，仍停留在新标签页视图。
       await emitTauriEvent("web-panel-agent-open", {
         url: "https://b.example.com/",
         sessionId: "b",

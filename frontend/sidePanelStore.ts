@@ -1,5 +1,5 @@
 import { create } from "zustand";
-export type SideView = "home" | "changes" | "preview" | "web" | "plans" | "pdf" | "chat" | "new";
+export type SideView = "home" | "changes" | "preview" | "web" | "plans" | "pdf" | "chat";
 /// 计划详情标签：每个会话一个，复用「计划」视图并按会话区分。
 export type PlanSideTab = `plan:${string}`;
 export type SideTabId = SideView | PlanSideTab;
@@ -19,7 +19,7 @@ export interface ChatInitial {
 /// 切换会话时展示另一桶，切回时整体恢复（含标签与最后激活的那一个）。
 export interface SessionPanelTab {
   view: SideView;
-  /// 已打开标签（从左到右），缺省桶只有主页；其余视图由打开事件按需追加。
+  /// 已打开标签（从左到右），缺省桶只有新标签页（home）；其余视图由打开事件按需追加。
   tabs: SideTabId[];
   /// 当前激活标签；关闭最后一个标签后为 null（面板随之收起）。
   activeTab: SideTabId | null;
@@ -69,8 +69,6 @@ interface SidePanelState extends SessionPanelTab {
   setChatDraft: (sessionId: string, text: string) => void;
   consumeChatInitial: (sessionId: string) => string | null;
   closeChat: () => void;
-  /// 新建标签页（单实例）：承载「更改 / 侧边聊天」等打开入口。
-  openNewTab: () => void;
   /// 关闭标签；关闭激活标签时优先激活左侧相邻标签，全部关闭后面板收起。
   closeTab: (tab: SideTabId) => void;
   /// 切到已打开的标签（未打开则忽略）。
@@ -131,7 +129,7 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
   chatDrafts: {},
   chatInitial: null,
   ...emptyTab(),
-  // 切换展示桶：桶缺失时用缺省主页标签，面板开合保持不变。
+  // 切换展示桶：桶缺失时用缺省新标签页标签，面板开合保持不变。
   setActiveSession: (sessionId) =>
     set((s) => ({
       activeSessionId: sessionId,
@@ -191,7 +189,7 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
         pdfRevision: (s.sessionTabs[s.activeSessionId]?.pdfRevision ?? s.pdfRevision) + 1,
       }),
     })),
-  // 主页：顶栏侧面板开关的落点，集中承载搜索入口与「查看更改 / 计划」按钮。
+  // 新标签页（home）：顶栏侧面板开关与标签栏「+」的落点，集中承载搜索入口与「查看更改 / 侧边聊天 / 计划」按钮。
   openHome: () => set((s) => ({ open: true, ...withTab(s, s.activeSessionId, "home") })),
   openChanges: () => set((s) => ({ open: true, ...withTab(s, s.activeSessionId, "changes") })),
   openPreview: (path) =>
@@ -265,7 +263,6 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       }),
     });
   },
-  openNewTab: () => set((s) => ({ open: true, ...withTab(s, s.activeSessionId, "new") })),
   closeTab: (tabId) =>
     set((s) => {
       const key = s.activeSessionId;
@@ -304,7 +301,7 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
   setView: (view) => get().activateTab(view),
   // 网页面板导航完成后同步实际地址（地址栏与「网页」标签内容），归属当前会话。
   updateWebUrl: (url) => set((s) => patchTab(s, s.activeSessionId, { webUrl: url })),
-  // 顶栏开关：关闭只隐藏面板保留标签；重新打开时若标签全被关掉，回到主页。
+  // 顶栏开关：关闭只隐藏面板保留标签；重新打开时若标签全被关掉，回到新标签页。
   toggle: () =>
     set((s) => {
       if (s.open) return { open: false };

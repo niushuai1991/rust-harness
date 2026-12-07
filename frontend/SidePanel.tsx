@@ -13,7 +13,6 @@ import { WebPanel } from "./WebPanel";
 import { PlanDetailPanel, PlansPanel } from "./PlansPanel";
 import { SideChatView, type SideChatViewProps } from "./SideChatView";
 import { SidePanelHome } from "./SidePanelHome";
-import { SidePanelNewTab } from "./SidePanelNewTab";
 const PdfView = lazy(() => import("./PdfView").then((module) => ({ default: module.PdfView })));
 import type { ExecutionMode } from "./types";
 const WIDTH_KEY = "side-panel-width";
@@ -30,7 +29,7 @@ function tabLabel(tab: SideTabId, planTabs: PlanTab[]) {
   }
   switch (tab) {
     case "home":
-      return "主页";
+      return "新标签页";
     case "changes":
       return "更改";
     case "preview":
@@ -43,12 +42,10 @@ function tabLabel(tab: SideTabId, planTabs: PlanTab[]) {
       return "计划";
     case "chat":
       return "侧聊";
-    case "new":
-      return "新标签页";
   }
 }
 export type SideChatHostProps = Omit<SideChatViewProps, "sessionId" | "parentSessionId">;
-// 右侧面板容器：打开时只有主页标签，更改 / 预览 / 计划等按事件打开并可逐个关闭；
+// 右侧面板容器：缺省只有「新标签页」标签，更改 / 预览 / 计划等按事件打开并可逐个关闭；
 // 宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
 export function SidePanel({
   workspaceId,
@@ -64,7 +61,7 @@ export function SidePanel({
   currentSessionId?: string;
   planRevision?: number;
   onOpenSession?: (sessionId: string, workspaceId: string) => void;
-  /// 新标签页里的「侧边聊天」入口：由宿主派生侧聊并打开侧聊标签。
+  /// 「新标签页」视图里的「侧边聊天」入口：由宿主派生侧聊并打开侧聊标签。
   onStartSideChat?: () => void;
   sideChat?: SideChatHostProps;
 }) {
@@ -80,7 +77,7 @@ export function SidePanel({
     chatParentSessionId = useSidePanel((s) => s.chatParentSessionId),
     activateTab = useSidePanel((s) => s.activateTab),
     closeTab = useSidePanel((s) => s.closeTab),
-    openNewTab = useSidePanel((s) => s.openNewTab),
+    openHome = useSidePanel((s) => s.openHome),
     close = useSidePanel((s) => s.close);
   const pdfSession = useRef({ revision: pdfRevision, sessionId: currentSessionId });
   if (pdfSession.current.revision !== pdfRevision)
@@ -138,7 +135,13 @@ export function SidePanel({
       return <PlanDetailPanel sessionId={planSideTabSession(activeTab)} revision={planRevision} />;
     switch (activeTab) {
       case "home":
-        return <SidePanelHome workspaceId={workspaceId} />;
+        return (
+          <SidePanelHome
+            workspaceId={workspaceId}
+            sessionId={currentSessionId}
+            onStartSideChat={onStartSideChat}
+          />
+        );
       case "changes":
         return <ChangesView workspaceId={workspaceId} executionMode={executionMode} />;
       case "preview":
@@ -161,14 +164,6 @@ export function SidePanel({
         );
       case "web":
         return <WebPanel url={webUrl} />;
-      case "new":
-        return (
-          <SidePanelNewTab
-            workspaceId={workspaceId}
-            sessionId={currentSessionId}
-            onStartSideChat={onStartSideChat}
-          />
-        );
       // 侧聊内容由下方常驻挂载渲染。
       case "chat":
         return null;
@@ -216,7 +211,7 @@ export function SidePanel({
           className="tab-add"
           aria-label="新建标签页"
           title="新建标签页"
-          onClick={openNewTab}
+          onClick={openHome}
         >
           <Plus size={14} />
         </button>

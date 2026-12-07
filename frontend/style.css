@@ -2667,59 +2667,6 @@ h1 {
   background: #ba694a;
   flex-shrink: 0;
 }
-/* 新标签页：入口卡片区。 */
-.side-new-tab {
-  padding: 26px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.side-new-tab-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.side-new-tab-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.side-new-tab-actions > button {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  width: 100%;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel);
-  text-align: left;
-  font-size: 13px;
-}
-.side-new-tab-actions > button:hover {
-  background: var(--surface);
-}
-.side-new-tab-icon {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-.side-new-tab-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.side-new-tab-text > span {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--muted);
-}
 .side-panel-body {
   flex: 1;
   overflow: auto;
@@ -6468,7 +6415,7 @@ body,
   min-width: 0;
 }
 
-/* ---- 侧面板主页（仿新标签页）：居中搜索框 +「打开」区卡片按钮 ---- */
+/* ---- 侧面板新标签页（home 视图）：居中搜索框 +「打开」区卡片按钮 ---- */
 .side-panel-home {
   flex: 1;
   overflow: auto;
@@ -6521,6 +6468,9 @@ body,
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+.home-action-wide {
+  grid-column: 1 / -1;
 }
 .home-action {
   flex-direction: column;

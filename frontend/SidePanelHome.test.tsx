@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SidePanelHome, resolveOpenQuery } from "./SidePanelHome";
 import { useSidePanel } from "./sidePanelStore";
@@ -29,7 +29,7 @@ describe("resolveOpenQuery", () => {
   });
 });
 
-describe("面板主页视图", () => {
+describe("面板新标签页视图", () => {
   it("输入网址提交后打开网页视图", () => {
     render(<SidePanelHome workspaceId="w" />);
     const input = screen.getByLabelText("搜索网页或输入 URL");
@@ -69,7 +69,22 @@ describe("面板主页视图", () => {
     fireEvent.click(screen.getByRole("button", { name: "计划" }));
     expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: null });
   });
-  it("主页不提供预览按钮", () => {
+  it("侧边聊天入口点击后触发派生回调", () => {
+    const onStartSideChat = vi.fn();
+    render(<SidePanelHome workspaceId="w" sessionId="s1" onStartSideChat={onStartSideChat} />);
+    fireEvent.click(screen.getByRole("button", { name: "侧边聊天" }));
+    expect(onStartSideChat).toHaveBeenCalledTimes(1);
+  });
+  it("无会话时禁用侧边聊天入口", () => {
+    render(<SidePanelHome workspaceId="w" />);
+    const button = screen.getByRole("button", { name: "侧边聊天" });
+    expect(button).toBeDisabled();
+  });
+  it("宿主未提供回调时禁用侧边聊天入口", () => {
+    render(<SidePanelHome workspaceId="w" sessionId="s1" />);
+    expect(screen.getByRole("button", { name: "侧边聊天" })).toBeDisabled();
+  });
+  it("新标签页不提供预览按钮", () => {
     render(<SidePanelHome workspaceId="w" />);
     expect(screen.queryByText("预览")).toBeNull();
   });
