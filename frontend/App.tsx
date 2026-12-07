@@ -1892,8 +1892,11 @@ export default function App() {
       setNotice("侧聊需要已有会话；请先发送一条消息或从侧栏打开会话。");
       return;
     }
-    if (sessionCreating || running[sessionId]) {
-      setNotice("会话运行中，请等回合结束后再派生侧聊。");
+    // 回合运行中也允许派生：后端按当前已持久化历史复制，未闭合回合的工具调用会补齐，
+    // 主会话继续运行不受影响。只有创建态需要等待。
+    const parentRunning = !!running[sessionId];
+    if (sessionCreating) {
+      setNotice("会话正在创建，请稍候再派生侧聊。");
       return;
     }
     if (session?.parentId) {
@@ -1912,7 +1915,11 @@ export default function App() {
       setSessions((old) => (old.some((s) => s.id === sideInfo.id) ? old : [sideInfo, ...old]));
       setAllSessions((old) => upsertSession(old, sideInfo));
       useSidePanel.getState().openChat(sideInfo.id, sessionId, firstText);
-      setNotice(`已创建侧聊「${sideInfo.title}」，已在右侧打开；主会话保持不变。`);
+      setNotice(
+        parentRunning
+          ? `已创建侧聊「${sideInfo.title}」，已在右侧打开；主会话继续运行不受影响。`
+          : `已创建侧聊「${sideInfo.title}」，已在右侧打开；主会话保持不变。`,
+      );
     } catch (e) {
       setError(errorText(e));
     }

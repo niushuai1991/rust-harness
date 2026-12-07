@@ -4447,17 +4447,26 @@ describe("侧聊派生", () => {
     });
     expect(screen.getByText("内容 a")).toBeVisible();
   });
-  it("回合运行中从菜单执行 /side 给出等待提示且不派生", async () => {
+  it("回合运行中执行 /side 立即派生侧聊，不等待回合结束", async () => {
     mocks.send.mockReturnValue(new Promise(() => {}));
     forkToSide();
     await renderOpenA();
     const input = screen.getByLabelText("消息");
     fireEvent.change(input, { target: { value: "执行中" } });
     fireEvent.keyDown(input, { key: "Enter" });
+    // 主会话回合仍在运行：/side 直接派生并在抽屉打开，不要求等待回合结束。
     fireEvent.change(input, { target: { value: "/si" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(await screen.findByText(/会话运行中，请等回合结束后再派生侧聊/)).toBeInTheDocument();
-    expect(mocks.command.mock.calls.some(([name]) => name === "session_fork")).toBe(false);
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_fork", { sessionId: "a", asSide: true }),
+    );
+    expect(await screen.findByRole("complementary", { name: "侧聊面板" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(/已创建侧聊「会话 A · 侧聊」，已在右侧打开；主会话继续运行不受影响/),
+    ).toBeInTheDocument();
+    // 主会话回合继续运行：仍可取消，消息仍可见。
+    expect(screen.getAllByRole("button", { name: "取消生成" }).length).toBeGreaterThan(0);
+    expect(screen.getByText("内容 a")).toBeVisible();
   });
 });
 describe("斜杠命令补全", () => {

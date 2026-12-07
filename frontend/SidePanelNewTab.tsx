@@ -33,9 +33,7 @@ export function SidePanelNewTab({
         <button
           type="button"
           disabled={!canSideChat}
-          title={
-            canSideChat ? "" : sessionId ? "当前会话正在运行或不可派生侧聊" : "侧聊需要先有会话"
-          }
+          title={canSideChat ? "" : "侧聊需要先有会话"}
           onClick={onStartSideChat}
         >
           <span className="side-new-tab-icon">
