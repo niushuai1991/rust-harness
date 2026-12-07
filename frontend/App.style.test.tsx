@@ -85,6 +85,17 @@ it("实际样式下会话行在两种视图中左对齐，归档图标默认隐�
   expect(getComputedStyle(within(projectRow).getByLabelText("存档会话")).opacity).toBe("0");
 });
 
+it("实际样式下项目组头新建按钮默认隐藏", async () => {
+  render(<App />);
+  await screen.findByText("会话 A");
+  fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
+  const add = within(screen.getByRole("navigation", { name: "会话列表" })).getByRole("button", {
+    name: "在 project 新建聊天",
+  });
+  // 默认透明，悬停组头或键盘聚焦时浮现（jsdom 不触发 :hover / :focus-visible，断言默认态）。
+  expect(getComputedStyle(add).opacity).toBe("0");
+});
+
 it("实际样式下提问与答复入口可见", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
