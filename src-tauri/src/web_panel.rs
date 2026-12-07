@@ -133,11 +133,17 @@ pub async fn web_panel_bounds(
     Ok(())
 }
 
+/// 关闭并销毁面板 webview（前端「网页」标签的关闭按钮触发）：页面占用的
+/// 渲染进程与 GPU 资源随之释放；再次打开时经 `create_panel_webview` 重建。
+/// 销毁后面板会话状态（ref 映射、当前 URL、最近导航）一并复位。
 #[tauri::command]
 #[specta::specta]
 pub async fn web_panel_close(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(view) = app.get_webview(LABEL) {
         view.close().map_err(|e| e.to_string())?;
+    }
+    if let Some(backend) = app.try_state::<Arc<crate::browser_backend::WebView2Backend>>() {
+        backend.bridge().reset_session_state();
     }
     Ok(())
 }

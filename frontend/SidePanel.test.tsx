@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SidePanel } from "./SidePanel";
 import { useSidePanel } from "./sidePanelStore";
+const mocks = vi.hoisted(() => ({ command: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("./api", () => ({
+  command: mocks.command,
+  errorText: (error: unknown) => String(error),
+}));
 vi.mock("./PlansPanel", () => ({
   PlansPanel: () => <div>计划索引视图</div>,
   PlanDetailPanel: ({ sessionId }: { sessionId: string }) => <div>计划详情 {sessionId}</div>,
@@ -49,6 +54,7 @@ const sideChatProps = {
   onOpenSession: () => {},
 };
 beforeEach(() => {
+  mocks.command.mockClear();
   act(() => {
     useSidePanel.getState().reset();
   });
@@ -112,7 +118,7 @@ describe("面板标签页生命周期", () => {
       useSidePanel.getState().openChanges();
       useSidePanel.getState().openPreview("a.ts");
     });
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    act(() => useSidePanel.getState().close());
     expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
     act(() => useSidePanel.getState().openHome());
     expect(screen.getByRole("tab", { name: "更改" })).toBeInTheDocument();
@@ -126,6 +132,28 @@ describe("面板标签页生命周期", () => {
     act(() => useSidePanel.getState().openChanges());
     expect(screen.getByText("更改视图 w")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "预览" })).toBeInTheDocument();
+  });
+  it("没有关闭面板按钮：面板收起只经顶栏开关或 Escape", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openHome());
+    expect(screen.queryByRole("button", { name: "关闭面板" })).not.toBeInTheDocument();
+  });
+  it("关闭网页标签销毁面板 webview 并调用 web_panel_close", async () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => useSidePanel.getState().openWeb("https://example.com/"));
+    expect(screen.getByRole("tab", { name: "网页" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭网页" }));
+    expect(screen.queryByRole("tab", { name: "网页" })).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.command).toHaveBeenCalledWith("web_panel_close"));
+  });
+  it("关闭其他标签不影响面板 webview：不调用 web_panel_close", () => {
+    render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openChanges();
+      useSidePanel.getState().openWeb("https://example.com/");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "关闭更改" }));
+    expect(mocks.command).not.toHaveBeenCalledWith("web_panel_close");
   });
 });
 

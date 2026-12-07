@@ -7,6 +7,7 @@ import {
   type PlanTab,
   type SideTabId,
 } from "./sidePanelStore";
+import { command } from "./api";
 import { ChangesView } from "./ChangesView";
 import { PreviewView } from "./PreviewView";
 import { WebPanel } from "./WebPanel";
@@ -111,6 +112,11 @@ export function SidePanel({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open, close]);
+  // 关闭网页标签时销毁面板 webview 释放页面资源；其余标签仅移除标签本身。
+  function closeSideTab(tab: SideTabId) {
+    closeTab(tab);
+    if (tab === "web") void command("web_panel_close").catch(() => {});
+  }
   function startDrag(e: React.PointerEvent<HTMLDivElement>) {
     e.preventDefault();
     const handle = e.currentTarget;
@@ -203,7 +209,7 @@ export function SidePanel({
                   className="side-tab-close"
                   aria-label={`关闭${label}`}
                   title={`关闭${label}`}
-                  onClick={() => closeTab(tab)}
+                  onClick={() => closeSideTab(tab)}
                 >
                   <X size={11} />
                 </button>
@@ -219,9 +225,6 @@ export function SidePanel({
           onClick={openNewTab}
         >
           <Plus size={14} />
-        </button>
-        <button type="button" className="icon-soft" aria-label="关闭面板" onClick={close}>
-          <X size={17} />
         </button>
       </header>
       <div className={`side-panel-body${chatActive ? " is-chat" : ""}`}>
