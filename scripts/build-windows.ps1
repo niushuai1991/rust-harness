@@ -46,6 +46,12 @@ if ($PrepareOnly) { return }
 
 if (-not $SkipInstall) { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' } }
 npm test; if ($LASTEXITCODE) { throw 'Frontend tests failed' }
+# rust-harness-desktop 依赖数量多，release 编译 rustc 命令行携带全部依赖的 -L 参数，
+# 超过 Windows 单条命令 32767 字符上限；RUSTC_WRAPPER（sccache）转发时会展开参数
+# 且不重建响应文件，触发 os error 206。cargo 直接调用 rustc 会自动改用响应文件，
+# 因此构建前清空 wrapper，放弃编译缓存换构建可靠性。
+$env:RUSTC_WRAPPER = ''
+Write-Output 'RUSTC_WRAPPER cleared: sccache cannot forward the oversized rustc command line (os error 206).'
 npm run tauri -- build
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
 $config = Get-Content -LiteralPath src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
