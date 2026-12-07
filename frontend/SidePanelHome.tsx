@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { GitCompareArrows, Search, Target } from "lucide-react";
+import { GitCompareArrows, MessagesSquare, Search, Target } from "lucide-react";
 import { useSidePanel } from "./sidePanelStore";
 
 const SEARCH_URL = "https://www.bing.com/search?q=";
@@ -9,7 +9,7 @@ const SCHEME_LIKE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const DOMAIN_LIKE =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d+)?(?:[/?#]\S*)?$/i;
 
-// 主页输入框解析：网址原样/补协议，普通文字转必应搜索地址；空输入返回 null。
+// 新标签页输入框解析：网址原样/补协议，普通文字转必应搜索地址；空输入返回 null。
 export function resolveOpenQuery(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
@@ -18,9 +18,18 @@ export function resolveOpenQuery(raw: string): string | null {
   return SEARCH_URL + encodeURIComponent(text);
 }
 
-// 面板主页（对齐 Codex 新标签页）：搜索输入框 +「查看更改 / 计划」入口；预览不设按钮。
-export function SidePanelHome({ workspaceId }: { workspaceId: string }) {
+// 新标签页视图：搜索输入框 +「查看更改 / 侧边聊天 / 计划」入口；预览不设按钮。
+export function SidePanelHome({
+  workspaceId,
+  sessionId = "",
+  onStartSideChat,
+}: {
+  workspaceId: string;
+  sessionId?: string;
+  onStartSideChat?: () => void;
+}) {
   const [value, setValue] = useState("");
+  const canSideChat = !!sessionId && !!onStartSideChat;
   function submit(e: FormEvent) {
     e.preventDefault();
     const url = resolveOpenQuery(value);
@@ -51,6 +60,16 @@ export function SidePanelHome({ workspaceId }: { workspaceId: string }) {
           >
             <GitCompareArrows size={20} />
             查看更改
+          </button>
+          <button
+            type="button"
+            className="home-action home-action-wide"
+            disabled={!sessionId || !onStartSideChat}
+            title={canSideChat ? "" : "侧聊需要先有会话"}
+            onClick={onStartSideChat}
+          >
+            <MessagesSquare size={20} />
+            侧边聊天
           </button>
           <button
             type="button"
