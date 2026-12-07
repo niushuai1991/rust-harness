@@ -1875,7 +1875,7 @@ describe("侧栏会话入口", () => {
     const nav = screen.getByText("打开工作区后，会话将保存在本机。").closest("nav")!;
     expect(within(nav).getByRole("button", { name: /打开工作区/ })).toBeEnabled();
   });
-  it("没有激活项目时新建聊天进入草稿态并自动弹出项目菜单", async () => {
+  it("没有激活项目时新建聊天进入落点为无项目的草稿态，不自动弹出项目菜单", async () => {
     const original = mocks.command.getMockImplementation()!;
     mocks.command.mockImplementation(async (name, args) =>
       name === "workspace_list" ? [] : original(name, args),
@@ -1885,10 +1885,16 @@ describe("侧栏会话入口", () => {
     const btn = screen.getByRole("button", { name: "新建聊天" });
     expect(btn).toBeEnabled();
     fireEvent.click(btn);
-    expect(await screen.findByRole("menu", { name: "选择项目" })).toBeInTheDocument();
+    // 落点直接视为已选定「无项目」：欢迎语与占位就绪，菜单不自动弹出，点 chip 才打开。
+    expect(
+      await screen.findByRole("heading", { name: /你想在 无项目 中构建什么/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择项目" })).toHaveTextContent("无项目");
+    expect(screen.getByPlaceholderText(/发送后将在 无项目 创建会话/)).toBeInTheDocument();
+    expect(screen.queryByRole("menu", { name: "选择项目" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
+    expect(screen.getByRole("menu", { name: "选择项目" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /新建项目/ })).toBeInTheDocument();
-    expect(screen.getByText("想把什么变成现实？")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "发送消息" })).toBeDisabled();
   });
   it("项目组头的新建按钮进入草稿态，发送首条消息后在该项目创建会话并切换", async () => {
     localStorage.clear();
@@ -3232,6 +3238,7 @@ describe("工作区的首次会话", () => {
     await renderOpenA();
     fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
     expect(screen.getByRole("heading", { name: /你想在 project 中构建什么/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
     const menu = screen.getByRole("menu", { name: "选择项目" });
     expect(within(menu).getByRole("menuitem", { name: /其他项目/ })).toBeInTheDocument();
     fireEvent.change(within(menu).getByLabelText("搜索项目"), { target: { value: "其他" } });
@@ -3281,6 +3288,7 @@ describe("工作区的首次会话", () => {
     render(<App />);
     await screen.findByLabelText("当前模型");
     fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
     const menu = screen.getByRole("menu", { name: "选择项目" });
     fireEvent.click(within(menu).getByRole("menuitem", { name: /other-pj/ }));
     expect(screen.getByRole("heading", { name: /你想在 other-pj 中构建什么/ })).toBeInTheDocument();
@@ -3309,6 +3317,7 @@ describe("工作区的首次会话", () => {
     vi.mocked(open).mockResolvedValueOnce("D:/newdir");
     await renderOpenA();
     fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
     const menu = screen.getByRole("menu", { name: "选择项目" });
     fireEvent.click(within(menu).getByRole("menuitem", { name: /新建项目/ }));
     const dialog = await screen.findByRole("dialog", { name: "打开工作区" });
@@ -6634,6 +6643,7 @@ describe("项目移除（隐藏语义）", () => {
     render(<App />);
     await screen.findByRole("button", { name: "新建聊天" });
     fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /新建项目/ }));
     await screen.findByRole("dialog", { name: "打开工作区" });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
