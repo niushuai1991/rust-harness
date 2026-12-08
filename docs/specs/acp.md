@@ -1,7 +1,7 @@
 # ACP 协议接口规范
 
 - 日期：2026-11-06（计划拟制）
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
+- 状态：现行规范
 - 范围：`harness acp` 子命令：Agent Client Protocol v1 agent 端，官方 Rust SDK，供 Zed、JetBrains、Neovim 等编辑器客户端接入。
 
 ## 背景与目标

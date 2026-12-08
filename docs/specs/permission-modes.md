@@ -1,7 +1,7 @@
 # 权限模式（五档审批策略）
 
 - 日期：2026-11-09（计划批准）；修订：2026-11-22（Guarded 档闸门扩展到命令承载类工具与交互终端）
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
+- 状态：现行规范
 - 范围：五档权限模式（审批策略）统一定义与四端接入：CLI `--approval`、能力预设 `approval` 字段、ACP modes、桌面发送框权限模式选择器；`guarded` 档的危险命令识别规则。设计参考 codex approval presets 与 zcode permissionMode（plan/build/edit/guarded/yolo）。
 
 ## 背景与决策

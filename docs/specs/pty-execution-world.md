@@ -1,7 +1,7 @@
 # PTY 执行世界（本地交互终端）规范
 
 - 日期：2026-11-06（计划拟制）；修订：2026-11-23（统一 Windows 打包入口与 ConPTY 版本缓存；增加 GUI 宿主直接模式终端回归检查）；2026-11-22（修正 ConPTY 附着参数和逐字输入约定；终端支持全部执行位置）
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
+- 状态：现行规范
 - 范围：ConPTY 持久交互终端，`terminal_open/write/read/close` 工具组；自研 ConPTY + 受限 token/宿主令牌 spawn；P3 SSH 远端仅留 trait seam。
 
 ## 背景与范围

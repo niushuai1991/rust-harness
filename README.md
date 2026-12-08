@@ -52,7 +52,6 @@ Windows 构建脚本固定使用指定版本的 ConPTY 配套文件，两个文�
 | 文档 | 内容 |
 |---|---|
 | [规格文档索引](docs/spec-index.md) | 全部设计规范入口 |
-| [能力状态矩阵](docs/capability-matrix.md) | 各能力的实现与验证状态 |
 | [总体规范](docs/specs/overall.md) | 全局架构、模块职责与阶段规划 |
 | [三协议交付说明](docs/multi-protocol-delivery.md) | 供应商与协议配置、连接测试细节 |
 
@@ -116,7 +115,7 @@ python -m unittest discover -s sdk/python -p 'test_*.py' -v
 
 ## 📍 当前状态
 
-项目处于开发预览阶段，迭代较快。已完成能力的实现与验证边界见[能力状态矩阵](docs/capability-matrix.md)；尚未实现 SSH 远端执行世界、搜索 provider、Office 预览、脚本工作流、签名插件市场、发布签名与自动更新。
+项目处于开发预览阶段，迭代较快；目前尚未实现 SSH 远端执行世界、搜索 provider、Office 预览、脚本工作流、签名插件市场、发布签名与自动更新。
 
 ## 🤝 贡献
 

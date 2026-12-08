@@ -1,7 +1,7 @@
 # 宿主代建 worktree 执行模式与沙箱提权重跑
 
 - 日期：2026-11-10（计划拟制）；2026-11-18 修订（执行模式支持创建后编辑）；2026-12-02 修订（LSP 按会话执行位置启动）；2026-11-22 修订（`sandbox_lease` 移除，执行根校验由运行时执行位置解析承担，交互终端在 worktree 可用）
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
+- 状态：现行规范
 - 范围：工作区「worktree 执行模式」——宿主在真实项目 `.worktrees/` 代建 git worktree 并将会话执行根切换过去，文件编辑直落真实分支工作区；shell 沙箱「提权重跑」——命令被沙箱拦截经审批后无沙箱重跑一次。主仓 `.git` 保持对 agent 只读。设计参考 codex（真实 cwd + OS 沙箱 + escalation）与 zcode（`isolation: "worktree"` 契约）。
 
 ## 背景与决策
@@ -71,7 +71,7 @@
 - 直接模式（执行根=源项目目录）见[直接执行规范](direct-execution.md)；本规范只描述 worktree 与提权重跑。
 - 不做宿主 git 通道（一键 commit/PR 面板）：git 写操作统一走提权重跑。
 - replica 模式保持全部现有行为：本 spec 全部改动以执行位置分流，replica 路径零变化，回归风险收敛在新增分支。
-- 选择 worktree 的会话各自独立 worktree，互不影响；子代理复用父会话 worktree。会话删除不删 worktree（保留现场），工作区删除时按登记表清理宿主创建的 worktree（当前未实现，见[能力状态矩阵](../capability-matrix.md)）。
+- 选择 worktree 的会话各自独立 worktree，互不影响；子代理复用父会话 worktree。会话删除不删 worktree（保留现场），工作区删除时按登记表清理宿主创建的 worktree（当前未实现）。
 - stdio MCP 和语言服务器按会话实际执行位置启动；对应规范见 [MCP 客户端支持](mcp.md)与 [LSP 语言服务集成](lsp.md)。
 - 风险：提权关键词误判（保守表缓解；中文系统 PowerShell 错误流已强制 UTF-8 输出并覆盖「的访问被拒绝」等措辞）；AGENTS.md 与系统提示残余冲突（代建声明 + 分支改名通道缓解）；worktree 构建冷启动慢（v1 接受）。
 
