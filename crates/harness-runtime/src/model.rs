@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+pub(crate) use streaming::FrameFailure;
 pub use streaming::SseDecoder;
 use tokio_util::sync::CancellationToken;
 
@@ -356,6 +357,7 @@ impl HttpModel {
             let deltas = match decoded {
                 Ok(deltas) => deltas,
                 Err(error) => {
+                    capture.note_failure(&error, decoder.failure());
                     if let Some(observer) = &partial_usage {
                         observer(decoder.usage());
                     }
@@ -374,10 +376,11 @@ impl HttpModel {
         }
         match decoder.finish_with_usage() {
             Ok(answer) => Ok(answer),
-            Err((error, usage)) => {
+            Err((error, usage, failure)) => {
                 if capture.is_enabled() {
                     capture.observe_usage(&usage);
                 }
+                capture.note_failure(&error, failure.as_deref());
                 if let Some(observer) = partial_usage {
                     observer(usage);
                 }

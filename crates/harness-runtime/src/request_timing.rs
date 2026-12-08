@@ -1,13 +1,14 @@
-//! Optional local, content-free timing for logical model calls.
-use crate::model::{DeltaSink, ModelAnswer, StreamDelta};
+//! Local diagnostics for logical model calls: optional timing/SSE traces,
+//! plus an always-on bounded record when an SSE frame is not valid JSON.
+use crate::model::{DeltaSink, FrameFailure, ModelAnswer, StreamDelta};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use harness_contracts::AppResult;
+use harness_contracts::{AppError, AppResult};
 use serde_json::{Map, Value, json};
 use std::{
     fs::OpenOptions,
     future::Future,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,6 +18,9 @@ use std::{
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 const SSE_CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
+/// 帧解析失败样本文件：超过该大小轮转为 `<文件名>.1`，只保留一代历史。
+const ERROR_LOG_LIMIT: u64 = 1024 * 1024;
+const ERROR_LOG_NAME: &str = "model-stream-errors.jsonl";
 
 tokio::task_local! {
     static REQUEST_CONTEXT: Arc<RequestState>;
@@ -25,6 +29,7 @@ tokio::task_local! {
 struct RequestState {
     path: Option<PathBuf>,
     sse_path: Option<PathBuf>,
+    error_path: Option<PathBuf>,
     session_id: String,
     request_id: String,
     source: &'static str,
@@ -38,8 +43,11 @@ struct RequestState {
 pub struct RequestTiming(Option<Arc<RequestState>>);
 
 impl RequestTiming {
+    /// 是否配置了请求计时或原始响应流输出文件；帧解析失败样本不受此处控制。
     pub fn is_enabled(&self) -> bool {
-        self.0.is_some()
+        self.0
+            .as_ref()
+            .is_some_and(|state| state.path.is_some() || state.sse_path.is_some())
     }
 
     pub fn start(session_id: &str, source: &'static str) -> Self {
@@ -49,19 +57,19 @@ impl RequestTiming {
         let sse_path = std::env::var_os("RUST_HARNESS_SSE_TRACE_FILE")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        Self((path.is_some() || sse_path.is_some()).then(|| {
-            Arc::new(RequestState {
-                path,
-                sse_path,
-                session_id: session_id.to_owned(),
-                request_id: uuid::Uuid::new_v4().to_string(),
-                source,
-                started: Instant::now(),
-                started_unix_ms: unix_ms(),
-                saw_delta: AtomicBool::new(false),
-                first_delta_ms: Mutex::new(None),
-            })
-        }))
+        // 会话标识总是保留：帧解析失败的本地样本需要它定位到具体请求。
+        Self(Some(Arc::new(RequestState {
+            path,
+            sse_path,
+            error_path: error_log_path(),
+            session_id: session_id.to_owned(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            source,
+            started: Instant::now(),
+            started_unix_ms: unix_ms(),
+            saw_delta: AtomicBool::new(false),
+            first_delta_ms: Mutex::new(None),
+        })))
     }
 
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
@@ -131,7 +139,8 @@ impl RequestTiming {
     }
 }
 
-/// Optional bounded copy of bytes delivered to the SSE decoder.
+/// Optional bounded copy of bytes delivered to the SSE decoder, plus the
+/// bounded sample of a frame that failed to parse.
 pub(crate) struct SseCapture {
     state: Option<Arc<RequestState>>,
     bytes: Vec<u8>,
@@ -139,14 +148,12 @@ pub(crate) struct SseCapture {
     started_unix_ms: u128,
     http_status: Option<u16>,
     observed_usage: Option<Value>,
+    failure: Option<(String, FrameFailure)>,
 }
 
 impl SseCapture {
     pub(crate) fn start() -> Self {
-        let state = REQUEST_CONTEXT
-            .try_with(|state| state.sse_path.as_ref().map(|_| state.clone()))
-            .ok()
-            .flatten();
+        let state = REQUEST_CONTEXT.try_with(|state| state.clone()).ok();
         Self {
             state,
             bytes: Vec::new(),
@@ -154,11 +161,22 @@ impl SseCapture {
             started_unix_ms: unix_ms(),
             http_status: None,
             observed_usage: None,
+            failure: None,
         }
     }
 
+    /// 原始响应流文件是否开启；帧解析失败样本另由错误文件控制。
     pub(crate) fn is_enabled(&self) -> bool {
-        self.state.is_some()
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.sse_path.is_some())
+    }
+
+    /// 记录导致本次请求失败的帧样本；只在帧解析失败时调用。
+    pub(crate) fn note_failure(&mut self, error: &AppError, failure: Option<&FrameFailure>) {
+        if let Some(failure) = failure {
+            self.failure = Some((error.code.clone(), failure.clone()));
+        }
     }
 
     pub(crate) fn observe_usage(&mut self, usage: &Value) {
@@ -173,7 +191,7 @@ impl SseCapture {
     }
 
     pub(crate) fn push(&mut self, bytes: &[u8]) {
-        if self.state.is_none() {
+        if !self.is_enabled() {
             return;
         }
         self.received_bytes = self.received_bytes.saturating_add(bytes.len() as u64);
@@ -195,6 +213,19 @@ impl SseCapture {
         let Some(state) = self.state.take() else {
             return;
         };
+        self.write_stream(&state, status, usage);
+        if let Some((code, failure)) = self.failure.take() {
+            write_failure_record(
+                &state,
+                &code,
+                &failure,
+                self.http_status,
+                self.received_bytes,
+            );
+        }
+    }
+
+    fn write_stream(&mut self, state: &RequestState, status: &str, usage: Option<Value>) {
         let Some(path) = &state.sse_path else { return };
         let record = json!({
             "session_id": state.session_id,
@@ -237,6 +268,118 @@ impl Drop for SseCapture {
 impl Drop for RequestTiming {
     fn drop(&mut self) {
         self.write("dropped", None);
+    }
+}
+
+/// 帧解析失败样本的目标文件：`<数据目录>/diagnostics/model-stream-errors.jsonl`。
+/// `RUST_HARNESS_MODEL_ERROR_SAMPLE=off` 可关闭；解析不出数据目录时静默跳过。
+fn error_log_path() -> Option<PathBuf> {
+    if error_log_disabled(
+        std::env::var("RUST_HARNESS_MODEL_ERROR_SAMPLE")
+            .ok()
+            .as_deref(),
+    ) {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        if let Some(path) = test_error_path() {
+            return path;
+        }
+    }
+    harness_platform::resolve_data_dir(None)
+        .ok()
+        .map(|dir| dir.join("diagnostics").join(ERROR_LOG_NAME))
+}
+fn error_log_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("off") || value == "0" || value.eq_ignore_ascii_case("false")
+    })
+}
+
+/// 写入一条帧解析失败样本；内容只含定位信息与有界样本，不含请求正文或凭据。
+fn write_failure_record(
+    state: &RequestState,
+    code: &str,
+    failure: &FrameFailure,
+    http_status: Option<u16>,
+    received_bytes: u64,
+) {
+    let Some(path) = &state.error_path else {
+        return;
+    };
+    let record = json!({
+        "time": chrono::Utc::now().to_rfc3339(),
+        "session_id": state.session_id,
+        "request_id": state.request_id,
+        "source": state.source,
+        "http_status": http_status,
+        "code": code,
+        "frame_ordinal": failure.ordinal,
+        "frame_bytes": failure.bytes,
+        "line": failure.line,
+        "column": failure.column,
+        "category": failure.category,
+        "sample_base64": STANDARD.encode(&failure.sample),
+        "sample_truncated": failure.sample_truncated,
+        "received_bytes": received_bytes,
+    });
+    let Ok(mut line) = serde_json::to_vec(&record) else {
+        return;
+    };
+    line.push(b'\n');
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if append_bounded(path, &line).is_err() {
+        let _ = writeln!(std::io::stderr().lock(), "模型流错误样本文件写入失败");
+    }
+}
+/// 追加一行；文件超过上限时先轮转为 `<文件名>.1`，磁盘占用保持有界。
+fn append_bounded(path: &Path, line: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > ERROR_LOG_LIMIT) {
+        rotate(path);
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(line)
+}
+fn rotate(path: &Path) {
+    let mut rotated = path.as_os_str().to_owned();
+    rotated.push(".1");
+    let rotated = PathBuf::from(rotated);
+    let _ = std::fs::remove_file(&rotated);
+    let _ = std::fs::rename(path, rotated);
+}
+
+#[cfg(test)]
+static TEST_ERROR_PATH: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+
+#[cfg(test)]
+fn test_error_path() -> Option<Option<PathBuf>> {
+    TEST_ERROR_PATH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 测试期把错误样本文件重定向到临时目录（`Some(None)` 表示关闭）。
+#[cfg(test)]
+fn set_test_error_path(path: Option<PathBuf>) -> TestErrorPath {
+    *TEST_ERROR_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    TestErrorPath
+}
+
+#[cfg(test)]
+struct TestErrorPath;
+#[cfg(test)]
+impl Drop for TestErrorPath {
+    fn drop(&mut self) {
+        *TEST_ERROR_PATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -283,6 +426,7 @@ mod tests {
         RequestTiming(Some(Arc::new(RequestState {
             path: Some(path),
             sse_path: None,
+            error_path: None,
             session_id: "session".into(),
             request_id: uuid::Uuid::new_v4().to_string(),
             source,
@@ -299,6 +443,20 @@ mod tests {
         state.path = None;
         state.sse_path = Some(path);
         timing
+    }
+
+    /// 只配置帧解析失败样本文件，请求计时与原始响应流都关闭。
+    fn error_timer(path: PathBuf, source: &'static str) -> RequestTiming {
+        let mut timing = timer(path.clone(), source);
+        let state = Arc::get_mut(timing.0.as_mut().unwrap()).unwrap();
+        state.path = None;
+        state.error_path = Some(path);
+        timing
+    }
+
+    fn frame_failure(ordinal: u64, payload: &str) -> FrameFailure {
+        let error = serde_json::from_str::<Value>(payload).unwrap_err();
+        FrameFailure::new(ordinal, payload, &error)
     }
 
     fn read(path: &std::path::Path) -> Vec<Value> {
@@ -538,6 +696,165 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 8);
         assert_eq!(bytes.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn protocol_failure_writes_bounded_local_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("errors.jsonl");
+        let timing = error_timer(log.clone(), "main_turn");
+        let failure = frame_failure(3, "{\"choices\":[{\"delta\":{\"content\":\"PRIVATE\"}}");
+        let error = AppError::new("MODEL_PROTOCOL", "模型流不是完整 JSON");
+        timing
+            .scope(async {
+                let mut capture = SseCapture::start();
+                capture.set_http_status(200);
+                capture.push(b"data: {\"choices\":[]}\n\n");
+                capture.note_failure(&error, Some(&failure));
+                capture.finish(&Err(error));
+            })
+            .await;
+        let rows = read(&log);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["session_id"], "session");
+        assert_eq!(rows[0]["source"], "main_turn");
+        assert_eq!(rows[0]["http_status"], 200);
+        assert_eq!(rows[0]["code"], "MODEL_PROTOCOL");
+        assert_eq!(rows[0]["frame_ordinal"], 3);
+        assert_eq!(rows[0]["frame_bytes"], failure.bytes);
+        assert_eq!(rows[0]["line"], 1);
+        assert_eq!(rows[0]["sample_truncated"], false);
+        assert_eq!(
+            STANDARD
+                .decode(rows[0]["sample_base64"].as_str().unwrap())
+                .unwrap(),
+            failure.sample
+        );
+        // 只保存失败帧样本，不保存已捕获的响应流前缀。
+        assert!(!std::fs::read_to_string(&log).unwrap().contains("data: "));
+    }
+
+    #[tokio::test]
+    async fn failure_record_rotates_when_file_exceeds_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("errors.jsonl");
+        std::fs::write(&log, vec![b'x'; ERROR_LOG_LIMIT as usize + 1]).unwrap();
+        let timing = error_timer(log.clone(), "main_turn");
+        let error = AppError::new("MODEL_PROTOCOL", "模型流不是完整 JSON");
+        timing
+            .scope(async {
+                let mut capture = SseCapture::start();
+                capture.note_failure(&error, Some(&frame_failure(1, "not-json")));
+                capture.finish(&Err(error));
+            })
+            .await;
+        let rotated = dir.path().join("errors.jsonl.1");
+        assert_eq!(
+            std::fs::metadata(&rotated).unwrap().len(),
+            ERROR_LOG_LIMIT + 1
+        );
+        let rows = read(&log);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["frame_ordinal"], 1);
+    }
+
+    #[test]
+    fn error_sample_switch_accepts_off_values() {
+        for value in [Some("off"), Some(" OFF "), Some("0"), Some("false")] {
+            assert!(error_log_disabled(value), "{value:?}");
+        }
+        for value in [None, Some(""), Some("on")] {
+            assert!(!error_log_disabled(value), "{value:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unwritable_failure_record_does_not_change_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("errors.jsonl");
+        // 用同名目录占位，让追加写入必然失败。
+        std::fs::create_dir(&log).unwrap();
+        let timing = error_timer(log, "main_turn");
+        let result = timing
+            .scope(async {
+                let mut capture = SseCapture::start();
+                capture.note_failure(
+                    &AppError::new("MODEL_PROTOCOL", "模型流不是完整 JSON"),
+                    Some(&frame_failure(1, "bad")),
+                );
+                let result = Err(AppError::new("MODEL_PROTOCOL", "模型流不是完整 JSON"));
+                capture.finish(&result);
+                result
+            })
+            .await;
+        assert_eq!(result.unwrap_err().code, "MODEL_PROTOCOL");
+    }
+
+    #[tokio::test]
+    async fn http_protocol_failure_records_the_bad_frame() {
+        use crate::model::{HttpModel, ModelProvider};
+        use harness_contracts::ModelConfig;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_util::sync::CancellationToken;
+
+        // 带尾随空格的结束标记：完整帧但不是合法 JSON，复现 MODEL_PROTOCOL 的典型形态。
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            "data: [DONE] \n\n"
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buffer = [0; 4096];
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+        });
+        let config: ModelConfig = serde_json::from_value(json!({"id":"test","name":"test","baseUrl":base,"model":"model","credentialRef":"","providerId":"fixture","apiMode":"chatCompletions","maxOutputTokens":1024})).unwrap();
+        let provider = HttpModel {
+            config,
+            secret: "fixture-secret".into(),
+            extra_headers: Vec::new(),
+            stream_idle_timeout: HttpModel::DEFAULT_STREAM_IDLE_TIMEOUT,
+            connection_reuse: true,
+            proxy: ProxySettings::direct(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("errors.jsonl");
+        let _override = set_test_error_path(Some(log.clone()));
+        let timing = RequestTiming::start("session-e2e", "main_turn");
+        let error = timing
+            .scope(provider.complete(vec![], vec![], CancellationToken::new(), Arc::new(|_| {})))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MODEL_PROTOCOL");
+        assert!(error.message.contains("数据帧 #2"), "{}", error.message);
+        server.await.unwrap();
+        let rows = read(&log);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["session_id"], "session-e2e");
+        assert_eq!(rows[0]["frame_ordinal"], 2);
+        assert_eq!(
+            STANDARD
+                .decode(rows[0]["sample_base64"].as_str().unwrap())
+                .unwrap(),
+            b"[DONE] "
+        );
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("fixture-secret")
+        );
     }
 
     #[tokio::test]
