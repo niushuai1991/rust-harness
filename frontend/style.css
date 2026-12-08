@@ -1293,6 +1293,14 @@ h1 {
   max-height: 330px;
   overflow: auto;
 }
+/* 计划审批正文（Markdown 渲染）与参数展示同样的高度与观感约束。 */
+.plan-approval-content {
+  background: var(--surface);
+  padding: 10px 15px;
+  border-radius: 7px;
+  max-height: 330px;
+  overflow: auto;
+}
 .diff-intro {
   display: flex;
   gap: 14px;
@@ -6324,6 +6332,9 @@ body,
   margin: 6px 0;
 }
 .side-chat .approval-prompt.compact .code-block {
+  max-height: 150px;
+}
+.side-chat .approval-prompt.compact .plan-approval-content {
   max-height: 150px;
 }
 .side-chat .approval-prompt.compact .actions {
