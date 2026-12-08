@@ -7873,3 +7873,51 @@ describe("侧面板 tab 会话隔离", () => {
     }
   });
 });
+
+describe("隐藏窗口暂停轮询", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  it("页面隐藏时停掉 2 秒轮询，还原时立即补一次刷新", async () => {
+    await renderOpenA();
+    const approvalCalls = () =>
+      mocks.command.mock.calls.filter(([name]) => name === "approval_list").length;
+    const hidden = vi.spyOn(Document.prototype, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    const duringHiddenBaseline = approvalCalls();
+    await new Promise((resolve) => setTimeout(resolve, 2300));
+    expect(approvalCalls()).toBe(duringHiddenBaseline);
+
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(approvalCalls()).toBeGreaterThan(duringHiddenBaseline));
+  });
+});
+
+describe("隐藏窗口跳过平滑滚动", () => {
+  // jsdom 未实现 scrollIntoView：测试期间替换为 spy，结束后还原。
+  let scrollIntoView: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    scrollIntoView = vi.fn();
+    (Element.prototype as any).scrollIntoView = scrollIntoView;
+  });
+  afterEach(() => {
+    delete (Element.prototype as any).scrollIntoView;
+    vi.restoreAllMocks();
+  });
+  it("页面隐藏时新事件不触发平滑滚动，还原时一次性定位到底部", async () => {
+    await renderOpenA();
+    scrollIntoView.mockClear();
+    const hidden = vi.spyOn(Document.prototype, "hidden", "get").mockReturnValue(true);
+    await act(async () => {
+      useChat.getState().receive({ type: "durable", event: event("e-a-2", "a", "2", "追加内容") });
+    });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+  });
+});

@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChat } from "./store";
-import type { SessionEvent, TimelineSnapshot } from "./types";
+import type { LiveEvent, SessionEvent, TimelineSnapshot } from "./types";
 
 function event(sessionId: string, seq: number): SessionEvent {
   return {
@@ -103,5 +103,71 @@ describe("timeline snapshot cache", () => {
 
     expect(useChat.getState().events.a.map((item) => item.seq)).toEqual(["1", "2"]);
     expect(useChat.getState().timelines.a?.throughSeq).toBe("2");
+  });
+});
+
+describe("隐藏窗口的流式增量合批", () => {
+  // jsdom 默认页面可见：用 getter spy 模拟最小化；afterEach 还原并借可见事件清空缓冲。
+  const setHidden = (hidden: boolean) =>
+    vi.spyOn(Document.prototype, "hidden", "get").mockReturnValue(hidden);
+  const delta = (sessionId: string, requestId: string, index: number, text: string): LiveEvent => ({
+    type: "delta",
+    sessionId,
+    requestId,
+    index,
+    text,
+    reasoning: false,
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+  it("页面隐藏时增量只进缓冲，还原后一次性写入流", () => {
+    useChat.getState().receive(delta("a", "r1", 0, "你"));
+    setHidden(true);
+    useChat.getState().receive(delta("a", "r1", 1, "好"));
+    useChat.getState().receive(delta("a", "r1", 2, "，世界"));
+    expect(useChat.getState().streams.a?.text).toBe("你");
+
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(useChat.getState().streams.a?.text).toBe("你好，世界");
+  });
+
+  it("隐藏期间回合结束清流后，缓冲中的过期增量按丢弃处理", () => {
+    useChat.getState().receive(delta("a", "r1", 0, "你"));
+    setHidden(true);
+    useChat.getState().receive(delta("a", "r1", 1, "好"));
+    useChat.getState().clearStream("a");
+
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(useChat.getState().streams.a).toBeUndefined();
+  });
+
+  it("隐藏期间切换到新请求时旧增量作废，新请求增量保留", () => {
+    useChat.getState().receive(delta("a", "r1", 0, "旧"));
+    setHidden(true);
+    useChat.getState().receive(delta("a", "r1", 1, "流"));
+    useChat.getState().receive(delta("a", "r2", 0, "新"));
+    useChat.getState().receive(delta("a", "r2", 1, "流"));
+
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(useChat.getState().streams.a?.requestId).toBe("r2");
+    expect(useChat.getState().streams.a?.text).toBe("新流");
+  });
+
+  it("缓冲达到上限时即便仍在隐藏中也强制落库，防止内存无限增长", () => {
+    setHidden(true);
+    for (let index = 0; index < 450; index++)
+      useChat.getState().receive(delta("a", "r1", index, "字"));
+    expect(useChat.getState().streams.a?.text.length).toBeGreaterThanOrEqual(400);
+
+    setHidden(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(useChat.getState().streams.a?.text.length).toBe(450);
   });
 });

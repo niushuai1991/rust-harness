@@ -102,6 +102,15 @@ import { KNOWN_APPROVALS } from "./types";
 import { UsageRing } from "./UsageRing";
 import { useTurnNavigation } from "./useTurnNavigation";
 export { ConversationEvents, EventCard } from "./ConversationEvents";
+
+// 轮询结果内容不变时保留旧引用，避免每 2 秒轮询都引发整树重渲染。
+function sameJson(a: unknown, b: unknown) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+function sameMembers(set: Set<string>, ids: string[]) {
+  if (set.size !== ids.length) return false;
+  return ids.every((id) => set.has(id));
+}
 export { Modal } from "./Modal";
 
 import { ApprovalPrompt } from "./ApprovalPrompt";
@@ -1062,32 +1071,56 @@ export default function App() {
     const refresh = () => {
       command<ApprovalRequest[]>("approval_list")
         .then((list) => {
-          if (alive) setApprovals(list);
+          if (alive) setApprovals((old) => (sameJson(old, list) ? old : list));
         })
         .catch((e) => {
           if (alive) setError(errorText(e));
         });
       command<AskRequest[]>("question_list")
         .then((list) => {
-          if (alive) setQuestions(Array.isArray(list) ? list : []);
+          const next = Array.isArray(list) ? list : [];
+          if (alive) setQuestions((old) => (sameJson(old, next) ? old : next));
         })
         .catch(() => {});
       command<string[]>("session_active_list")
         .then((ids) => {
-          if (alive) setActiveIds(new Set(ids));
+          if (alive) setActiveIds((old) => (sameMembers(old, ids) ? old : new Set(ids)));
         })
         .catch(() => {});
     };
     void refresh();
-    const timer = setInterval(refresh, 2000);
+    let timer: ReturnType<typeof setInterval> | undefined = setInterval(refresh, 2000);
+    // 最小化时浏览器把定时器压到分钟级且 IPC 白跑：隐藏即停轮询，还原立即补一次并恢复节奏。
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+      } else {
+        void refresh();
+        if (timer === undefined) timer = setInterval(refresh, 2000);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
-      clearInterval(timer);
+      if (timer !== undefined) clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
   useEffect(() => {
-    if (autoFollow.current) end.current?.scrollIntoView?.({ behavior: "smooth" });
+    if (autoFollow.current && !document.hidden)
+      end.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [events, stream]);
+  // 最小化期间跳过的滚动在还原时一次性归位：积压的平滑动画会集中回放卡住主线程。
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden && autoFollow.current) end.current?.scrollIntoView?.({ block: "end" });
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
   // 打开工作区两步走：先选目录，再在命名弹窗确认（名称预填目录名，留空则后端回退目录名）。
   async function openWorkspace() {
     setBusy(true);
