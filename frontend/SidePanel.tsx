@@ -151,7 +151,9 @@ export function SidePanel({
       case "changes":
         return <ChangesView workspaceId={workspaceId} executionMode={executionMode} />;
       case "preview":
-        return <PreviewView workspaceId={workspaceId} path={previewPath} />;
+        return (
+          <PreviewView workspaceId={workspaceId} sessionId={currentSessionId} path={previewPath} />
+        );
       case "pdf":
         return pdfPath ? (
           <Suspense fallback={<div className="side-empty">正在加载 PDF…</div>}>

@@ -13,29 +13,49 @@ export function httpUrl(value: string): boolean {
     return false;
   }
 }
-function localPdfPath(value: string): string | null {
-  if (httpUrl(value)) return null;
+/// 本地文件路径归一化：HTTP/HTTPS、其他协议与页内锚点返回 null；`file://` 与
+/// Windows 绝对路径转换成可交给宿主的本地路径，相对路径原样返回。
+export function localFilePath(value: string): string | null {
+  if (httpUrl(value) || value.startsWith("//")) return null;
   try {
     if (/^file:\/\//i.test(value)) {
       const url = new URL(value);
       if (url.hostname && url.hostname !== "localhost") return null;
       value = decodeURIComponent(url.pathname).replace(/^\/([a-z]:\/)/i, "$1");
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) {
+      // mailto:、javascript: 等其他协议不是文件路径。
+      return null;
     } else value = decodeURIComponent(value);
   } catch {
     return null;
   }
-  if (
-    !/\.pdf$/i.test(value) ||
-    (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value))
-  )
-    return null;
+  if (!value || value.startsWith("#")) return null;
   return value;
+}
+function localPdfPath(value: string): string | null {
+  const path = localFilePath(value);
+  return path && /\.pdf$/i.test(path) ? path : null;
+}
+/// 链接点击落点：HTTP(S) 打开网页视图，本地 PDF 打开 PDF 预览，Markdown 打开文件
+/// 预览，其余本地文件交给系统关联程序；无法识别的链接返回 null（只阻止导航）。
+export type SessionLinkTarget =
+  | { kind: "web"; url: string }
+  | { kind: "pdf"; path: string }
+  | { kind: "preview"; path: string }
+  | { kind: "file"; path: string };
+export function sessionLinkTarget(href: string): SessionLinkTarget | null {
+  if (httpUrl(href)) return { kind: "web", url: href };
+  const path = localFilePath(href);
+  if (!path) return null;
+  if (/\.pdf$/i.test(path)) return { kind: "pdf", path };
+  if (/\.(md|markdown)$/i.test(path)) return { kind: "preview", path };
+  return { kind: "file", path };
 }
 function SessionLink({ href, children }: { href?: string; children?: ReactNode }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null),
     [error, setError] = useState("");
-  const valid = !!href && httpUrl(href),
-    pdf = href ? localPdfPath(href) : null;
+  const target = href ? sessionLinkTarget(href) : null,
+    valid = target?.kind === "web";
   useEffect(() => {
     if (!menu) return;
     const dismiss = () => setMenu(null);
@@ -70,18 +90,28 @@ function SessionLink({ href, children }: { href?: string; children?: ReactNode }
       setError(errorText(e));
     }
   }
+  /// 无法在面板内预览的本地文件交给系统关联程序；相对路径由宿主按会话执行根解析。
+  async function openFile(path: string) {
+    setError("");
+    try {
+      const sessionId = useSidePanel.getState().activeSessionId;
+      await command("open_local_file", { path, sessionId: sessionId || null });
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
   return (
     <>
       <a
         href={href}
         onClick={(event) => {
-          if (pdf) {
-            event.preventDefault();
-            useSidePanel.getState().openPdf(pdf);
-          } else if (valid) {
-            event.preventDefault();
-            useSidePanel.getState().openWeb(href!);
-          }
+          // 任何链接都不交给 WebView2 默认导航：相对路径会把整个应用页面导航走。
+          event.preventDefault();
+          if (!target) return;
+          if (target.kind === "web") useSidePanel.getState().openWeb(target.url);
+          else if (target.kind === "pdf") useSidePanel.getState().openPdf(target.path);
+          else if (target.kind === "preview") useSidePanel.getState().openPreview(target.path);
+          else void openFile(target.path);
         }}
         onContextMenu={context}
       >
@@ -186,7 +216,7 @@ export const SessionMarkdown = memo(function SessionMarkdown({
   );
   return (
     <ReactMarkdown
-      urlTransform={(url) => (sessionLinks && localPdfPath(url) ? url : defaultUrlTransform(url))}
+      urlTransform={(url) => (sessionLinks && localFilePath(url) ? url : defaultUrlTransform(url))}
       remarkPlugins={[remarkGfm]}
       components={components}
     >

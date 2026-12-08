@@ -3,18 +3,31 @@ import { FileCode } from "lucide-react";
 import { command, errorText } from "./api";
 import type { WorkspaceFilePreview } from "./types";
 export const PREVIEW_MAX_BYTES = 32768;
-// 右侧面板的文件预览：workspace_file_preview 后端截断 32KiB，二进制文件显示占位。
-export function PreviewView({ workspaceId, path }: { workspaceId: string; path: string | null }) {
+// 右侧面板的文件预览：workspace_file_preview 后端截断 32KiB，二进制文件显示占位；
+// 带会话时相对路径由宿主按该会话的执行根解析（直接模式与 worktree 模式不读副本）。
+export function PreviewView({
+  workspaceId,
+  sessionId,
+  path,
+}: {
+  workspaceId: string;
+  sessionId?: string;
+  path: string | null;
+}) {
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   useEffect(() => {
     setPreview(null);
     setError("");
-    if (!path || !workspaceId) return;
+    if (!path || (!workspaceId && !sessionId)) return;
     let alive = true;
     setBusy(true);
-    command<WorkspaceFilePreview>("workspace_file_preview", { workspaceId, path })
+    command<WorkspaceFilePreview>("workspace_file_preview", {
+      workspaceId,
+      path,
+      sessionId: sessionId || null,
+    })
       .then((p) => {
         if (alive) setPreview(p);
       })
@@ -27,7 +40,7 @@ export function PreviewView({ workspaceId, path }: { workspaceId: string; path: 
     return () => {
       alive = false;
     };
-  }, [workspaceId, path]);
+  }, [workspaceId, sessionId, path]);
   if (!path)
     return (
       <div className="side-empty">
