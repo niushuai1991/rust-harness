@@ -2958,6 +2958,35 @@ h1 {
   color: var(--text);
   min-width: 0;
 }
+/* Markdown 预览：按逻辑行渲染，正文按面板宽度折行；行号只标在逻辑行首，不随折行重复。 */
+.preview-body.is-wrap {
+  display: block;
+  overflow-x: hidden;
+  padding: 10px 0 14px;
+  font:
+    12px/1.75 "Cascadia Code",
+    Consolas,
+    monospace;
+}
+.preview-row {
+  display: flex;
+  min-height: 21px;
+}
+.preview-row-no {
+  flex: 0 0 42px;
+  padding-right: 9px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.preview-row-text {
+  flex: 1;
+  min-width: 0;
+  padding-right: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .preview-truncated {
   margin: auto 0 0;
   padding: 8px 13px;

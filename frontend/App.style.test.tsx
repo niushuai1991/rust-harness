@@ -274,3 +274,27 @@ it("实际样式下正文、代码块与输入框可选中", async () => {
   expect(getComputedStyle(textarea).userSelect).toBe("text");
   expect(getComputedStyle(textarea).cursor).toBe("text");
 });
+
+it("实际样式下 Markdown 预览正文自动换行且不出现横向滚动", async () => {
+  const original = mocks.command.getMockImplementation()!;
+  mocks.command.mockImplementation(async (name: string, args: any) =>
+    name === "workspace_file_preview"
+      ? {
+          path: "story/note.md",
+          content: `# 标题\n${"很长的段落".repeat(40)}`,
+          truncated: false,
+          binary: false,
+          sizeBytes: 300,
+        }
+      : original(name, args),
+  );
+  render(<App />);
+  fireEvent.click((await screen.findByText("会话 A")).closest("button")!);
+  await screen.findByText("内容 a");
+  act(() => useSidePanel.getState().openPreview("story/note.md"));
+  const row = (await screen.findByText(/很长的段落/)).closest<HTMLElement>(".preview-row-text")!;
+  expect(row).not.toBeNull();
+  // 正文按面板宽度折行，横向溢出交给折行而不是滚动条。
+  expect(getComputedStyle(row).whiteSpace).toBe("pre-wrap");
+  expect(getComputedStyle(document.querySelector(".preview-body")!).overflowX).toBe("hidden");
+});
