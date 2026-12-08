@@ -32,6 +32,38 @@ describe("文件预览视图", () => {
       sessionId: null,
     });
   });
+  it("Markdown 预览按逻辑行渲染，正文可自动换行", async () => {
+    mocks.command.mockResolvedValue({
+      path: "story/note.md",
+      content: "# 标题\r\n一段正文\r\n",
+      truncated: false,
+      binary: false,
+      sizeBytes: 20,
+    });
+    const { container } = render(<PreviewView workspaceId="w" path="story/note.md" />);
+    await screen.findByText("# 标题");
+    expect(container.querySelector(".preview-body")?.classList.contains("is-wrap")).toBe(true);
+    expect(container.querySelectorAll(".preview-row")).toHaveLength(3);
+    expect(
+      Array.from(container.querySelectorAll(".preview-row-no")).map((n) => n.textContent),
+    ).toEqual(["1", "2", "3"]);
+    // 行内容不带 CRLF 残留，行号与逻辑行首一一对应。
+    expect(container.querySelector(".preview-row-text")?.textContent).toBe("# 标题");
+    expect(container.querySelector(".preview-text")).toBeNull();
+  });
+  it("非 Markdown 预览保持单块等宽文本，不换行", async () => {
+    mocks.command.mockResolvedValue({
+      path: "src/a.ts",
+      content: "const a=1;\n",
+      truncated: false,
+      binary: false,
+      sizeBytes: 11,
+    });
+    const { container } = render(<PreviewView workspaceId="w" path="src/a.ts" />);
+    await screen.findByText("const a=1;");
+    expect(container.querySelector(".preview-text")).not.toBeNull();
+    expect(container.querySelector(".preview-row")).toBeNull();
+  });
   it("二进制文件显示占位而不是半截内容", async () => {
     mocks.command.mockResolvedValue({
       path: "img.png",

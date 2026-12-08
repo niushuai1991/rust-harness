@@ -48,7 +48,7 @@
   - conflict 文件勾选框禁用，展开区顶部显示处理提示条。
   - 打开期间 5s 轮询 `workspace_diff`（刷新保留用户勾选，新增非冲突文件自动勾选）；手动刷新重置勾选并清空差异缓存，对保持展开的文件自动重算。
 - `DiffView.tsx`：unified diff 解析纯函数 `parseUnifiedDiff`（跳过首个 hunk 前的 `---`/`+++` 文件头，hunk 后 `-`/`+` 开头行一律按正文处理，空行按上下文推进行号，尾部换行不产生幽灵行，截断提示行归为 note）+ 渲染组件（双行号列、增删行着色、hunk/note 整行）；`diffStats` 供统计。
-- `PreviewView.tsx`：`workspace_file_preview` 内容 + 行号 gutter（sticky）+ 截断提示条 + 二进制占位；未选文件显示引导空态。组件带当前会话标识，相对路径预览按该会话的执行根读取。
+- `PreviewView.tsx`：`workspace_file_preview` 内容 + 行号 + 截断提示条 + 二进制占位；Markdown（`.md`/`.markdown`）按逻辑行渲染并自动换行（长段落与无空格串在面板宽度内折行，行号只标在逻辑行首，不产生横向滚动），其他文件保持不换行、可横向滚动、行号 gutter sticky；未选文件显示引导空态。组件带当前会话标识，相对路径预览按该会话的执行根读取。
 - `App.tsx`：`Panel` 类型移除 `'diff'`，删除 Modal 版 DiffPanel；顶栏「查看更改」与 `/diff` 斜杠命令改走 `useSidePanel`；`EventCard` 对内置 `write`/`edit` 工具从 `arguments.path` 提取路径渲染文件按钮（`preventDefault` 防止折叠工具卡），点击 `openPreview`；挂载右侧面板并提供会话跳转回调，切换工作区重置面板；「计划与目标」入口打开只读计划视图。
 - 样式沿用现有 design token（`--border`/`--panel`/`--accent`），diff 增删行用项目既有红绿语义色衍生，无新增依赖。
 
