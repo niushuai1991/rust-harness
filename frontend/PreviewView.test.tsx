@@ -29,6 +29,7 @@ describe("文件预览视图", () => {
     expect(mocks.command).toHaveBeenCalledWith("workspace_file_preview", {
       workspaceId: "w",
       path: "src/app.ts",
+      sessionId: null,
     });
   });
   it("二进制文件显示占位而不是半截内容", async () => {
@@ -75,6 +76,7 @@ describe("文件预览视图", () => {
     expect(mocks.command).toHaveBeenCalledWith("workspace_file_preview", {
       workspaceId: "w",
       path: "b.ts",
+      sessionId: null,
     });
   });
   it("路径变化期间显示读取中状态", async () => {

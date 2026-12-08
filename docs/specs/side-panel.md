@@ -13,10 +13,10 @@
 - 右侧面板容器：与左栏对称的 `aside`，宽度可拖拽并记忆，Escape 关闭；打开时只有一个「新标签页」标签，其余标签由对应事件按需打开并可逐个关闭。
 - 新标签页视图：搜索输入框（网址在「网页」视图打开、文字走必应搜索）与「查看更改 / 侧边聊天 / 计划」入口的聚合页，详见下文「面板新标签页与右上角开关」。
 - 更改视图：原 DiffPanel 的审阅与同步能力整体迁入，文件行升级为手风琴 + 行级 unified diff。
-- 预览视图：工作副本单文件文本预览（32KiB 截断、二进制占位）。
+- 预览视图：单文件文本预览（32KiB 截断、二进制占位）；相对路径按当前会话执行根解析。
 - 计划视图：只读汇总跨会话计划、目标和待办，可查看历史并跳转会话，不直接修改内容，详见[计划/目标管理面板规范](plan-goal-panel.md)。明确审批与拒绝或反馈遵循[会话计划模式规范](plan-mode.md)，不由只读抽屉代替。
 - 侧聊视图：`/side`（别名 `/btw`）派生的侧聊会话在抽屉内独立聊天，主会话保持可见；入口、切回、审批与提问归属见下文「侧聊抽屉」。
-- 联动：write/edit 工具卡文件按钮打开预览；`/diff` 与顶栏「查看更改」打开更改标签；顶栏右上角图标开关打开面板新标签页；面板打开期间轮询刷新。
+- 联动：write/edit 工具卡文件按钮打开预览；消息里的本地 Markdown 链接打开预览、其他本地文件链接交给系统关联程序；`/diff` 与顶栏「查看更改」打开更改标签；顶栏右上角图标开关打开面板新标签页；面板打开期间轮询刷新。
 
 明确不做（后续迭代）：
 
@@ -36,7 +36,7 @@
 - 契约新增（`harness-contracts`，specta 导出）：
   - `WorkspaceFileDiff { path, unified: Option<String> }`——`unified=None` 表示二进制或超限。
   - `WorkspaceFilePreview { path, content, truncated, binary, sizeBytes }`——32KiB 截断；`binary` 按内容含 NUL 判定，二进制时 content 为空串，前端显示占位。
-- 新 Tauri 命令：`workspace_file_diff(workspaceId, path)`（spawn_blocking）、`workspace_file_preview(workspaceId, path)`；`FileChange` 契约不变，CLI 不受影响。
+- 新 Tauri 命令：`workspace_file_diff(workspaceId, path)`（spawn_blocking）、`workspace_file_preview(workspaceId, path, sessionId)`（带会话时相对路径按执行根解析）、`open_local_file(path, sessionId)`（交给系统关联程序）；`FileChange` 契约不变，CLI 不受影响。
 
 ### 前端
 
@@ -48,7 +48,7 @@
   - conflict 文件勾选框禁用，展开区顶部显示处理提示条。
   - 打开期间 5s 轮询 `workspace_diff`（刷新保留用户勾选，新增非冲突文件自动勾选）；手动刷新重置勾选并清空差异缓存，对保持展开的文件自动重算。
 - `DiffView.tsx`：unified diff 解析纯函数 `parseUnifiedDiff`（跳过首个 hunk 前的 `---`/`+++` 文件头，hunk 后 `-`/`+` 开头行一律按正文处理，空行按上下文推进行号，尾部换行不产生幽灵行，截断提示行归为 note）+ 渲染组件（双行号列、增删行着色、hunk/note 整行）；`diffStats` 供统计。
-- `PreviewView.tsx`：`workspace_file_preview` 内容 + 行号 gutter（sticky）+ 截断提示条 + 二进制占位；未选文件显示引导空态。
+- `PreviewView.tsx`：`workspace_file_preview` 内容 + 行号 gutter（sticky）+ 截断提示条 + 二进制占位；未选文件显示引导空态。组件带当前会话标识，相对路径预览按该会话的执行根读取。
 - `App.tsx`：`Panel` 类型移除 `'diff'`，删除 Modal 版 DiffPanel；顶栏「查看更改」与 `/diff` 斜杠命令改走 `useSidePanel`；`EventCard` 对内置 `write`/`edit` 工具从 `arguments.path` 提取路径渲染文件按钮（`preventDefault` 防止折叠工具卡），点击 `openPreview`；挂载右侧面板并提供会话跳转回调，切换工作区重置面板；「计划与目标」入口打开只读计划视图。
 - 样式沿用现有 design token（`--border`/`--panel`/`--accent`），diff 增删行用项目既有红绿语义色衍生，无新增依赖。
 
@@ -88,6 +88,7 @@
 ## 会话网页浏览
 
 - 会话中助手 Markdown 和用户纯文本中的 HTTP/HTTPS 链接点击后打开右侧「网页」视图；用户文本保留原格式。链接右键提供复制地址和系统默认浏览器打开，并显示操作失败。
+- 非 HTTP/HTTPS 链接不交给 WebView2 默认导航：本地文件链接按下方「本地文件链接」处理，页内锚点等无法识别的链接只阻止导航、不改变界面。
 - 网页由独立 WebView2 子视图加载，不改变主界面导航；同一视图承载网页内跳转与新窗口请求。面板尺寸和窗口变化时同步子视图位置，其他视图、面板关闭及应用弹窗出现时隐藏或销毁子视图。
 - 仅允许 HTTP/HTTPS 导航；应用自身内部地址不能在网页视图打开。远程网页不授予应用命令权限。网页加载失败时提示并提供系统浏览器入口；部分网站的登录或兼容性取决于 WebView2。
 
@@ -96,6 +97,14 @@
 - 「网页」视图升级为内嵌浏览器：面板 WebView2 同时是 `browser_*` 工具的操作对象（人机共用同一实例），实现路径、并发与安全边界（共用 user data folder、逐次审批把守）见[内置浏览器集成规范](browser.md)。
 - 地址栏增加后退/前进/刷新工具栏（按历史可用性禁用），地址实时跟随实际导航；`web_panel_open` 幂等（不重建子视图、同址不重复导航）。
 - 子视图生命周期：面板收起与标签切换仅隐藏子视图，模型操作时自动弹出「网页」视图；关闭「网页」标签即销毁子视图并复位其会话状态，页面占用的渲染进程与 GPU 资源随之释放，再次打开或模型操作时按原流程重建。弹出事件（`web-panel-agent-open`）携带发起会话标识，归属当前交互会话时才自动弹出，归属其他会话（自动化/子代理）时只记录到该会话的网页 tab、不打扰当前面板，切到该会话时显示。加载失败提示与系统浏览器入口不变，ESC 关闭面板语义不变。
+
+
+## 本地文件链接
+
+- 消息 Markdown 中的本地文件链接（`story/note.md`、`D:/notes/a.md`、`file:///D:/notes/a.md`）点击时一律阻止默认导航：`.md`、`.markdown` 在右侧「预览」标签显示文件内容，其他类型经宿主交给系统关联程序打开。
+- 阻止默认导航是必须的：WebView2 会把主界面导航到该相对地址，Tauri 资源解析找不到文件时回退到应用首页，整个前端重新加载、会话与面板状态丢失，宿主子 WebView 还会停在原位置。
+- 相对路径按当前会话执行根解析（直接模式为源项目目录，副本为隔离副本，worktree 为会话 worktree，无项目会话为独立 root），不能越界；绝对路径要求本地磁盘上的普通文件。交给系统关联程序前拒绝重解析点与可执行脚本类型（exe/bat/cmd/msi/ps1/vbs 等）。
+- 预览请求携带会话标识：`workspace_file_preview(workspaceId, path, sessionId)` 在 `sessionId` 非空时按执行根读取，直接模式与 worktree 模式下预览的是实际执行目录里的文件，不再读占位副本目录。
 
 
 ## 本地 PDF 预览

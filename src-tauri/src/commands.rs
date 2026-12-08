@@ -372,7 +372,7 @@ pub async fn workspace_file_diff(
 // 裸盘符（C:）与 verbatim 前缀（\\?\C:）单独调用 stat 会失败
 //（ERROR_INVALID_FUNCTION），因此先组装出含根目录的基座再逐级检查。
 #[cfg(windows)]
-fn reject_pdf_reparse_points(path: &Path) -> AppResult<()> {
+fn reject_reparse_points(path: &Path) -> AppResult<()> {
     let mut current = PathBuf::new();
     let mut has_root = false;
     for component in path.components() {
@@ -404,13 +404,18 @@ fn check_reparse_free(path: &Path) -> AppResult<()> {
         & 0x400
         != 0
     {
-        return Err(error("PDF 路径不能包含符号链接或目录联接"));
+        return Err(error("路径不能包含符号链接或目录联接"));
     }
     Ok(())
 }
 
 // 相对路径限定在会话执行根内，避免通过父目录或符号链接越界。
 fn resolve_relative_pdf(root: &Path, path: &Path) -> AppResult<PathBuf> {
+    resolve_within_root(root, path, "PDF")
+}
+
+/// 通用相对路径解析：`label` 只用于错误文案（PDF、文件预览、系统打开共用）。
+fn resolve_within_root(root: &Path, path: &Path, label: &str) -> AppResult<PathBuf> {
     if path.is_absolute()
         || path.components().any(|c| {
             !matches!(
@@ -419,14 +424,14 @@ fn resolve_relative_pdf(root: &Path, path: &Path) -> AppResult<PathBuf> {
             )
         })
     {
-        return Err(error("PDF 相对路径不能离开会话目录"));
+        return Err(error(format!("{label}相对路径不能离开会话目录")));
     }
     #[cfg(windows)]
     if !is_local_disk_path(root) {
         return Err(error("不支持网络或设备路径"));
     }
     #[cfg(windows)]
-    reject_pdf_reparse_points(root)?;
+    reject_reparse_points(root)?;
     let root = root.canonicalize().map_err(error)?;
     #[cfg(windows)]
     if !is_local_disk_path(&root) {
@@ -434,10 +439,10 @@ fn resolve_relative_pdf(root: &Path, path: &Path) -> AppResult<PathBuf> {
     }
     let joined = root.join(path);
     #[cfg(windows)]
-    reject_pdf_reparse_points(&joined)?;
+    reject_reparse_points(&joined)?;
     let resolved = joined.canonicalize().map_err(error)?;
     if !resolved.starts_with(&root) {
-        return Err(error("PDF 相对路径不能离开会话目录"));
+        return Err(error(format!("{label}相对路径不能离开会话目录")));
     }
     Ok(resolved)
 }
@@ -462,7 +467,7 @@ fn read_pdf_bytes(path: &Path, max_bytes: u64) -> AppResult<Vec<u8>> {
         return Err(error("不支持网络或设备路径"));
     }
     #[cfg(windows)]
-    reject_pdf_reparse_points(path)?;
+    reject_reparse_points(path)?;
     let canonical = path.canonicalize().map_err(error)?;
     #[cfg(windows)]
     if !is_local_disk_path(&canonical) {
@@ -499,41 +504,7 @@ pub async fn read_local_pdf(
         let id = session_id
             .filter(|s| !s.is_empty())
             .ok_or_else(|| error("相对路径需要当前会话"))?;
-        let session = state.store.session(&id).await?;
-        if session.workspace_id.is_empty() {
-            Some(
-                state
-                    .workspaces
-                    .data_dir()
-                    .join("sessions")
-                    .join(&id)
-                    .join("root"),
-            )
-        } else {
-            let info = state.workspaces.get(&session.workspace_id)?;
-            let mode = state.workspaces.resolved_mode(
-                &session.workspace_id,
-                &id,
-                session.execution_mode,
-            )?;
-            Some(match mode {
-                ExecutionMode::Direct => PathBuf::from(info.source_path),
-                ExecutionMode::Replica => PathBuf::from(info.replica_path),
-                ExecutionMode::Worktree => PathBuf::from(
-                    &info
-                        .worktrees
-                        .get(&id)
-                        .or_else(|| {
-                            state
-                                .parent_of(&id)
-                                .as_ref()
-                                .and_then(|parent| info.worktrees.get(parent))
-                        })
-                        .ok_or_else(|| error("会话工作目录不存在"))?
-                        .path,
-                ),
-            })
-        }
+        Some(session_root(state.inner(), &id).await?)
     };
     tokio::task::spawn_blocking(move || {
         let absolute = match root {
@@ -546,14 +517,171 @@ pub async fn read_local_pdf(
     .map_err(error)?
 }
 
-/// 右侧面板的文件预览（32KiB 截断 + 二进制占位）。
+/// 会话执行根：直接模式为源项目目录，副本模式为隔离副本，worktree 模式为会话
+/// worktree；无项目会话使用数据目录下的独立 root。
+async fn session_root(state: &Runtime, id: &str) -> AppResult<PathBuf> {
+    let session = state.store.session(id).await?;
+    if session.workspace_id.is_empty() {
+        return Ok(state
+            .workspaces
+            .data_dir()
+            .join("sessions")
+            .join(id)
+            .join("root"));
+    }
+    let info = state.workspaces.get(&session.workspace_id)?;
+    let mode = state
+        .workspaces
+        .resolved_mode(&session.workspace_id, id, session.execution_mode)?;
+    Ok(match mode {
+        ExecutionMode::Direct => PathBuf::from(info.source_path),
+        ExecutionMode::Replica => PathBuf::from(info.replica_path),
+        ExecutionMode::Worktree => PathBuf::from(
+            &info
+                .worktrees
+                .get(id)
+                .or_else(|| {
+                    state
+                        .parent_of(id)
+                        .as_ref()
+                        .and_then(|parent| info.worktrees.get(parent))
+                })
+                .ok_or_else(|| error("会话工作目录不存在"))?
+                .path,
+        ),
+    })
+}
+
+/// 读取预览文本：绝对路径的普通文件按上限截断，返回（内容、文件大小、已读字节）。
+fn read_text_preview(path: &Path, max_bytes: usize) -> AppResult<(String, u64, u64)> {
+    use std::io::Read;
+    if !path.is_absolute() {
+        return Err(error("需要绝对路径"));
+    }
+    #[cfg(windows)]
+    if !is_local_disk_path(path) {
+        return Err(error("不支持网络或设备路径"));
+    }
+    #[cfg(windows)]
+    reject_reparse_points(path)?;
+    let canonical = path.canonicalize().map_err(error)?;
+    if !canonical.is_file() {
+        return Err(error("路径不是普通文件"));
+    }
+    let size = std::fs::metadata(&canonical).map_err(error)?.len();
+    let mut bytes = Vec::new();
+    std::fs::File::open(canonical)
+        .map_err(error)?
+        .take(max_bytes.min(1 << 20) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    let read = bytes.len() as u64;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), size, read))
+}
+
+/// 预览一个文件：相对路径按会话执行根解析，绝对路径直接读取。
+fn preview_file(root: &Path, path: &str) -> AppResult<WorkspaceFilePreview> {
+    let raw = Path::new(path);
+    let absolute = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        resolve_within_root(root, raw, "文件")?
+    };
+    let (content, size, read) = read_text_preview(&absolute, 32768)?;
+    let binary = content.contains('\0');
+    Ok(WorkspaceFilePreview {
+        path: path.to_owned(),
+        content: if binary { String::new() } else { content },
+        truncated: read < size,
+        binary,
+        size_bytes: size,
+    })
+}
+
+/// 交给系统关联程序打开前的校验：本地磁盘上的普通文件、不含重解析点，并拒绝
+/// 可执行与脚本类型，避免聊天消息里的链接直接启动程序。
+fn ensure_openable_file(path: &Path) -> AppResult<()> {
+    if !path.is_absolute() {
+        return Err(error("需要绝对路径"));
+    }
+    #[cfg(windows)]
+    if !is_local_disk_path(path) {
+        return Err(error("不支持网络或设备路径"));
+    }
+    #[cfg(windows)]
+    reject_reparse_points(path)?;
+    let canonical = path.canonicalize().map_err(error)?;
+    #[cfg(windows)]
+    if !is_local_disk_path(&canonical) {
+        return Err(error("不支持网络或设备路径"));
+    }
+    if !canonical.is_file() {
+        return Err(error("路径不是普通文件"));
+    }
+    let extension = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "exe" | "bat" | "cmd" | "com" | "msi" | "ps1" | "vbs" | "scr" | "lnk" | "reg" | "jar"
+    ) {
+        return Err(error("不会用系统程序打开可执行文件"));
+    }
+    Ok(())
+}
+
+/// 点击消息里的本地文件链接：面板无法预览的类型交给系统关联程序打开；
+/// 相对路径按会话执行根解析。
+#[tauri::command]
+#[specta::specta]
+pub async fn open_local_file(
+    app: tauri::AppHandle,
+    state: Backend<'_>,
+    path: String,
+    session_id: Option<String>,
+) -> AppResult<()> {
+    let target = PathBuf::from(&path);
+    let root = if target.is_absolute() {
+        None
+    } else {
+        let id = session_id
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| error("相对路径需要当前会话"))?;
+        Some(session_root(state.inner(), &id).await?)
+    };
+    let absolute = tokio::task::spawn_blocking(move || {
+        let absolute = match root {
+            Some(root) => resolve_within_root(&root, &target, "文件")?,
+            None => target,
+        };
+        ensure_openable_file(&absolute)?;
+        Ok::<_, AppError>(absolute)
+    })
+    .await
+    .map_err(error)??;
+    app.opener()
+        .open_path(absolute.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(error)
+}
+
+/// 右侧面板的文件预览（32KiB 截断 + 二进制占位）；带会话时相对路径按会话
+/// 执行根解析，直接模式与 worktree 模式下预览的是实际执行目录里的文件。
 #[tauri::command]
 #[specta::specta]
 pub async fn workspace_file_preview(
     state: Backend<'_>,
     workspace_id: String,
     path: String,
+    session_id: Option<String>,
 ) -> AppResult<WorkspaceFilePreview> {
+    if let Some(id) = session_id.filter(|s| !s.is_empty()) {
+        let root = session_root(state.inner(), &id).await?;
+        return tokio::task::spawn_blocking(move || preview_file(&root, &path))
+            .await
+            .map_err(error)?;
+    }
     state.inner().workspace_file_preview(&workspace_id, &path)
 }
 #[tauri::command]
@@ -2030,6 +2158,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         workspace_diff,
         workspace_file_diff,
         workspace_file_preview,
+        open_local_file,
         read_local_pdf,
         workspace_apply,
         workspace_refresh,
@@ -2268,6 +2397,59 @@ mod pdf_preview_tests {
         let relative = resolve_relative_pdf(&dir, std::path::Path::new("sample.pdf")).unwrap();
         assert_eq!(relative, pdf.canonicalize().unwrap());
         assert!(resolve_relative_pdf(&dir, std::path::Path::new("../escape.pdf")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod local_file_tests {
+    use super::{ensure_openable_file, preview_file, resolve_within_root};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("harness-local-file-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolves_relative_files_inside_root_and_rejects_escape() {
+        let dir = temp_dir("resolve");
+        std::fs::create_dir_all(dir.join("story")).unwrap();
+        let file = dir.join("story").join("a.md");
+        std::fs::write(&file, "# 标题").unwrap();
+        let resolved = resolve_within_root(&dir, std::path::Path::new("story/a.md"), "文件")
+            .expect("会话目录内的相对路径应解析成功");
+        assert_eq!(resolved, file.canonicalize().unwrap());
+        assert!(resolve_within_root(&dir, std::path::Path::new("../escape.md"), "文件").is_err());
+        assert!(resolve_within_root(&dir, std::path::Path::new("missing.md"), "文件").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn previews_markdown_relative_to_session_root() {
+        let dir = temp_dir("preview");
+        std::fs::create_dir_all(dir.join("story")).unwrap();
+        std::fs::write(dir.join("story").join("b.md"), "正文").unwrap();
+        let preview = preview_file(&dir, "story/b.md").expect("应读取会话根下的文件");
+        assert_eq!(preview.path, "story/b.md");
+        assert_eq!(preview.content, "正文");
+        assert!(!preview.binary);
+        assert!(!preview.truncated);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_directories_and_executables_before_handing_to_system() {
+        let dir = temp_dir("openable");
+        let txt = dir.join("a.txt");
+        std::fs::write(&txt, "x").unwrap();
+        let bat = dir.join("run.bat");
+        std::fs::write(&bat, "echo hi").unwrap();
+        assert!(ensure_openable_file(&txt).is_ok());
+        assert!(ensure_openable_file(&bat).is_err());
+        assert!(ensure_openable_file(&dir).is_err());
+        assert!(ensure_openable_file(std::path::Path::new("relative.txt")).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
