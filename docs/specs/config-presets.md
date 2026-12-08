@@ -1,20 +1,20 @@
 # 配置预设分层规范
 
-- 日期：2026-11-07（计划拟制）；2026-11-21（移除桌面发送框预设下拉）修订
+- 日期：2026-11-07（计划拟制）
 - 状态：现行规范
 - 范围：P2 项「预设」：命名会话能力配置包（模型/effort/审批策略），解析为显式参数>预设>宿主缺省三层；CLI/JSON-RPC/ACP/桌面四端接入。
 
 ## 背景与范围
 
-P2 阶段验收项中的「预设」。此前会话能力全部由调用方逐参数指定：模型与 effort 为每回合参数（`Runtime::run_session_with_attachments` / 桌面 `session_send` / RPC `session.send`），审批策略在宿主侧（CLI `approval::resolve_policy` 三档 ask/auto/never、ACP per-session Policy、桌面固定交互式）。重复性任务组合（例如「glm-5.3 + high effort + auto 审批」跑批量重构、「逐条 ask 审批」做敏感修改）每次都要手动改多处。
+预设属于 P2 阶段验收项，用于复用重复性任务的配置组合，例如用「glm-5.3 + high effort + auto 审批」跑批量重构，或用「逐条 ask 审批」做敏感修改。模型与 effort 为每回合参数（`Runtime::run_session_with_attachments` / 桌面 `session_send` / RPC `session.send`），审批策略由宿主管理。
 
-本规范定义**配置预设**：一个命名的会话能力配置包，一次选定、三端生效。
+本规范定义**配置预设**：一个命名的会话能力配置包，供 CLI/JSON-RPC/ACP 引用；桌面端负责管理预设。
 
 **预设包含的能力字段**：`modelId`、`effort`、`approval`（审批策略）。
 
-**「分层」的语义**（解析优先级，各端一致）：
+**「分层」的语义**（CLI/JSON-RPC/ACP 解析优先级）：
 
-1. 显式参数（CLI flag / RPC params / 桌面级联手选）；
+1. 显式参数（CLI flag / RPC params）；
 2. 所选预设的字段；
 3. 宿主既有缺省回落（`cli.default_model`、非 TTY 必须显式 `--approval` 的 TTY 规则、effort 缺省跟随模型默认）。
 
@@ -22,16 +22,12 @@ P2 阶段验收项中的「预设」。此前会话能力全部由调用方逐�
 
 不在范围：附加工作区指令注入与 skills 启停（需动 `context.snapshot` 事件结构，另行立项）；`agent_spawn`/`schedule_write` 接受 presetId；SDK 封装（SDK 尚未包装 session.send）；会话绑定预设落库（sessions 表不加列，预设每次调用显式解析，与会话进行中可换模型语义一致）。
 
-> 2026-11-09 修订：原文「桌面端审批策略接管（桌面保持交互式审批）」列于非目标；[权限模式规范](permission-modes.md) 落地桌面端权限模式选择器后，桌面端已有独立于预设的审批策略控制，但预设 approval 字段仍不在桌面生效（两套选择互相独立）。
->
-> 2026-11-21 修订：移除桌面发送框预设下拉（「不使用预设」+ 各预设）及其级联填充行为；预设改由设置页「能力预设」面板管理，桌面端不再提供预设快捷切换。预设本体（契约、PresetService、三端引用）与分层解析语义不变，桌面审批策略仍由发送框独立的「权限模式」选择器控制。
-
 ## 设计
 
 ### 契约（harness-contracts）
 
 - `PresetConfig { id, name, description: Option<String>, model_id: Option<String>, effort: Option<String>, approval: Option<String> }`，serde camelCase，仿 `ModelConfig`。
-- `KNOWN_APPROVALS = ["ask","edit","auto","never","guarded"]`（2026-11-09 随权限模式规范由三档扩为五档），仿 `KNOWN_EFFORTS`。
+- `KNOWN_APPROVALS = ["ask","edit","auto","never","guarded"]`（与[权限模式规范](permission-modes.md)一致），仿 `KNOWN_EFFORTS`。
 - `PresetInfo` 列表行：`PresetConfig` 全字段 + 计算字段 `broken: Option<String>`（不落库）——modelId 不在目录、模型/供应商已停用、effort 不在该模型 efforts 内时给出原因，列表可读但不可直接用（仿 deepseek-harness agent-preset roster 的 broken 语义）。
 - 校验只查模型目录（`ModelService::list_models`/`list_providers`），不做真实凭据读取与网络。
 
@@ -63,8 +59,8 @@ chat 初始解析同 run；`/approval`、`/model` 斜杠命令仍可运行中覆
 **桌面（src-tauri + frontend/）**：
 
 - 命令 `preset_list/preset_save/preset_remove`（specta 模式同 `default_selection_get/save`），重新导出 bindings。
-- `PresetsPanel`（Panel 联合类型加 `'presets'`，仿 ModelPanel）：列表（builtin 只读行、broken 标记）、新建/编辑表单（名称/描述/模型/effort/审批策略）、删除；审批字段标注「仅 CLI/JSON-RPC/ACP 生效；桌面端权限模式独立于预设」（2026-11-09 措辞随权限模式规范更新，独立性语义不变）。
-- 桌面发送框不提供预设选择（2026-11-21 移除原「发送框预设下拉及其级联填充」）：预设经设置页「能力预设」面板管理，仅在 CLI/JSON-RPC/ACP 引用；桌面审批策略由发送框独立的「权限模式」选择器控制（见[权限模式规范](permission-modes.md)），与预设互不影响。
+- `PresetsPanel`（Panel 联合类型加 `'presets'`，仿 ModelPanel）：列表（builtin 只读行、broken 标记）、新建/编辑表单（名称/描述/模型/effort/审批策略）、删除；审批字段标注「仅 CLI/JSON-RPC/ACP 生效；桌面端权限模式独立于预设」。
+- 桌面发送框不提供预设选择，也不按预设级联填充：预设经设置页「能力预设」面板管理，仅在 CLI/JSON-RPC/ACP 引用；桌面审批策略由发送框独立的「权限模式」选择器控制（见[权限模式规范](permission-modes.md)），与预设互不影响。
 
 ## 边界与风险
 

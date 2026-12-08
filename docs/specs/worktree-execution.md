@@ -1,6 +1,6 @@
 # 宿主代建 worktree 执行模式与沙箱提权重跑
 
-- 日期：2026-11-10（计划拟制）；2026-11-18 修订（执行模式支持创建后编辑）；2026-12-02 修订（LSP 按会话执行位置启动）；2026-11-22 修订（`sandbox_lease` 移除，执行根校验由运行时执行位置解析承担，交互终端在 worktree 可用）
+- 日期：2026-11-10（计划拟制）
 - 状态：现行规范
 - 范围：工作区「worktree 执行模式」——宿主在真实项目 `.worktrees/` 代建 git worktree 并将会话执行根切换过去，文件编辑直落真实分支工作区；shell 沙箱「提权重跑」——命令被沙箱拦截经审批后无沙箱重跑一次。主仓 `.git` 保持对 agent 只读。设计参考 codex（真实 cwd + OS 沙箱 + escalation）与 zcode（`isolation: "worktree"` 契约）。
 
@@ -26,7 +26,7 @@
 - 执行根解析收敛为单一来源：`WorkspaceManager::execution_target()` 按「会话固化值 > 已登记 worktree > 工作区默认」返回执行根、执行位置、capability 派生 id 与分支；文件工具、shell、skills/LSP 扫描、`workspace_context`（`harness-runtime/src/agent.rs`）统一消费。
 - 系统提示改写（worktree 模式）：「执行根为源项目的 worktree 分支 X（路径 Y），你的编辑直接生效于该分支工作区；worktree 已由宿主创建，无需自行 git worktree add。主仓 `.git` 与 main 工作区不可直接写入，commit/push 等操作用 shell 执行 git 命令，被沙箱拦截时会触发提权审批。」——显式声明代建事实以消解 AGENTS.md「必须自建 worktree」条款与运行环境的指令冲突。
 
-## 执行模式切换（2026-11-18 修订）
+## 执行模式切换
 
 - 入口：桌面端项目右键菜单「编辑」弹窗，名称与项目默认执行模式在同一表单内一次保存；平台方法 `WorkspaceManager::update(id, name, execution_mode)` 在独占锁下校验并一次原子写入 `record.json`（`rename` 保留为仅改名的委托）。组头不再提供内联编辑按钮。CLI / JSON-RPC / ACP 不暴露切换。会话级执行位置在新建会话时选择并固化，不在项目弹窗中修改。
 - 非破坏性：切到 `direct` 或 `worktree` 时保留隔离副本目录、同步基线与 `worktrees` 登记；副本中尚未同步的改动在切换回 `replica` 后仍可继续审阅。切到 `replica` 时，若副本目录已存在（曾以 replica 运行过）原样保留目录与基线；若此前没有副本（`direct`/`worktree` 创建的项目），按源目录当前快照重建副本与基线。已创建的会话 worktree 目录与分支不删除，会话再次以 worktree 运行时按登记幂等复用。
@@ -36,7 +36,7 @@
 
 ## 沙箱租约与授权
 
-- 执行根校验由运行时的执行位置解析承担（`WorkspaceManager::execution_target`，见[直接执行模式](direct-execution.md)）：从路径反推项目的 `sandbox_lease` 检查已于 2026-11-22 移除，shell/后台任务/交互终端统一由调用方（工具层）持工作区运行租约并传入 capability。
+- 执行根校验由运行时的执行位置解析承担（`WorkspaceManager::execution_target`，见[直接执行模式](direct-execution.md)）；shell/后台任务/交互终端统一由调用方（工具层）持工作区运行租约并传入 capability。
 - capability SID 派生：uuid 形态的 id 直接取字节，其他形态（会话 id）用 uuid5 确定性派生，同一 id 恒得同一 SID。宿主创建 worktree 后调用 `shell::prepare(root, session_id)` 对 worktree 目录打 DACL/完整性标签。ACL 打在**软件自建的目录**上，随目录删除一并消失，无残留。
 - worktree 模式下主仓 `.git` 与 main 工作区位于授权树之外，受限令牌天然只读——与 codex 的「保护性元数据」语义等效，无需额外 deny ACE。
 

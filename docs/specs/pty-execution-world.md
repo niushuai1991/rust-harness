@@ -1,6 +1,6 @@
 # PTY 执行世界（本地交互终端）规范
 
-- 日期：2026-11-06（计划拟制）；修订：2026-11-23（统一 Windows 打包入口与 ConPTY 版本缓存；增加 GUI 宿主直接模式终端回归检查）；2026-11-22（修正 ConPTY 附着参数和逐字输入约定；终端支持全部执行位置）
+- 日期：2026-11-06（计划拟制）
 - 状态：现行规范
 - 范围：ConPTY 持久交互终端，`terminal_open/write/read/close` 工具组；自研 ConPTY + 受限 token/宿主令牌 spawn；P3 SSH 远端仅留 trait seam。
 
@@ -8,7 +8,7 @@
 
 P2 阶段验收项中的「PTY」。当前全部 Agent 进程经 `harness-platform::shell::windows` 执行，输出一次性全量收集（16MiB 截断）：前台 `shell` 工具与后台 `background_run` 均无法运行交互式程序（REPL、调试器、需要 stdin 确认的安装器等）。
 
-本规范约定本地 PTY 终端能力：模型可打开持久交互式终端，写入命令并增量读取输出。2026-11-22 起终端在四种执行位置均可用（此前仅隔离副本）。
+本规范约定本地 PTY 终端能力：模型可打开持久交互式终端，写入命令并增量读取输出。终端在四种执行位置均可用。
 
 不在范围：SSH 远端执行世界（P3，仅接口 seam 预留）、桌面 xterm.js 交互终端面板、屏幕仿真与 prompt 就绪检测、终端 resize 的模型接口、跨会话终端管理面板、非 Windows 平台实现（返回 `UNSUPPORTED`）。
 
@@ -18,7 +18,7 @@ P2 阶段验收项中的「PTY」。当前全部 Agent 进程经 `harness-platfo
 
 不引入 portable-pty：项目安全不变量要求子进程经受控方式启动。`pty` 模块，仅给 windows-sys 增加 `Win32_System_Console` feature：
 
-- `PtyService::spawn(root, capability_id, cancel, sandboxed) -> SandboxedPty`：`CreatePipe` 两对 → `CreatePseudoConsole(120x30)` → `STARTUPINFOEXW`（`STARTF_USESTDHANDLES` 且标准句柄为 null）+ `UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE)`（传入 HPCON 值） → 沙箱内（副本/worktree/scratch）以 `capability_id` 派生受限令牌、`CreateProcessAsUserW` 启动；直接模式（`sandboxed=false`）以宿主令牌 `CreateProcessW` 启动 → `AssignProcessToJobObject(KILL_ON_JOB_CLOSE)` → `ResumeThread`。ConPTY 下不传 `CREATE_NO_WINDOW`，否则会阻断伪控制台连接。2026-11-22 修订：不再从路径反推项目（`sandbox_lease` 已随直接模式/后台任务改造移除），租约由调用方持有，临时目录在系统默认位置（与 `run_in` 一致）。
+- `PtyService::spawn(root, capability_id, cancel, sandboxed) -> SandboxedPty`：`CreatePipe` 两对 → `CreatePseudoConsole(120x30)` → `STARTUPINFOEXW`（`STARTF_USESTDHANDLES` 且标准句柄为 null，避免继承宿主重定向流）+ `UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE)`（传入 HPCON 值，而非变量地址） → 沙箱内（副本/worktree/scratch）以 `capability_id` 派生受限令牌、`CreateProcessAsUserW` 启动；直接模式（`sandboxed=false`）以宿主令牌 `CreateProcessW` 启动 → `AssignProcessToJobObject(KILL_ON_JOB_CLOSE)` → `ResumeThread`。ConPTY 下不传 `CREATE_NO_WINDOW`，否则会阻断伪控制台连接。租约由调用方持有，临时目录在系统默认位置（与 `run_in` 一致）。
 - Shell 选择与 `run_in` 一致：pwsh 7 回退 Windows PowerShell，`-NoLogo -NoProfile` 交互模式，cwd 为会话执行根；env 沿用「父环境去 TEMP/TMP → 私有 temp」。
 - `SandboxedPty`：异步 input writer；输出泵为阻塞读线程（16KB 块、UTF-8 边界安全解码，直接写入共享 OutputBuffer，消费方自行聚合）；`resize`；exit waiter 线程上报退出码；guard drop 兜底 `TerminateJobObject`。捐赠给 `CreatePseudoConsole` 的两端句柄保留至会话结束。杀树只靠 Job Object；Windows 中断（SIGINT 语义）= 向输入写 `\r`（`\n` 归一化为 `\r`，控制台输入处理器以 CR 为回车）。
 - 纯函数单测覆盖 ANSI 控制序列过滤器（CSI/OSC 剥离、跨块转义边界）与有界缓冲（尾部 ring + 截断标志、消费式增量读取）；真实 ConPTY 集成测试参照 `tests/sandbox.rs` 真实进程测试形态。
@@ -39,7 +39,7 @@ P2 阶段验收项中的「PTY」。当前全部 Agent 进程经 `harness-platfo
 - 输出可见性：读侧返回「自上次读取以来的增量」——ANSI 转义过滤后的 lossy UTF-8 文本，单次上限 64KiB；终端退出时尾部缓冲（128KiB ring + 截断标志）经 `put_blob` spill，`terminal.closed {id, status, exitCode?, outputBlobHash?}` 记录 hash，模型用 `read_artifact` 取回。
 - 作用域与恢复：沿后台 job 模式——write/read/close 校验会话归属（`TERMINAL_SCOPE`）；安装后扫描 opened 无 closed 的会话追加 `terminal.closed {status:"interrupted"}`（副作用不重放）；`State.stop` 级联取消杀树。
 - 审批语义：沙箱内终端（副本/worktree/scratch，受限令牌）`terminal_open` 一次审批覆盖该终端后续全部输入，不再逐命令审批——交互式终端无法逐击键审批。**直接模式终端（宿主令牌）不同**：`terminal_open` 审批理由明确警示无沙箱，`terminal_write` 每条输入单独审批（对齐前台 shell 的审批节奏，避免「一次批准换整段免审命令」）。`Guarded` 档对 `terminal_open` 一律询问（见[权限模式规范](permission-modes.md)）。一次性命令仍走 `shell`。工具描述向模型写明分工：交互式程序用 terminal_*，一次性命令用 shell。
-- 执行位置：终端跟随会话执行位置——副本（受限令牌，capability=工作区 id）、worktree（受限令牌，capability=会话 id，与目录授权同源）、scratch（受限令牌，capability=会话 id）、直接模式（宿主令牌）。此前仅副本可用（依赖已移除的路径反推检查）。
+- 执行位置：终端跟随会话执行位置——副本（受限令牌，capability=工作区 id）、worktree（受限令牌，capability=会话 id，与目录授权同源）、scratch（受限令牌，capability=会话 id）、直接模式（宿主令牌）。
 
 ### 事件卡片（frontend/App.tsx `EventCard`）
 
@@ -50,10 +50,8 @@ P2 阶段验收项中的「PTY」。当前全部 Agent 进程经 `harness-platfo
 - 终端输出不全文落事件存储：`tool.call/tool.result` 记录每次读写往来，`terminal.closed` 记录尾部 blob；完整转写不保证。
 - 会话取消（回合 cancel）不杀终端——终端跨回合存续，与后台 job 一致；只有 `terminal_close`、应用关闭或杀树语义会终结。
 - 事件流推送沿用 `session_send` 活跃期广播，无额外推送通道。
-- ConPTY 可用性因机器而异：受限令牌集成测试带可用性预检，不可用时打印原因跳过；直接模式输出回归测试不跳过，确保真实执行结果回流；桌面端在 ConPTY 不可用的机器上 `terminal_open` 返回明确错误。
-- **退出码探测双语义**（2026-11-22）：`exit_code` 阻塞等待（`terminal_close` 的 10 秒超时兜底内使用）、`try_exit_code` 非阻塞（`terminal_write`/`terminal_read` 逐条返回依赖）。阻塞式 await 在进程存活期永久挂起，曾导致桌面真实抽查中每次写入卡死（tool.result 永不落库）。
-- **GUI 宿主回归检查**（2026-11-23）：Windows 上运行 `./scripts/check-gui-pty.ps1`，在 GUI 子系统进程中启动直接模式终端，验证真实命令输出及标记文件内容，并检查超时和缺失结果时的失败行为。PR 自动运行同一检查；报告注明实际 ConPTY 来源，覆盖运行机器实际选中的系统内置或侧载实现，不保证覆盖另一来源、安装包或其他执行位置。
-- **Windows 打包资产缓存**（2026-11-23）：Windows 上 `npm run desktop:build` 在 Tauri 构建前调用 `scripts/build-windows.ps1` 准备 ConPTY，其他系统直接执行 Tauri 构建；也可直接运行该脚本完成 Windows 打包。仅当版本记录匹配脚本中手动指定的版本且 DLL 和 OpenConsole 都存在时跳过下载。缺失版本记录、文件不完整或手动修改版本后重新下载配套文件；npm 入口要求先安装依赖。
-- **ConPTY 附着修正（2026-11-22）**：此前的附着矩阵传入了 HPCON 变量的地址，而不是 HPCON 值；并且未设置 `STARTF_USESTDHANDLES`，生产代码还使用了 `CREATE_NO_WINDOW`。这组参数可能使子进程脱离伪控制台，导致存活但无输出。此前将零输出归因于 Windows 26300 inbox conhost 回归的结论不成立，旧矩阵结果不能作为平台根因证据。现在传入 HPCON 值，以 `STARTF_USESTDHANDLES` 和空标准句柄避免继承宿主重定向流，移除 `CREATE_NO_WINDOW`；以真实直接模式命令输出和 GUI 宿主探针验证。
-
-- **ConPTY 来源双路径（2026-11-22）**：`PtyService::conpty_source()` 报告实际来源——优先侧载 `conpty.dll`（官方 NuGet `Microsoft.Windows.Console.ConPTY`，MIT；其内部启动自带的 OpenConsole.exe），缺失时回退系统内置（inbox，CI 与正常机器零影响）。搜索顺序：exe 同目录 `binaries/conpty/`（桌面端 tauri resources）→ exe 同目录 → 当前工作目录 → PATH。dll 与 OpenConsole.exe 必须同目录同版本配对（conpty.dll 按相对路径找 OpenConsole）。构建脚本 `scripts/build-windows.ps1` 从 NuGet 固定版本下载提取（资产不入库）。此前的 PTY 集成测试允许预检失败时跳过，不能仅凭测试通过数量认定附着成功；来源判定测试 `conpty_source_reflects_sideload_presence` 固化契约（dll 在场必须侧载）。端点安全软件对随包 OpenConsole.exe 的误报为社区已知分发知情项。
+- ConPTY 可用性因机器而异：受限令牌集成测试带可用性预检，不可用时打印原因跳过，不能仅凭测试通过数量认定附着成功；直接模式输出回归测试不跳过，确保真实执行结果回流；桌面端在 ConPTY 不可用的机器上 `terminal_open` 返回明确错误。
+- **退出码探测双语义**：`exit_code` 阻塞等待（`terminal_close` 的 10 秒超时兜底内使用）、`try_exit_code` 非阻塞（`terminal_write`/`terminal_read` 逐条返回依赖）。
+- **GUI 宿主回归检查**：Windows 上运行 `./scripts/check-gui-pty.ps1`，在 GUI 子系统进程中启动直接模式终端，验证真实命令输出及标记文件内容，并检查超时和缺失结果时的失败行为。PR 自动运行同一检查；报告注明实际 ConPTY 来源，覆盖运行机器实际选中的系统内置或侧载实现，不保证覆盖另一来源、安装包或其他执行位置。
+- **Windows 打包资产缓存**：Windows 上 `npm run desktop:build` 在 Tauri 构建前调用 `scripts/build-windows.ps1` 准备 ConPTY，其他系统直接执行 Tauri 构建；也可直接运行该脚本完成 Windows 打包。仅当版本记录匹配脚本中手动指定的版本且 DLL 和 OpenConsole 都存在时跳过下载。缺失版本记录、文件不完整或手动修改版本后重新下载配套文件；npm 入口要求先安装依赖。
+- **ConPTY 来源双路径**：`PtyService::conpty_source()` 报告实际来源——优先侧载 `conpty.dll`（官方 NuGet `Microsoft.Windows.Console.ConPTY`，MIT；其内部启动自带的 OpenConsole.exe），缺失时回退系统内置（inbox，CI 与正常机器零影响）。搜索顺序：exe 同目录 `binaries/conpty/`（桌面端 tauri resources）→ exe 同目录 → 当前工作目录 → PATH。dll 与 OpenConsole.exe 必须同目录同版本配对（conpty.dll 按相对路径找 OpenConsole）。构建脚本 `scripts/build-windows.ps1` 从 NuGet 固定版本下载提取（资产不入库）。来源判定测试 `conpty_source_reflects_sideload_presence` 固化契约（dll 在场必须侧载）。端点安全软件对随包 OpenConsole.exe 的误报为社区已知分发知情项。
