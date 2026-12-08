@@ -86,7 +86,20 @@ export const useChat = create<State>((set) => ({
       delete streams[id];
       return { streams };
     }),
-  receive: (event) =>
+  receive: (event) => {
+    if (event.type === "delta") {
+      // 新流首条增量立即落库以建立归属；后续增量在页面隐藏（最小化）时先进缓冲，
+      // 还原后一次性应用，避免每条 delta 都触发一次整树重渲染并在还原瞬间集中回放。
+      const startsStream =
+        useChat.getState().streams[event.sessionId]?.requestId !== event.requestId;
+      if (!startsStream && document.hidden) {
+        pendingDeltas.push(event);
+        if (pendingDeltas.length >= MAX_PENDING_DELTAS) flushPendingDeltas();
+        return;
+      }
+      applyDelta(event);
+      return;
+    }
     set((state) => {
       if (event.type === "durable") {
         // Hook 开始/结束与回合结束同步维护运行期状态提示，事件本身继续正常入库。
@@ -113,26 +126,51 @@ export const useChat = create<State>((set) => ({
       }
       if (event.type === "status")
         return { statuses: { ...state.statuses, [event.sessionId]: event.status } };
-      const old = state.streams[event.sessionId],
-        stream =
-          old?.requestId === event.requestId
-            ? old
-            : { requestId: event.requestId, text: "", reasoning: "", seen: [] };
-      const key = `${event.reasoning}:${event.index}`;
-      if (stream.seen.includes(key)) return state;
-      return {
-        streams: {
-          ...state.streams,
-          [event.sessionId]: {
-            ...stream,
-            [event.reasoning ? "reasoning" : "text"]:
-              stream[event.reasoning ? "reasoning" : "text"] + event.text,
-            seen: [...stream.seen, key],
-          },
-        },
-      };
-    }),
+      return state; // delta 已在 receive 入口处理（立即落库或进缓冲），不会走到这里。
+    });
+  },
 }));
+
+const MAX_PENDING_DELTAS = 400;
+// 页面隐藏期间的流式增量缓冲（见 receive）：还原时借 visibilitychange 一次性落库。
+let pendingDeltas: Extract<LiveEvent, { type: "delta" }>[] = [];
+if (typeof document !== "undefined")
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) flushPendingDeltas();
+  });
+
+function applyDelta(event: Extract<LiveEvent, { type: "delta" }>) {
+  useChat.setState((state) => {
+    const old = state.streams[event.sessionId],
+      stream =
+        old?.requestId === event.requestId
+          ? old
+          : { requestId: event.requestId, text: "", reasoning: "", seen: [] };
+    const key = `${event.reasoning}:${event.index}`;
+    if (stream.seen.includes(key)) return state;
+    return {
+      streams: {
+        ...state.streams,
+        [event.sessionId]: {
+          ...stream,
+          [event.reasoning ? "reasoning" : "text"]:
+            stream[event.reasoning ? "reasoning" : "text"] + event.text,
+          seen: [...stream.seen, key],
+        },
+      },
+    };
+  });
+}
+
+// 按到达顺序应用缓冲的增量；流已被清掉或被新请求接管的增量按过期丢弃，避免复活旧流。
+function flushPendingDeltas() {
+  if (!pendingDeltas.length) return;
+  const queued = pendingDeltas;
+  pendingDeltas = [];
+  for (const delta of queued)
+    if (useChat.getState().streams[delta.sessionId]?.requestId === delta.requestId)
+      applyDelta(delta);
+}
 
 function emptyTimeline(): TimelineState {
   return { throughSeq: "0", turns: [] };

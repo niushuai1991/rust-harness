@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode, type MouseEvent } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode, type MouseEvent } from "react";
 import { Check, Copy, X } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -158,7 +158,7 @@ function CodeBlock({ raw, children }: { raw: string; children?: ReactNode }) {
     </div>
   );
 }
-export function SessionMarkdown({
+export const SessionMarkdown = memo(function SessionMarkdown({
   content,
   sessionLinks = true,
 }: {
@@ -193,7 +193,7 @@ export function SessionMarkdown({
       {content}
     </ReactMarkdown>
   );
-}
+});
 export function LinkedText({ content }: { content: string }) {
   const parts = content.split(
     /(https?:\/\/[^\s<>"'，。！？、；：）】]+|[a-z]:[\\/][^\r\n<>"'，。！？、；：）】]*?\.pdf(?=$|[\s.,;:!?)，。！？、；：）】]))/gi,
