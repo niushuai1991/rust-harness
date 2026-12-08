@@ -80,5 +80,24 @@ fn malformed_frame_mid_stream_stays_protocol_error() {
     let mut decoder = SseDecoder::default();
     let error = decoder.push(b"data: not-json\n\n").unwrap_err();
     assert_eq!(error.code, "MODEL_PROTOCOL");
-    assert_eq!(error.message, "模型流不是完整 JSON");
+    // 错误消息只带定位与规模，不回显帧内容。
+    assert!(
+        error
+            .message
+            .starts_with("模型流不是完整 JSON（数据帧 #1，8 字节"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains("not-json"), "{}", error.message);
+}
+
+#[test]
+fn trailing_garbage_on_done_marker_is_located() {
+    let mut decoder = SseDecoder::default();
+    decoder
+        .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+        .unwrap();
+    let error = decoder.push("data: [DONE] \n\n".as_bytes()).unwrap_err();
+    assert_eq!(error.code, "MODEL_PROTOCOL");
+    assert!(error.message.contains("数据帧 #2"), "{}", error.message);
 }

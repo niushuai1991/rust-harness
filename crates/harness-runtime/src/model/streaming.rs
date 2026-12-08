@@ -25,6 +25,59 @@ fn parse_json(text: &str) -> AppResult<Value> {
     serde_json::from_str(text).map_err(|_| protocol_error("模型流不是完整 JSON"))
 }
 
+/// 出错帧样本上限：保留前缀与尾部各一段，单条记录不超过 1280 字节。
+const SAMPLE_PREFIX: usize = 1024;
+const SAMPLE_SUFFIX: usize = 256;
+
+/// 单个数据帧解析失败的定位信息与有界样本，用于错误消息与本地诊断文件。
+#[derive(Debug, Clone)]
+pub(crate) struct FrameFailure {
+    pub ordinal: u64,
+    pub bytes: usize,
+    pub line: usize,
+    pub column: usize,
+    pub category: &'static str,
+    pub sample: Vec<u8>,
+    pub sample_truncated: bool,
+}
+impl FrameFailure {
+    pub(crate) fn new(ordinal: u64, payload: &str, error: &serde_json::Error) -> Self {
+        let raw = payload.as_bytes();
+        let (sample, sample_truncated) = if raw.len() <= SAMPLE_PREFIX {
+            (raw.to_vec(), false)
+        } else {
+            let mut sample = raw[..SAMPLE_PREFIX].to_vec();
+            sample.extend_from_slice(&raw[raw.len() - SAMPLE_SUFFIX..]);
+            (sample, true)
+        };
+        Self {
+            ordinal,
+            bytes: raw.len(),
+            line: error.line(),
+            column: error.column(),
+            category: category(error.classify()),
+            sample,
+            sample_truncated,
+        }
+    }
+    /// 只含定位与规模，不含帧内容的错误消息摘要。
+    fn summary(&self) -> String {
+        format!(
+            "数据帧 #{}，{} 字节，第 {} 行第 {} 列，{}",
+            self.ordinal, self.bytes, self.line, self.column, self.category
+        )
+    }
+}
+fn category(kind: serde_json::error::Category) -> &'static str {
+    use serde_json::error::Category;
+    match kind {
+        Category::Io => "读取错误",
+        Category::Syntax => "语法错误",
+        Category::Data => "数据错误",
+        Category::Eof => "内容不完整",
+    }
+}
+
 #[derive(Default)]
 struct Frames {
     buffer: Vec<u8>,
@@ -98,6 +151,8 @@ pub struct SseDecoder {
     stop_reason: Option<String>,
     finished: bool,
     received: usize,
+    frames_seen: u64,
+    failure: Option<FrameFailure>,
 }
 impl SseDecoder {
     pub fn for_route(route: ModelRoute) -> Self {
@@ -111,6 +166,10 @@ impl SseDecoder {
     }
     pub(crate) fn usage(&self) -> Value {
         self.answer.usage.clone()
+    }
+    /// 帧解析失败时的定位信息与有界样本；只在对应错误发生后存在。
+    pub(crate) fn failure(&self) -> Option<&FrameFailure> {
+        self.failure.as_ref()
     }
     fn mode(&self) -> ApiMode {
         self.route.as_ref().map(|r| r.api_mode).unwrap_or_default()
@@ -136,7 +195,17 @@ impl SseDecoder {
             if data.trim().is_empty() {
                 continue;
             }
-            let mut v = parse_json(&data)?;
+            self.frames_seen += 1;
+            let mut v = match serde_json::from_str::<Value>(&data) {
+                Ok(value) => value,
+                Err(error) => {
+                    let failure = FrameFailure::new(self.frames_seen, &data, &error);
+                    let error =
+                        protocol_error(&format!("模型流不是完整 JSON（{}）", failure.summary()));
+                    self.failure = Some(failure);
+                    return Err(error);
+                }
+            };
             if v.get("type").is_none() && !event.is_empty() {
                 v["type"] = json!(event);
             }
@@ -345,9 +414,11 @@ impl SseDecoder {
         Ok(())
     }
     pub fn finish(self) -> AppResult<ModelAnswer> {
-        self.finish_with_usage().map_err(|(error, _)| error)
+        self.finish_with_usage().map_err(|(error, _, _)| error)
     }
-    pub(crate) fn finish_with_usage(mut self) -> Result<ModelAnswer, (AppError, Value)> {
+    pub(crate) fn finish_with_usage(
+        mut self,
+    ) -> Result<ModelAnswer, (AppError, Value, Option<Box<FrameFailure>>)> {
         // EOF 残留半行帧触发的解析失败是连接被提前关闭，归为流中断；
         // 完整帧仍解析失败的才保留协议错误语义。
         let residual = self.frames.has_residual();
@@ -359,7 +430,7 @@ impl SseDecoder {
                 } else {
                     error
                 };
-                Err((error, self.answer.usage.clone()))
+                Err((error, self.answer.usage.clone(), self.failure.map(Box::new)))
             }
         }
     }
@@ -464,4 +535,67 @@ fn required(v: &Value, key: &str) -> AppResult<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| protocol_error("工具调用缺少标识或名称"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_frame_reports_order_size_and_position_without_content() {
+        let mut decoder = SseDecoder::default();
+        decoder
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n")
+            .unwrap();
+        let payload = "<html>bad gateway";
+        let error = decoder
+            .push(format!("data: {payload}\n\n").as_bytes())
+            .unwrap_err();
+        assert_eq!(error.code, "MODEL_PROTOCOL");
+        assert!(
+            error
+                .message
+                .contains(&format!("数据帧 #2，{} 字节", payload.len())),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("第 1 行第 1 列"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("语法错误"), "{}", error.message);
+        assert!(!error.message.contains("gateway"), "{}", error.message);
+    }
+
+    #[test]
+    fn failure_sample_keeps_bounded_prefix_and_tail() {
+        let payload = format!("{}{}", "a".repeat(2000), "z".repeat(2000));
+        let mut decoder = SseDecoder::default();
+        let error = decoder
+            .push(format!("data: {payload}\n\n").as_bytes())
+            .unwrap_err();
+        assert_eq!(error.code, "MODEL_PROTOCOL");
+        assert_eq!(
+            error.message,
+            "模型流不是完整 JSON".to_owned() + "（数据帧 #1，4000 字节，第 1 行第 1 列，语法错误）"
+        );
+        let failure = decoder.failure().expect("应保留帧失败样本");
+        assert_eq!(failure.ordinal, 1);
+        assert_eq!(failure.bytes, 4000);
+        assert_eq!(failure.sample.len(), SAMPLE_PREFIX + SAMPLE_SUFFIX);
+        assert!(failure.sample_truncated);
+        assert!(failure.sample.starts_with(b"aaaa"));
+        assert!(failure.sample.ends_with(b"zzzz"));
+    }
+
+    #[test]
+    fn short_failure_sample_is_kept_verbatim() {
+        let mut decoder = SseDecoder::default();
+        decoder.push(b"data: not-json\n\n").unwrap_err();
+        let failure = decoder.failure().unwrap();
+        assert_eq!(failure.sample, b"not-json".to_vec());
+        assert!(!failure.sample_truncated);
+        assert_eq!(failure.bytes, 8);
+    }
 }
