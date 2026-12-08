@@ -1,7 +1,7 @@
 # CLI 命令行 Agent 调用规范
 
 - 日期：2026-11-05（计划拟制）；2026-11-16（默认数据目录）修订
-- 状态：现行规范；能力与验证状态见[能力状态矩阵](../capability-matrix.md)
+- 状态：现行规范
 - 范围：`harness` 命令行 run/chat/diff/apply/models/sessions 能力，参考 codex CLI 设计（本地仓库 `D:\code\codex`）。
 
 ## 背景与目标
