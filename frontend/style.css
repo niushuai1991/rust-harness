@@ -88,7 +88,6 @@ svg {
 code,
 .settings-path-note,
 .settings-key-note,
-.settings-local-note,
 .settings-example-copy,
 .memory-preview,
 .memory-editor-path,
@@ -4451,25 +4450,6 @@ button.run-session:hover {
 .settings-sidebar-foot {
   border-top: 1px solid #e1e4df;
   padding: 13px 3px 0;
-}
-.settings-local-note {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 4px 9px 12px;
-  color: #68806c;
-}
-.settings-local-note > span {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.settings-local-note strong {
-  font-size: 10px;
-  font-weight: 600;
-}
-.settings-local-note small {
-  font-size: 9px;
 }
 .settings-back-button {
   width: 100%;
