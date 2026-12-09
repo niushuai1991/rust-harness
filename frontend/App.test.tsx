@@ -3771,9 +3771,14 @@ describe("子代理与任务状态可视化", () => {
     await renderOpenA();
     fireEvent.change(screen.getByLabelText("消息"), { target: { value: "写个计划" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
-    // plan_write 实时事件 → 右侧抽屉自动弹出该会话的独立计划标签页
+    // plan_write 实时事件 → 右侧抽屉自动弹出该会话的独立计划标签页，不预置新标签页。
     await waitFor(() =>
-      expect(useSidePanel.getState()).toMatchObject({ open: true, view: "plans", planTabId: "a" }),
+      expect(useSidePanel.getState()).toMatchObject({
+        open: true,
+        view: "plans",
+        planTabId: "a",
+        tabs: ["plan:a"],
+      }),
     );
     const drawer = await screen.findByRole("complementary", { name: "文件面板" });
     expect(await within(drawer).findByText("实时计划")).toBeInTheDocument();
@@ -4034,10 +4039,11 @@ describe("计划抽屉跨工作区", () => {
       "aria-selected",
       "true",
     );
-    // 无项目会话不预置更改与预览标签：它们只在有内容可看时按需出现。
+    // 无项目会话不预置更改与预览标签：它们只在有内容可看时按需出现；
+    // 事件入口首次打开直接进入计划索引，也不预置新标签页。
     expect(within(panel).queryByRole("tab", { name: "更改" })).not.toBeInTheDocument();
     expect(within(panel).queryByRole("tab", { name: "预览" })).not.toBeInTheDocument();
-    expect(within(panel).getByRole("tab", { name: "新标签页" })).toBeInTheDocument();
+    expect(within(panel).queryByRole("tab", { name: "新标签页" })).not.toBeInTheDocument();
   });
 });
 describe("模型选择", () => {

@@ -10,7 +10,7 @@
 
 范围：
 
-- 右侧面板容器：与左栏对称的 `aside`，宽度可拖拽并记忆，Escape 关闭；打开时只有一个「新标签页」标签，其余标签由对应事件按需打开并可逐个关闭。
+- 右侧面板容器：与左栏对称的 `aside`，宽度可拖拽并记忆，Escape 关闭；顶栏开关打开时进入「新标签页」，其余标签由对应事件按需打开并可逐个关闭。
 - 新标签页视图：搜索输入框（网址在「网页」视图打开、文字走必应搜索）与「查看更改 / 侧边聊天 / 计划」入口的聚合页，详见下文「面板新标签页与右上角开关」。
 - 更改视图：原 DiffPanel 的审阅与同步能力整体迁入，文件行升级为手风琴 + 行级 unified diff。
 - 预览视图：单文件文本预览（32KiB 截断、二进制占位）；相对路径按当前会话执行根解析。
@@ -40,7 +40,7 @@
 
 ### 前端
 
-- `sidePanelStore.ts`：独立 zustand store `useSidePanel`。除面板开合（`open`）与侧聊草稿（`chatDrafts`，按侧聊会话 id 分桶）外，面板状态按会话分桶：`sessionTabs` 以会话 id 为键存放每会话已打开的标签（`tabs: SideTabId[]`，缺省只有 `home`）、当前激活标签（`activeTab`）、由激活标签派生的当前视图（`view: 'home'|'changes'|'preview'|'web'|'plans'|'pdf'|'chat'`）与激活中的计划会话（`planTabId`），以及 `previewPath`、`webUrl`、`pdfPath`、`pdfRevision`、`planTabs` 与侧聊绑定（`chatSessionId`/`chatParentSessionId`）；顶层同名字段始终是当前展示桶（`activeSessionId`）的镜像，读取方式不变。打开动作统一经 `withTab` 追加并激活对应标签（已存在只激活）；`closeTab` 关闭标签，关闭激活标签时回退到最近的在位标签，关闭最后一个标签时收起面板；`setActiveSession` 在会话切换时整体切换展示桶（桶缺失回缺省新标签页）；各打开动作归属打开时刻的会话，`openWeb` 可显式指定归属会话（模型事件用，归属非当前会话时只记录不弹面板）；`forgetSessions` 在会话删除时清理对应桶与各桶内指向被删会话的引用和标签；`reset()` 为全量还原（初始化与测试用）。预览路径与侧聊会话由深层 EventCard 触发，故独立于 App 局部 state。
+- `sidePanelStore.ts`：独立 zustand store `useSidePanel`。除面板开合（`open`）与侧聊草稿（`chatDrafts`，按侧聊会话 id 分桶）外，面板状态按会话分桶：`sessionTabs` 以会话 id 为键存放每会话已打开的标签（`tabs: SideTabId[]`，桶缺失的展示态只有 `home`）、当前激活标签（`activeTab`）、由激活标签派生的当前视图（`view: 'home'|'changes'|'preview'|'web'|'plans'|'pdf'|'chat'`）与激活中的计划会话（`planTabId`），以及 `previewPath`、`webUrl`、`pdfPath`、`pdfRevision`、`planTabs` 与侧聊绑定（`chatSessionId`/`chatParentSessionId`）；顶层同名字段始终是当前展示桶（`activeSessionId`）的镜像，读取方式不变。打开动作统一经 `withTab` 追加并激活对应标签（已存在只激活，桶未建立时目标标签即首个标签、不预置 `home`）；`closeTab` 关闭标签，关闭激活标签时回退到最近的在位标签，关闭最后一个标签时收起面板；`setActiveSession` 在会话切换时整体切换展示桶（桶缺失回缺省新标签页）；各打开动作归属打开时刻的会话，`openWeb` 可显式指定归属会话（模型事件用，归属非当前会话时只记录不弹面板）；`forgetSessions` 在会话删除时清理对应桶与各桶内指向被删会话的引用和标签；`reset()` 为全量还原（初始化与测试用）。预览路径与侧聊会话由深层 EventCard 触发，故独立于 App 局部 state。
 - `SidePanel.tsx`：容器。宽度手写 pointer 拖拽（`--panel` 左缘 6px 热区，280px ~ 60vw），`localStorage['side-panel-width']` 记忆；Escape 关闭（忽略来自输入框/文本域的按键与已 `defaultPrevented` 的事件）；header 只渲染当前会话已打开的标签（缺省为「新标签页」），每个标签带独立关闭按钮，标签栏右侧为「新建标签页」；关闭即卸载（数据重挂载重拉）。计划索引标签显示跨会话索引；计划详情标签各占一个，只显示单会话最新计划（`PlanDetailPanel`）。标签集合与内容由当前会话桶决定，随会话隔离显示。
 - `SidePanelHome.tsx`：新标签页视图，提供搜索输入框与「查看更改」（无项目会话禁用并提示）、「侧边聊天」（无会话或宿主未提供入口时禁用）、「计划」入口；「侧边聊天」经 `SidePanel` 的 `onStartSideChat` 回调由宿主派生 `/side` 侧聊并打开侧聊标签。
 - `ChangesView.tsx`：自 DiffPanel 迁移。保留 `workspace_diff` 加载、勾选、二次确认、`workspace_apply`（reviewed 快照 + STALE_DIFF 校验）、冲突禁选与空态；文件行升级为手风琴：
@@ -54,8 +54,8 @@
 
 ## 标签页按需打开与关闭
 
-- 缺省标签：面板打开时当前会话桶只有「新标签页」标签，更改、预览与计划不再常驻，标签栏只显示已打开的标签。
-- 打开事件：顶栏「查看更改」与 `/diff`、write/edit 工具卡文件按钮、消息链接与本地 PDF 链接、`/side` 派生、计划事件联动分别打开更改、预览、网页、PDF、侧聊与计划标签；同类内容共用一个标签（预览、网页、PDF、侧聊各一个，计划详情按会话各一个），重复打开只激活并更新内容。
+- 缺省标签：面板经顶栏开关打开时进入「新标签页」，更改、预览与计划不再常驻，标签栏只显示已打开的标签。
+- 打开事件：顶栏「查看更改」与 `/diff`、write/edit 工具卡文件按钮、消息链接与本地 PDF 链接、`/side` 派生、计划事件联动分别打开更改、预览、网页、PDF、侧聊与计划标签；同类内容共用一个标签（预览、网页、PDF、侧聊各一个，计划详情按会话各一个），重复打开只激活并更新内容。会话面板从未打开过时，打开事件直接以目标标签为首项，不预置「新标签页」；面板已打开时按需追加。
 - 关闭：每个标签右侧有独立关闭按钮；关闭激活标签后回退到左侧最近的在位标签（没有则取右侧），关闭最后一个标签时面板收起。关闭计划详情标签同时移除其计划登记，关闭侧聊标签同时清除侧聊绑定与待消费首条文字；关闭「网页」标签同时销毁面板 webview 并复位其会话状态（见[内置浏览器集成规范](browser.md)）。
 - 新建标签页：标签栏右侧「+」打开或激活「新标签页」标签，聚合搜索入口与「查看更改 / 侧边聊天 / 计划」；只有一个实例，重复点击只激活。
 - 与开关的区别：顶栏图标与 Escape 只隐藏面板，已打开标签全部保留；重新打开时回到原标签。
@@ -72,7 +72,7 @@
 
 - 联动：`receiveEvent` 收到 `plan_write` 产生的 `plan.state` 实时事件后追加并激活该会话的计划详情标签（对齐可视浏览器「模型操作时自动弹出网页视图」先例）；标签归属当前交互会话的面板状态桶，按「tab 会话隔离」规则显示。收到任意 `todo.state`/`plan.state`/`goal.state` 时递增 `planPanelRevision` 并经 `SidePanel` 透传给 `PlansPanel`/`PlanDetailPanel`，打开期间事件驱动重拉 `plan_overview`（无轮询）。
 - 事件覆盖边界：`session_send` 的实时通道按会话过滤，联动仅覆盖当前交互会话；子代理/自动化会话的写入不触发实时联动，打开抽屉时 `plan_overview` 重拉保证最新。
-- 自动弹出为强切语义：面板在其他标签（更改/预览/网页等）时追加并激活该会话的计划详情标签，已在该标签时幂等；计划索引标签不随联动自动打开。
+- 自动弹出为强切语义：面板在其他标签（更改/预览/网页等）时追加并激活该会话的计划详情标签，已在该标签时幂等；面板未打开时以该计划标签打开面板，不预置「新标签页」；计划索引标签不随联动自动打开。
 - 消息流 `plan.state`/`goal.state` 事件卡重构为 zcode 式计划 Markdown 卡（对齐 zcode `switch-mode` 渲染）：白卡（12px 圆角 + 1px 边框）+ 头部（NotepadText/Target 图标 +「计划/目标」+ 复制按钮，复制带 ✓ 反馈）+ 正文预览（256px 上限 + 底部渐隐 mask）+ 悬浮胶囊按钮「查看完整计划 →」；整卡点击打开该会话的独立计划标签页（`plan.state`）或「计划」索引（`goal.state`）。
 - 消息流 `todo.state` 事件卡对齐 zcode 待办卡：无框折叠头（图标 +「待办清单」+ 当前项 + `完成/总数`）+ 展开态淡灰内衬状态行（✓ 划线 / → 当前项 / ○ 待办）；实时收到的新卡默认展开（`liveTodoIds` 集合判定，上限 64 整体清空），历史回放收起。
 - 样式新增 `.zc-plan`/`.zc-card` 系列，全部沿用现有 design token，无新增依赖；卡片样式详见 `frontend/style.css` 末尾注释块。
