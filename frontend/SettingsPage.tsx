@@ -318,10 +318,6 @@ export function SettingsPage({
             )}
           </div>
           <div className="settings-top-actions">
-            <span className="settings-preview-badge">
-              <Sparkles size={13} />
-              布局预览
-            </span>
             <button
               type="button"
               className="settings-close"
@@ -398,9 +394,6 @@ function SettingsOverview({ onSelect }: { onSelect: (section: SettingsSectionId)
           </button>
         ))}
       </div>
-      <p className="settings-preview-footnote">
-        <span>i</span> 当前为布局预览，示例数据仅用于展示页面结构。
-      </p>
     </div>
   );
 }
