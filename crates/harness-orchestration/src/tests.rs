@@ -1712,3 +1712,96 @@ async fn terminal_open_scratch_session_opens_without_workspace() {
         .await
         .unwrap();
 }
+
+/// 存档前置检查：空闲会话放行，存档落库可继续。
+#[tokio::test]
+async fn ensure_settled_allows_idle_session_and_archive() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    i.ensure_settled(&c.session_id).unwrap();
+    r.store.archive_session(&c.session_id).await.unwrap();
+}
+
+/// 存档前置检查：回合运行中拒绝，取消回合后放行。
+#[tokio::test]
+async fn ensure_settled_rejects_running_turn_until_cancelled() {
+    let (_d, r, _) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let session = r.store.create_session("", "运行中").await.unwrap();
+    let model = Arc::new(WaitingModel(tokio::sync::Notify::new()));
+    let run = tokio::spawn(r.clone().run_session(
+        session.id.clone(),
+        "hello".into(),
+        model.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+        .await
+        .unwrap();
+    let error = i.ensure_settled(&session.id).unwrap_err();
+    assert_eq!(error.code, "SESSION_RUNNING");
+    assert!(error.message.contains("回合仍在运行"));
+    r.cancel(&session.id);
+    assert_eq!(run.await.unwrap().unwrap_err().code, "CANCELLED");
+    i.ensure_settled(&session.id).unwrap();
+}
+
+/// 存档前置检查：后台任务运行中拒绝（错误消息含数量），任务结算后放行。
+#[tokio::test]
+async fn ensure_settled_rejects_background_job_until_settled() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    r.jobs.register(
+        "job-1".into(),
+        c.session_id.clone(),
+        CancellationToken::new(),
+    );
+    r.jobs.register(
+        "job-2".into(),
+        c.session_id.clone(),
+        CancellationToken::new(),
+    );
+    let error = i.ensure_settled(&c.session_id).unwrap_err();
+    assert_eq!(error.code, "SESSION_RUNNING");
+    assert!(error.message.contains("2 个后台任务仍在运行"));
+    r.jobs.remove("job-1");
+    r.jobs.remove("job-2");
+    i.ensure_settled(&c.session_id).unwrap();
+}
+
+/// 存档前置检查：子代理的后台任务按会话树一并拒绝，结算后放行。
+#[tokio::test]
+async fn ensure_settled_rejects_child_activities() {
+    let (_d, r, c) = setup().await;
+    let i = install(r.clone()).unwrap();
+    let child = r
+        .store
+        .create_session(&c.workspace_id, "子会话")
+        .await
+        .unwrap();
+    r.adopt_child(&c.session_id, &child.id).unwrap();
+    r.jobs.register(
+        "child-job".into(),
+        child.id.clone(),
+        CancellationToken::new(),
+    );
+    let error = i.ensure_settled(&c.session_id).unwrap_err();
+    assert_eq!(error.code, "SESSION_RUNNING");
+    r.jobs.remove("child-job");
+    i.ensure_settled(&c.session_id).unwrap();
+}
+
+/// 存档前置检查：交互终端打开中拒绝，关闭后放行。
+#[tokio::test]
+async fn ensure_settled_rejects_open_terminal_until_closed() {
+    let (_d, r, c) = setup().await;
+    let i = install_with(r.clone(), Arc::new(StubWorld)).unwrap();
+    let opened = call(&i, &c, "terminal_open", json!({})).await.unwrap();
+    let id = opened["id"].as_str().unwrap().to_owned();
+    let error = i.ensure_settled(&c.session_id).unwrap_err();
+    assert_eq!(error.code, "SESSION_RUNNING");
+    assert!(error.message.contains("交互终端"));
+    call(&i, &c, "terminal_close", json!({"id":id}))
+        .await
+        .unwrap();
+    i.ensure_settled(&c.session_id).unwrap();
+}

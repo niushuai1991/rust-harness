@@ -791,10 +791,16 @@ pub async fn session_plan_set(
 ) -> AppResult<()> {
     state.session_plan_set(&session_id, enabled).await
 }
-/// 归档会话：从桌面任务列表隐藏（事件保留），返回更新后的会话信息。
+/// 归档会话：从桌面任务列表隐藏（事件保留）；会话树内仍有运行中回合、子代理、
+/// 后台任务或交互终端时拒绝（SESSION_RUNNING），返回更新后的会话信息。
 #[tauri::command]
 #[specta::specta]
-pub async fn session_archive(state: Backend<'_>, session_id: String) -> AppResult<SessionInfo> {
+pub async fn session_archive(
+    orch: Orchestration<'_>,
+    state: Backend<'_>,
+    session_id: String,
+) -> AppResult<SessionInfo> {
+    orch.ensure_settled(&session_id)?;
     let mut session = state.store.archive_session(&session_id).await?;
     session.parent_id = state.parent_of(&session_id);
     Ok(session)
