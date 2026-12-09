@@ -298,3 +298,28 @@ it("实际样式下 Markdown 预览正文自动换行且不出现横向滚动", 
   expect(getComputedStyle(row).whiteSpace).toBe("pre-wrap");
   expect(getComputedStyle(document.querySelector(".preview-body")!).overflowX).toBe("hidden");
 });
+
+it("实际样式下代码块高亮令牌使用浅色配色", () => {
+  const holder = document.createElement("div");
+  holder.innerHTML =
+    '<div class="markdown-code-block"><pre><code>' +
+    '<span class="hljs-comment"># 注释</span>' +
+    '<span class="hljs-string">"文本"</span>' +
+    '<span class="hljs-keyword">if</span>' +
+    '<span class="hljs-number">42</span>' +
+    '<span class="hljs-attr">键</span>' +
+    '<span class="hljs-variable">$HOME</span>' +
+    "</code></pre></div>";
+  document.body.append(holder);
+  try {
+    const color = (selector: string) => getComputedStyle(holder.querySelector(selector)!).color;
+    expect(color(".hljs-comment")).toBe("rgb(106, 115, 125)");
+    expect(color(".hljs-string")).toBe("rgb(52, 112, 74)");
+    expect(color(".hljs-keyword")).toBe("rgb(163, 53, 43)");
+    expect(color(".hljs-number")).toBe("rgb(28, 93, 153)");
+    expect(color(".hljs-attr")).toBe("rgb(130, 80, 223)");
+    expect(color(".hljs-variable")).toBe("rgb(179, 89, 0)");
+  } finally {
+    holder.remove();
+  }
+});
