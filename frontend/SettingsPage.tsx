@@ -300,13 +300,6 @@ export function SettingsPage({
           ))}
         </nav>
         <div className="settings-sidebar-foot">
-          <div className="settings-local-note">
-            <ShieldCheck size={16} />
-            <span>
-              <strong>本地优先</strong>
-              <small>配置仅保存在本机</small>
-            </span>
-          </div>
           <button type="button" className="settings-back-button" onClick={onClose}>
             <ArrowRight size={16} />
             <span>返回工作台</span>
