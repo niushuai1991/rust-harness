@@ -21,8 +21,28 @@ describe("面板标签页缺省与按需打开", () => {
       view: "home",
     });
   });
-  it("打开事件按需追加标签并激活，重复打开只激活不重复追加", () => {
+  it("桶未建立时打开事件直接以目标标签为首项，不预置新标签页", () => {
     reset();
+    panel().openChanges();
+    expect(panel().tabs).toEqual(["changes"]);
+    expect(panel()).toMatchObject({ activeTab: "changes", view: "changes" });
+    panel().openPreview("a.ts");
+    expect(panel().tabs).toEqual(["changes", "preview"]);
+    expect(panel()).toMatchObject({
+      activeTab: "preview",
+      view: "preview",
+      previewPath: "a.ts",
+    });
+    panel().openChanges();
+    expect(panel().tabs).toEqual(["changes", "preview"]);
+    expect(panel().activeTab).toBe("changes");
+    panel().openHome();
+    expect(panel().tabs).toEqual(["changes", "preview", "home"]);
+    expect(panel().activeTab).toBe("home");
+  });
+  it("面板已打开（含新标签页）时打开事件照常追加并激活，重复打开只激活", () => {
+    reset();
+    panel().openHome();
     panel().openChanges();
     expect(panel().tabs).toEqual(["home", "changes"]);
     expect(panel()).toMatchObject({ activeTab: "changes", view: "changes" });
@@ -36,9 +56,6 @@ describe("面板标签页缺省与按需打开", () => {
     panel().openChanges();
     expect(panel().tabs).toEqual(["home", "changes", "preview"]);
     expect(panel().activeTab).toBe("changes");
-    panel().openHome();
-    expect(panel().tabs).toEqual(["home", "changes", "preview"]);
-    expect(panel().activeTab).toBe("home");
   });
   it("预览、网页、PDF 各自只占一个标签，打开新文件只更新内容", () => {
     reset();
@@ -48,7 +65,7 @@ describe("面板标签页缺省与按需打开", () => {
     panel().openWeb("https://b.example.com");
     panel().openPdf("a.pdf");
     panel().openPdf("b.pdf");
-    expect(panel().tabs).toEqual(["home", "preview", "web", "pdf"]);
+    expect(panel().tabs).toEqual(["preview", "web", "pdf"]);
     expect(panel()).toMatchObject({
       activeTab: "pdf",
       previewPath: "b.ts",
@@ -61,6 +78,7 @@ describe("面板标签页缺省与按需打开", () => {
 describe("关闭标签", () => {
   it("关闭激活标签后激活左侧相邻标签，最后一个标签关闭时收起面板", () => {
     reset();
+    panel().openHome();
     panel().openChanges();
     panel().openPreview("a.ts");
     panel().closeTab("preview");
@@ -75,6 +93,7 @@ describe("关闭标签", () => {
   });
   it("关闭最左侧的激活标签时激活右侧相邻标签", () => {
     reset();
+    panel().openHome();
     panel().openChanges();
     panel().openPreview("a.ts");
     panel().activateTab("home");
@@ -82,15 +101,15 @@ describe("关闭标签", () => {
     expect(panel()).toMatchObject({ activeTab: "changes", view: "changes" });
     expect(panel().tabs).toEqual(["changes", "preview"]);
   });
-  it("关闭计划详情标签同时移除计划登记并回退到相邻标签", () => {
+  it("关闭计划详情标签移除计划登记，唯一标签关闭时面板收起", () => {
     reset();
     panel().openPlanDetail("s1", "会话一");
     expect(panel()).toMatchObject({ activeTab: "plan:s1", view: "plans", planTabId: "s1" });
-    expect(panel().tabs).toEqual(["home", "plan:s1"]);
+    expect(panel().tabs).toEqual(["plan:s1"]);
     panel().closeTab("plan:s1");
     expect(panel()).toMatchObject({
-      activeTab: "home",
-      view: "home",
+      open: false,
+      activeTab: null,
       planTabId: null,
       planTabs: [],
     });
@@ -101,8 +120,8 @@ describe("关闭标签", () => {
     expect(panel()).toMatchObject({ activeTab: "chat", chatSessionId: "side-1" });
     panel().closeTab("chat");
     expect(panel()).toMatchObject({
-      activeTab: "home",
-      view: "home",
+      open: false,
+      activeTab: null,
       chatSessionId: null,
       chatParentSessionId: null,
     });
@@ -115,12 +134,12 @@ describe("关闭标签", () => {
     panel().close();
     expect(panel()).toMatchObject({
       open: false,
-      tabs: ["home", "changes", "preview"],
+      tabs: ["changes", "preview"],
       activeTab: "preview",
     });
     panel().openHome();
     expect(panel()).toMatchObject({ open: true, activeTab: "home", view: "home" });
-    expect(panel().tabs).toEqual(["home", "changes", "preview"]);
+    expect(panel().tabs).toEqual(["changes", "preview", "home"]);
   });
 });
 
@@ -172,7 +191,7 @@ describe("右侧面板状态", () => {
     panel().activateTab("chat");
     panel().closeChat();
     expect(panel()).toMatchObject({
-      view: "home",
+      view: "preview",
       chatSessionId: null,
       chatParentSessionId: null,
     });
@@ -220,14 +239,14 @@ describe("计划标签页", () => {
       { sessionId: "s1", title: "会话一" },
       { sessionId: "s2", title: "计划" },
     ]);
-    expect(panel().tabs).toEqual(["home", "plan:s1", "plan:s2"]);
+    expect(panel().tabs).toEqual(["plan:s1", "plan:s2"]);
     panel().openPlanDetail("s1", "会话一新名");
     expect(panel().planTabs).toEqual([
       { sessionId: "s1", title: "会话一新名" },
       { sessionId: "s2", title: "计划" },
     ]);
     expect(panel().planTabId).toBe("s1");
-    expect(panel().tabs).toEqual(["home", "plan:s1", "plan:s2"]);
+    expect(panel().tabs).toEqual(["plan:s1", "plan:s2"]);
   });
   it("closePlanTab 移除标签并回退到相邻标签，计划索引标签保留", () => {
     reset();
@@ -248,7 +267,7 @@ describe("计划标签页", () => {
     panel().openPlanDetail("s1");
     panel().openPlans();
     expect(panel()).toMatchObject({ open: true, view: "plans", planTabId: null });
-    expect(panel().tabs).toEqual(["home", "plan:s1", "plans"]);
+    expect(panel().tabs).toEqual(["plan:s1", "plans"]);
     reset();
     expect(panel().planTabs).toEqual([]);
     expect(panel().planTabId).toBeNull();
@@ -283,7 +302,7 @@ describe("会话隔离", () => {
       planTabId: null,
       chatSessionId: "side-1",
     });
-    expect(panel().tabs).toEqual(["home", "web", "pdf", "preview", "plan:p1", "chat"]);
+    expect(panel().tabs).toEqual(["web", "pdf", "preview", "plan:p1", "chat"]);
     // 切到会话二：会话一的标签全部隐藏，只剩缺省新标签页。
     panel().setActiveSession("s2");
     expect(panel()).toMatchObject({
@@ -304,7 +323,7 @@ describe("会话隔离", () => {
     // 切回会话一：标签与激活项整体恢复。
     panel().setActiveSession("s1");
     expect(panel()).toMatchObject({
-      tabs: ["home", "web", "pdf", "preview", "plan:p1", "chat"],
+      tabs: ["web", "pdf", "preview", "plan:p1", "chat"],
       activeTab: "chat",
       webUrl: "https://a.example.com",
       pdfPath: "report.pdf",
@@ -324,7 +343,7 @@ describe("会话隔离", () => {
     expect(panel().sessionTabs.s1).toMatchObject({
       view: "web",
       webUrl: "https://x.example.com",
-      tabs: ["home", "web"],
+      tabs: ["web"],
       activeTab: "web",
     });
     panel().setActiveSession("s1");
@@ -385,7 +404,7 @@ describe("会话隔离", () => {
     expect(state.sessionTabs.s1).toBeUndefined();
     expect(state.sessionTabs.s2).toMatchObject({ previewPath: "b.ts", planTabId: null });
     expect(state.sessionTabs.s2.planTabs.map((t) => t.sessionId)).toEqual([]);
-    expect(state.sessionTabs.s2.tabs).toEqual(["home", "preview"]);
+    expect(state.sessionTabs.s2.tabs).toEqual(["preview"]);
     expect(state.chatDrafts).toEqual({});
     // 激活的计划详情标签被清除后回退到仍存在的标签，计划索引标签保留。
     expect(state).toMatchObject({

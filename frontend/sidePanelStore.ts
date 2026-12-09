@@ -19,7 +19,7 @@ export interface ChatInitial {
 /// 切换会话时展示另一桶，切回时整体恢复（含标签与最后激活的那一个）。
 export interface SessionPanelTab {
   view: SideView;
-  /// 已打开标签（从左到右），缺省桶只有新标签页（home）；其余视图由打开事件按需追加。
+  /// 已打开标签（从左到右）；桶缺失的展示态只有新标签页（home），其余视图由打开事件按需追加。
   tabs: SideTabId[];
   /// 当前激活标签；关闭最后一个标签后为 null（面板随之收起）。
   activeTab: SideTabId | null;
@@ -111,14 +111,15 @@ function fallbackTab(
     if (remaining.includes(original[i])) return original[i];
   return remaining[0] ?? null;
 }
-/// 打开标签：已存在只激活，不重复追加；extra 承载文件路径、网页地址等载荷。
+/// 打开标签：桶已存在时已打开只激活、未打开按需追加；extra 承载文件路径、网页地址等载荷。
+/// 桶未建立（该会话面板从未打开过）时目标标签即首个标签，不预置缺省新标签页。
 function withTab(
   state: SidePanelState,
   key: string,
   tab: SideTabId,
   extra: Partial<SessionPanelTab> = {},
 ): Partial<SidePanelState> {
-  const current = { ...emptyTab(), ...state.sessionTabs[key] };
+  const current = state.sessionTabs[key] ?? { ...emptyTab(), tabs: [] };
   const tabs = current.tabs.includes(tab) ? current.tabs : [...current.tabs, tab];
   return patchTab(state, key, { ...extra, tabs, activeTab: tab, ...viewOfTab(tab) });
 }
