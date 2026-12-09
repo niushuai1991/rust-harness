@@ -55,7 +55,7 @@
 
 ### 会话存档与存档管理
 
-- **入口**：「最近 / 项目」两种视图的会话行右侧提供 hover 浮现的存档图标按钮，右键菜单在「重命名」下新增「存档」项，顶栏「存档」按钮作用于当前会话；三处入口共用同一存档行为。存档中的会话仍在执行时同样可存档（存档只改变列表可见性，不中断运行回合）。
+- **入口**：「最近 / 项目」两种视图的会话行右侧提供 hover 浮现的存档图标按钮，右键菜单在「重命名」下新增「存档」项，顶栏「存档」按钮作用于当前会话；三处入口共用同一存档行为。存档前置检查：会话树（本会话与全部后代子代理）内存在运行中回合、创建中子代理、运行中后台任务或打开的交互终端时拒绝存档（编排层 `ensure_settled`，错误码 `SESSION_RUNNING`，消息列出具体原因）；已结束的子代理会话不阻止存档，存档不取消任何活动。
 - **存储**：SQLite `sessions` 表新增 `archived`（INTEGER，默认 0）与 `archived_at`（TEXT）列；schema v4 从 v3 迁移，既有会话默认未归档。`Store::archive_session` 记录归档时刻且不改变 `updated_at`，重复归档幂等；`Store::restore_session` 回到列表并清空归档时刻，不存在或未归档报 `NOT_FOUND`。事件与附件不随存档变化。
 - **公开契约**：`SessionInfo` 追加 `archived_at: Option<String>`（serde default，camelCase `archivedAt`）；未归档为 null。
 - **列表过滤**：`Store::sessions` 保持既有签名与全量语义（含归档，恢复、检索回退与子代理关系推导共用）；新增 `Store::sessions_filtered` 携带 `archived` 参数——缺省（None）仅返回活跃会话（CLI / JSON-RPC 既有语义不变），`true` 仅归档，`false` 返回全部。`Runtime::list_sessions` 同参透传；桌面 `session_list` 新增可选参数 `archived`。

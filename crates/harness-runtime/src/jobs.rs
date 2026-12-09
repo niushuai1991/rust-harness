@@ -34,6 +34,15 @@ impl JobRegistry {
     pub fn contains(&self, id: &str) -> bool {
         self.entries.lock().unwrap().contains_key(id)
     }
+    /// 只读统计：列出的会话中在跑任务的数量；存档等「会话必须停稳」的前置检查用，不取消任务。
+    pub fn running_count(&self, session_ids: &[String]) -> usize {
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| session_ids.iter().any(|id| id == &entry.session_id))
+            .count()
+    }
     /// 任务结算后移除句柄；事件已持久化，不影响状态查询。
     pub fn remove(&self, id: &str) {
         self.entries.lock().unwrap().remove(id);
@@ -95,5 +104,15 @@ mod tests {
         assert!(reg.owner_token("missing").is_none());
         assert!(!reg.contains("missing"));
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn running_count_scopes_by_session() {
+        let reg = JobRegistry::default();
+        reg.register("a".into(), "s1".into(), CancellationToken::new());
+        reg.register("b".into(), "s2".into(), CancellationToken::new());
+        assert_eq!(reg.running_count(&["s1".to_string()]), 1);
+        assert_eq!(reg.running_count(&["s1".to_string(), "s2".to_string()]), 2);
+        assert_eq!(reg.running_count(&["s3".to_string()]), 0);
     }
 }

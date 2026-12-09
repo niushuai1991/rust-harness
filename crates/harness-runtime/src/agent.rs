@@ -114,6 +114,26 @@ fn validate_tool_timeout_secs(secs: u64) -> AppResult<u64> {
     }
     Ok(secs)
 }
+/// 会话树内仍在运行的活动原因：回合运行中、子代理创建中、后台任务运行中；
+/// 空列表即无活动。存档等「会话必须停稳」的前置检查共用。
+fn tree_busy_reasons(
+    tree: &[String],
+    active: &HashMap<String, CancellationToken>,
+    pending_children: &HashSet<String>,
+    jobs_running: usize,
+) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if tree.iter().any(|id| active.contains_key(id)) {
+        reasons.push("回合仍在运行".to_string());
+    }
+    if tree.iter().any(|id| pending_children.contains(id)) {
+        reasons.push("子代理创建中".to_string());
+    }
+    if jobs_running > 0 {
+        reasons.push(format!("{jobs_running} 个后台任务仍在运行"));
+    }
+    reasons
+}
 #[derive(Default)]
 pub struct Approvals {
     pending: Mutex<HashMap<String, PendingApproval>>,
@@ -663,6 +683,35 @@ impl Runtime {
     /// 正在执行回合的会话标识，供界面展示子代理等后台活动状态。
     pub fn active_ids(&self) -> Vec<String> {
         self.active.lock().unwrap().keys().cloned().collect()
+    }
+    /// 会话树（含全部后代子代理）的会话标识；存档与删除类前置检查共用。
+    pub fn session_tree(&self, session: &str) -> Vec<String> {
+        let children = self.children.lock().unwrap();
+        let mut tree = vec![session.to_string()];
+        let mut index = 0;
+        while index < tree.len() {
+            if let Some(ids) = children.get(&tree[index]) {
+                for id in ids {
+                    if !tree.contains(id) {
+                        tree.push(id.clone());
+                    }
+                }
+            }
+            index += 1;
+        }
+        tree
+    }
+    /// 会话树内仍在运行的活动原因；空列表即无活动，供存档等前置检查使用。
+    pub fn busy_reasons(&self, session: &str) -> Vec<String> {
+        let tree = self.session_tree(session);
+        let active = self.active.lock().unwrap();
+        let pending_children = self.pending_children.lock().unwrap();
+        tree_busy_reasons(
+            &tree,
+            &active,
+            &pending_children,
+            self.jobs.running_count(&tree),
+        )
     }
     pub fn adopt_child(&self, parent: &str, child: &str) -> AppResult<()> {
         if parent == child {
@@ -6730,5 +6779,52 @@ mod todo_write_tests {
         rejected(json!({"items": [{"content": "a", "status": "done", "activeForm": "x"}]}));
         rejected(json!({"items": [{"content": "a", "status": "pending"}]}));
         rejected(json!({"items": [{"content": "a", "status": "pending", "activeForm": ""}]}));
+    }
+}
+
+/// 存档前置检查：会话树内仍在运行的活动原因判定（纯函数，便于单测）。
+#[cfg(test)]
+mod archive_busy_reasons_tests {
+    use super::*;
+
+    fn reasons(
+        tree: &[&str],
+        active: &[&str],
+        pending: &[&str],
+        jobs_running: usize,
+    ) -> Vec<String> {
+        let tree: Vec<String> = tree.iter().map(|id| (*id).to_string()).collect();
+        let active: HashMap<String, CancellationToken> = active
+            .iter()
+            .map(|id| ((*id).to_string(), CancellationToken::new()))
+            .collect();
+        let pending: HashSet<String> = pending.iter().map(|id| (*id).to_string()).collect();
+        tree_busy_reasons(&tree, &active, &pending, jobs_running)
+    }
+
+    #[test]
+    fn idle_tree_reports_no_reasons() {
+        assert!(reasons(&["s"], &[], &[], 0).is_empty());
+    }
+
+    #[test]
+    fn running_turn_in_parent_or_child_reports_reason() {
+        assert_eq!(reasons(&["s"], &["s"], &[], 0), ["回合仍在运行"]);
+        // 子代理回合运行中：通过会话树命中
+        assert_eq!(reasons(&["p", "c"], &["c"], &[], 0), ["回合仍在运行"]);
+    }
+
+    #[test]
+    fn pending_child_and_background_jobs_report_reasons() {
+        assert_eq!(reasons(&["p", "c"], &[], &["c"], 0), ["子代理创建中"]);
+        assert_eq!(reasons(&["s"], &[], &[], 2), ["2 个后台任务仍在运行"]);
+    }
+
+    #[test]
+    fn reasons_accumulate_in_report_order() {
+        assert_eq!(
+            reasons(&["s"], &["s"], &["s"], 1),
+            ["回合仍在运行", "子代理创建中", "1 个后台任务仍在运行"]
+        );
     }
 }

@@ -303,6 +303,31 @@ impl Installed {
             .unwrap_or(false);
         jobs || !self.state.agents.lock().unwrap().is_empty()
     }
+    /// 存档前置检查：会话树内仍有回合、创建中子代理、后台任务或打开的交互终端时拒绝，
+    /// 避免存档只隐藏列表入口而活动仍在后台运行；空闲会话返回 Ok。
+    pub fn ensure_settled(&self, session: &str) -> AppResult<()> {
+        let r = self.runtime()?;
+        let tree = r.session_tree(session);
+        let mut reasons = r.busy_reasons(session);
+        let terminals = self
+            .state
+            .terminals
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| tree.iter().any(|id| id == &entry.session_id))
+            .count();
+        if terminals > 0 {
+            reasons.push(format!("{terminals} 个交互终端仍在运行"));
+        }
+        if reasons.is_empty() {
+            return Ok(());
+        }
+        Err(AppError::new(
+            "SESSION_RUNNING",
+            format!("会话仍有活动在运行，不能存档：{}", reasons.join("；")),
+        ))
+    }
     fn runtime(&self) -> AppResult<Arc<Runtime>> {
         self.state
             .runtime
