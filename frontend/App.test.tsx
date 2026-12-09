@@ -7259,6 +7259,103 @@ describe("无项目会话", () => {
       ),
     );
   });
+  it("存档当前无项目会话后回到无项目草稿态", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list")
+        return [
+          {
+            id: "np1",
+            workspaceId: "",
+            title: "无项目讨论",
+            createdAt: "",
+            updatedAt: new Date().toISOString(),
+            parentId: null,
+          },
+          {
+            id: "a",
+            workspaceId: "w",
+            title: "会话 A",
+            createdAt: "",
+            updatedAt: new Date(Date.now() - 60000).toISOString(),
+            parentId: null,
+          },
+        ];
+      if (name === "session_archive")
+        return {
+          id: "np1",
+          workspaceId: "",
+          title: "无项目讨论",
+          createdAt: "",
+          updatedAt: new Date().toISOString(),
+          parentId: null,
+          archivedAt: "2026-11-09T00:00:00Z",
+        };
+      return original(name, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /无项目讨论/ }));
+    await screen.findByText("内容 np1");
+    const row = screen.getByRole("button", { name: /无项目讨论/ });
+    fireEvent.click(within(row).getByRole("button", { name: "存档会话" }));
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_archive", { sessionId: "np1" }),
+    );
+    // 统一回主页：落点保持「无项目」，欢迎语、chip 与输入框占位均为无项目草稿态
+    expect(
+      await screen.findByRole("heading", { name: /你想在 无项目 中构建什么/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择项目" })).toHaveTextContent("无项目");
+    expect(screen.getByLabelText("消息")).toBeEnabled();
+    expect(screen.getByPlaceholderText(/发送后将在 无项目 创建会话/)).toBeInTheDocument();
+  });
+
+  it("删除当前无项目会话后回到无项目草稿态", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list")
+        return [
+          {
+            id: "np1",
+            workspaceId: "",
+            title: "无项目讨论",
+            createdAt: "",
+            updatedAt: new Date().toISOString(),
+            parentId: null,
+          },
+          {
+            id: "a",
+            workspaceId: "w",
+            title: "会话 A",
+            createdAt: "",
+            updatedAt: new Date(Date.now() - 60000).toISOString(),
+            parentId: null,
+          },
+        ];
+      if (name === "session_delete") return ["np1"];
+      return original(name, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /无项目讨论/ }));
+    await screen.findByText("内容 np1");
+    fireEvent.contextMenu(screen.getByRole("button", { name: /无项目讨论/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: /永久删除/ })).getByRole("button", {
+        name: "永久删除",
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("session_delete", { sessionId: "np1" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: /你想在 无项目 中构建什么/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择项目" })).toHaveTextContent("无项目");
+    expect(screen.getByLabelText("消息")).toBeEnabled();
+    expect(screen.getByPlaceholderText(/发送后将在 无项目 创建会话/)).toBeInTheDocument();
+  });
+
   it("无项目会话激活后面包屑显示「无项目」，自动化与技能列表仍可拉取", async () => {
     localStorage.setItem("sessionView", "project");
     const original = mocks.command.getMockImplementation()!;

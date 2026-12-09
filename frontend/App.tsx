@@ -2167,8 +2167,8 @@ export default function App() {
       if (sessionId === item.id) {
         setSessionId("");
         setText("");
-        setDrafting(!!workspaceId || sessionId === "");
-        setDraftWorkspaceId(workspaceId || null);
+        setDrafting(true);
+        setDraftWorkspaceId(workspaceId);
         setDraftExecOverride(null);
         setDraftPlan(false);
         syncSessionModelRef.current(null);
@@ -2209,7 +2209,7 @@ export default function App() {
         setSessionId("");
         setText("");
         setDrafting(true);
-        setDraftWorkspaceId(activeWorkspaceId.current || null);
+        setDraftWorkspaceId(activeWorkspaceId.current);
         setDraftExecOverride(null);
         setDraftPlan(false);
         syncSessionModelRef.current(null);
