@@ -6156,6 +6156,53 @@ button.run-session:hover {
   white-space: nowrap;
   border: 0;
 }
+/* 代码块语法高亮令牌：highlight.js 类名的浅色手写子集，未覆盖类保持默认文本色。 */
+.markdown-code-block .hljs-comment,
+.markdown-code-block .hljs-quote,
+.markdown-code-block .hljs-meta {
+  color: #6a737d;
+  font-style: italic;
+}
+.markdown-code-block .hljs-string,
+.markdown-code-block .hljs-regexp,
+.markdown-code-block .hljs-addition {
+  color: #34704a;
+}
+.markdown-code-block .hljs-keyword,
+.markdown-code-block .hljs-selector-tag,
+.markdown-code-block .hljs-literal {
+  color: #a3352b;
+}
+.markdown-code-block .hljs-number,
+.markdown-code-block .hljs-symbol {
+  color: #1c5d99;
+}
+.markdown-code-block .hljs-attr,
+.markdown-code-block .hljs-attribute {
+  color: #8250df;
+}
+.markdown-code-block .hljs-variable,
+.markdown-code-block .hljs-template-variable {
+  color: #b35900;
+}
+.markdown-code-block .hljs-tag {
+  color: #6a737d;
+}
+.markdown-code-block .hljs-name {
+  color: #116329;
+}
+.markdown-code-block .hljs-section,
+.markdown-code-block .hljs-title,
+.markdown-code-block .hljs-built_in,
+.markdown-code-block .hljs-type {
+  color: #6f42c1;
+}
+.markdown-code-block .hljs-emphasis {
+  font-style: italic;
+}
+.markdown-code-block .hljs-strong {
+  font-weight: 600;
+}
 
 /* 固定窗口外壳；各内容区负责自身滚动。 */
 html,

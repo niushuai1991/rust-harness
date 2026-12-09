@@ -73,3 +73,34 @@ describe("Markdown 代码块复制", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已复制"));
   });
 });
+
+describe("Markdown 代码块语法高亮", () => {
+  it("支持语言（bash）渲染高亮令牌，复制仍为原文", async () => {
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: copy },
+    });
+    const raw = '```bash\n# 注释\necho "$HOME"\n```';
+    const { container } = render(<SessionMarkdown content={raw} />);
+    const code = container.querySelector(".markdown-code-block code");
+    expect(code?.querySelector("span.hljs-comment")).toBeTruthy();
+    expect(code?.querySelector("span.hljs-variable")).toBeTruthy();
+    expect(code?.textContent).toContain("echo");
+    fireEvent.click(screen.getByRole("button", { name: "复制代码块" }));
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(raw));
+  });
+  it("未支持语言保持纯文本，没有高亮令牌", () => {
+    const { container } = render(<SessionMarkdown content={"```rust\nfn main() {}\n```"} />);
+    const code = container.querySelector(".markdown-code-block code");
+    expect(code?.querySelector("[class]")).toBeNull();
+    expect(code?.textContent).toBe("fn main() {}\n");
+  });
+  it("行内代码不做语法高亮", () => {
+    const { container } = render(<SessionMarkdown content={"行内 `const x = 1;` 代码"} />);
+    const inline = container.querySelector("p code");
+    expect(inline).toBeTruthy();
+    expect(inline?.querySelector("span[class]")).toBeNull();
+    expect(inline?.textContent).toBe("const x = 1;");
+  });
+});

@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState, type ReactNode, type MouseEvent } f
 import { Check, Copy, X } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { highlightCode } from "./codeHighlight";
 import { command, errorText } from "./api";
 import { useSidePanel } from "./sidePanelStore";
 
@@ -200,6 +201,16 @@ export const SessionMarkdown = memo(function SessionMarkdown({
       ...(sessionLinks
         ? { a: ({ href, children }) => <SessionLink href={href}>{children}</SessionLink> }
         : {}),
+      // 围栏代码块的 code 带 language-xxx class：支持的语言渲染高亮令牌，
+      // highlight.js 输出已转义，可安全注入；其余保持纯文本。
+      code: ({ className, children }) => {
+        const match = /language-(\S+)/.exec(className ?? "");
+        const html = match
+          ? highlightCode(match[1], typeof children === "string" ? children : "")
+          : null;
+        if (html === null) return <code>{children}</code>;
+        return <code dangerouslySetInnerHTML={{ __html: html }} />;
+      },
       pre: ({ node, children }) => {
         const start = node?.position?.start.offset,
           end = node?.position?.end.offset;
