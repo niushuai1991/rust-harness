@@ -1,6 +1,6 @@
 # 权限模式（五档审批策略）
 
-- 日期：2026-11-09（计划批准）；修订：2026-11-22（Guarded 档闸门扩展到命令承载类工具与交互终端）
+- 日期：2026-11-09（计划批准）
 - 状态：现行规范
 - 范围：五档权限模式（审批策略）统一定义与四端接入：CLI `--approval`、能力预设 `approval` 字段、ACP modes、桌面发送框权限模式选择器；`guarded` 档的危险命令识别规则。设计参考 codex approval presets 与 zcode permissionMode（plan/build/edit/guarded/yolo）。
 
@@ -12,7 +12,7 @@
 
 1. **保持副本边界**：所有档位只改审批层放行行为；一切 Agent 文件/shell 操作仍只落隔离工作副本，进原项目仍需 diff 审阅后 `apply`，Windows 受限令牌沙箱不变（与 [总体规范](overall.md) 安全不变量一致）。
 2. **五档**：只读 / 每次确认 / 自动编辑 / 完全访问 / 自主（guarded）。
-3. **预设 approval 桌面保持独立**：预设的 approval 字段仍仅 CLI/JSON-RPC/ACP 生效；桌面权限模式选择器独立于预设选择（[配置预设规范](config-presets.md) 中「桌面端审批策略接管」非目标据此修订）。
+3. **预设 approval 桌面保持独立**：预设的 approval 字段仍仅 CLI/JSON-RPC/ACP 生效；桌面权限模式选择器独立于预设选择（见[配置预设规范](config-presets.md)）。
 
 ## 档位定义
 
@@ -30,7 +30,7 @@
 - `None` 时回落宿主交互裁决：CLI 终端 y/n、桌面审批卡片、ACP `session/request_permission`。
 - `shell`/`background_run` 命令缺失或为空白时按需确认处理（保守）。
 - `never` 档对内置 `shell` 复用[会话计划模式](plan-mode.md)的只读命令白名单：白名单命令免审批放行（`Some(true)`），其余命令、`background_run`、终端工具与提权重跑一律拒绝。
-- 修订说明（2026-11-22）：闸门从工具名 `shell` 扩展为「命令承载类工具」（`shell`、`background_run`）与交互终端（`terminal_open`）。此前 `background_run`（执行任意命令，直接模式还是无沙箱宿主令牌）与 `terminal_open`（ConPTY PowerShell，后续 `terminal_write` 免审批）因工具名不同绕过危险检查，与「自主，危险命令仍需确认」的用户预期不符。`schedule_write`/`agent_send`/`agent_fork` 等非命令承载工具维持放行：定时任务到期回合内的 shell 仍守卫，子代理沿父策略。
+- `guarded` 档放行 `schedule_write`/`agent_send`/`agent_fork` 等非命令承载工具；定时任务到期回合内的 shell 仍受守卫约束，子代理沿父策略。
 
 ## 会话策略与运行时默认档
 
@@ -70,7 +70,7 @@
 
 ## 各端接入
 
-**CLI（run/chat）**：`--approval` 值集扩为 `ask|edit|auto|never|guarded`；TTY 规则修订为交互档（`ask`/`edit`/`guarded`）需要 TTY，`auto`/`never` 非 TTY 可用。`/approval` 运行中切换继续生效。单次决策走 `ApprovalPolicy::decide`，`None` 才读 stdin y/n。
+**CLI（run/chat）**：`--approval` 值集扩为 `ask|edit|auto|never|guarded`；TTY 规则为交互档（`ask`/`edit`/`guarded`）需要 TTY，`auto`/`never` 非 TTY 可用。`/approval` 运行中切换继续生效。单次决策走 `ApprovalPolicy::decide`，`None` 才读 stdin y/n。
 
 **能力预设**：`approval` 字段值集随 `KNOWN_APPROVALS` 扩为五档；解析层级不变（显式 `--approval` > 预设 > TTY 规则）；预设 approval 仍仅 CLI/JSON-RPC/ACP 生效。
 

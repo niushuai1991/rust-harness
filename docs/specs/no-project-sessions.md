@@ -1,6 +1,6 @@
 # 无项目会话与无项目自动化
 
-- 日期：2026-11-18（计划批准）；修订：2026-11-26（无项目会话支持全局 MCP）
+- 日期：2026-11-18（计划批准）
 - 状态：现行规范
 - 范围：桌面端允许在不选择任何项目的情况下创建会话与自动化任务（「无项目」）；数据层以 `workspace_id` 空串为哨兵值；无项目会话的执行根为数据目录下按会话独立分配的 scratch 目录；侧栏分组、草稿态交互与相关面板的适用性调整。
 
@@ -62,6 +62,6 @@
 - 前端：chip 菜单「无项目」选择与发送、侧栏无项目组、面包屑、组头入口收敛（`App.test.tsx` 无项目会话分组）与分组纯函数（`sessionList.test.ts`）。
 - 提交前运行 `cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --all-features`、`cargo build --all-features` 与 `npm test`。
 
-## 环境限制说明（开发会话记录）
+## 验证环境限制
 
-部分集成测试（依赖 Windows 沙箱 ACL 授权 `SetNamedSecurityInfoW` 的用例）在嵌套沙箱的开发会话内因权限不足无法执行；这些用例在正常权限环境（CI 与桌面运行时）通过。相关失败与本次改动无关，已用未改动代码复现确认。
+依赖 Windows 沙箱 ACL 授权 `SetNamedSecurityInfoW` 的集成测试在嵌套沙箱内可能因权限不足无法执行，须在具备所需权限的环境中验证。

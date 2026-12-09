@@ -1,6 +1,6 @@
 # MCP 客户端支持
 
-- 日期：2026-11-26（设计确认）；修订：2026-11-27（独立配置菜单与手动添加）、2026-11-30（通用 MCP 配置导入与环境变量兼容）
+- 日期：2026-11-26（设计确认）
 - 状态：设计已确认
 - 范围：本系统作为 MCP 客户端连接工具服务器；桌面与 CLI 的配置、会话隔离、审批与验证。
 - 关联：[总体规范](overall.md)、[直接执行模式](direct-execution.md)、[worktree 执行模式](worktree-execution.md)、[无项目会话](no-project-sessions.md)、[权限模式](permission-modes.md)、[计划模式](plan-mode.md)、[ACP](acp.md)。
