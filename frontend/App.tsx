@@ -2404,12 +2404,14 @@ export default function App() {
             <strong className="topbar-session-title">
               {session?.title ?? (drafting ? "新会话" : "新的可能，从这里开始")}
             </strong>
-            <span className="workspace-context">
-              <Folder size={15} />
-              <span className="workspace-name">
-                {workspaceId === "" ? NO_PROJECT_NAME : workspace ? workspace.name : "工作台"}
+            {session && (
+              <span className="workspace-context">
+                <Folder size={15} />
+                <span className="workspace-name">
+                  {workspaceId === "" ? NO_PROJECT_NAME : workspace ? workspace.name : "工作台"}
+                </span>
               </span>
-            </span>
+            )}
           </div>
           <div className="toolbar">
             <button

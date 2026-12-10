@@ -3030,12 +3030,14 @@ describe("工作区的首次会话", () => {
     expect(screen.queryByText("内容 a")).not.toBeInTheDocument();
     expect(mocks.command.mock.calls.some(([name]) => name === "session_timeline")).toBe(false);
     expect(screen.getByText("新会话")).toBeInTheDocument();
+    expect(document.querySelector(".workspace-name")).toBeNull();
     expect(screen.getByLabelText("消息")).toBeEnabled();
   });
   it("启动草稿态点击侧栏会话可打开历史会话", async () => {
     render(<App />);
     await openSessionA();
     expect(mocks.command).toHaveBeenCalledWith("session_timeline", { sessionId: "a" });
+    expect(document.querySelector(".workspace-name")?.textContent).toBe("project");
   });
   it("选择没有会话的新工作区后进入草稿态，发送首条消息时创建会话", async () => {
     const original = mocks.command.getMockImplementation()!;
@@ -7414,8 +7416,8 @@ describe("无项目会话", () => {
     });
     render(<App />);
     // 「无项目」组固定排在项目组之后
-    const wsNames = screen.getAllByText(/^无项目$/).length;
-    expect(wsNames).toBeGreaterThan(0);
+    const wsGroup = await screen.findByRole("button", { name: /^无项目 \d+$/ });
+    expect(wsGroup).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /无项目讨论/ }));
     await screen.findByText("内容 np1");
     const breadcrumb = document.querySelector(".workspace-name");
