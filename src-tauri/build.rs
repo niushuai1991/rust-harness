@@ -1,7 +1,20 @@
 use std::process::Command;
 
 fn main() {
-    tauri_build::build();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        // MinGW 下 bin 与测试二进制的 manifest 统一由下方 windres 对象提供，
+        // 让 tauri-build 跳过自带的 app manifest（图标与版本信息仍会编译进
+        // 资源文件），避免 bin 的 .rsrc 里出现两份 manifest 触发 ld 合并警告。
+        tauri_build::try_build(
+            tauri_build::Attributes::new()
+                .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest()),
+        )
+        .expect("failed to run tauri-build");
+    } else {
+        tauri_build::build();
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -24,9 +37,9 @@ fn main() {
             // rustc-link-arg-tests 只作用于 tests/ 目录的集成测试目标，cargo test
             // --lib 的测试二进制拿不到该参数，会因 comctl32 v5 缺少
             // TaskDialogIndirect 导出而无法启动（STATUS_ENTRYPOINT_NOT_FOUND）。
-            // 因此改用作用于全部链接单元的 rustc-link-arg：主程序 bin 同时带有
-            // tauri 内嵌的同内容 manifest（同样声明 Common-Controls v6），加载器
-            // 取其中之一即可。
+            // 因此改用作用于全部链接单元的 rustc-link-arg，bin 与测试二进制共用
+            // 这一份 manifest；tauri-build 已通过 new_without_app_manifest 跳过
+            // 自带 manifest，bin 的 .rsrc 里不会出现重复。
             println!("cargo:rustc-link-arg={}", object.display())
         }
         None => println!(
@@ -35,9 +48,9 @@ fn main() {
     }
 }
 
-// 用 windres 把 windows-app.manifest 编译成 COFF 对象供测试二进制内嵌，
-// 等价于 MSVC 的 /MANIFEST:EMBED：激活 Common Controls v6，让 rfd 的
-// TaskDialogIndirect 在测试进程中正常工作。
+// 用 windres 把 windows-app.manifest 编译成 COFF 对象，供 bin 与测试二进制
+// 内嵌：激活 Common Controls v6，让 rfd 的 TaskDialogIndirect 正常工作
+// （MinGW 下等价于 MSVC 的 /MANIFEST:EMBED）。
 fn compile_test_manifest_object() -> Option<std::path::PathBuf> {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").ok()? + "\\windows-app.manifest";
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").ok()?);
