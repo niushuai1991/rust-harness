@@ -541,6 +541,38 @@ impl ModelProvider for Recorded {
     }
 }
 
+struct WindowedRecorded {
+    window: u32,
+    answers: Mutex<VecDeque<ModelAnswer>>,
+    requests: Mutex<Vec<Vec<ModelMessage>>>,
+}
+#[async_trait]
+impl ModelProvider for WindowedRecorded {
+    fn context_window(&self) -> Option<u32> {
+        Some(self.window)
+    }
+
+    async fn complete(
+        &self,
+        messages: Vec<ModelMessage>,
+        _: Vec<ToolDefinition>,
+        _: CancellationToken,
+        _: DeltaSink,
+    ) -> AppResult<ModelAnswer> {
+        self.requests.lock().unwrap().push(messages);
+        let mut answer = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| AppError::new("FIXTURE", "unexpected extra request"))?;
+        if answer.usage.is_null() {
+            answer.usage = serde_json::json!({"prompt_tokens":0,"completion_tokens":0});
+        }
+        Ok(answer)
+    }
+}
+
 struct PartialUsageFailure;
 #[async_trait]
 impl ModelProvider for PartialUsageFailure {
@@ -3828,7 +3860,7 @@ async fn cancellation_with_complete_partial_usage_charges_before_stopping() {
 }
 
 #[tokio::test]
-async fn unknown_usage_stops_before_a_follow_up_model_call() {
+async fn unknown_usage_skips_accounting_but_the_turn_continues() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -3843,22 +3875,90 @@ async fn unknown_usage_stops_before_a_follow_up_model_call() {
         .await
         .unwrap();
     let provider = Arc::new(Recorded {
-        answers: Mutex::new(VecDeque::from([ModelAnswer {
-            content: "usage missing".into(),
-            usage: json!({"unknown_tokens":10}),
-            ..Default::default()
-        }])),
+        answers: Mutex::new(VecDeque::from([
+            ModelAnswer {
+                calls: vec![ToolCall {
+                    id: "todo-1".into(),
+                    name: "todo_write".into(),
+                    arguments: json!({"items":[{"content":"step","status":"pending","activeForm":"step"}]}),
+                }],
+                usage: json!({"unknown_tokens":10}),
+                ..Default::default()
+            },
+            ModelAnswer {
+                content: "usage missing".into(),
+                usage: json!({"prompt_tokens":2,"completion_tokens":3}),
+                ..Default::default()
+            },
+        ])),
         requests: Mutex::new(vec![]),
     });
 
-    let error = runtime
+    runtime
         .clone()
-        .run_session(session.id.clone(), "测试".into(), provider.clone())
+        .run_session(session.id.clone(), "turn".into(), provider.clone())
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(error.code, "TOKEN_USAGE_UNAVAILABLE");
-    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let budget = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "token.budget")
+        .unwrap();
+    assert_eq!(budget.data["usedTokens"], 5);
+    assert_eq!(budget.data["usageIncomplete"], true);
+    let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
+    assert_eq!(end.data["status"], "completed");
+}
+
+#[tokio::test]
+async fn unknown_usage_skips_the_auto_compaction_check_and_keeps_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "missing usage")
+        .await
+        .unwrap();
+    let provider = Arc::new(WindowedRecorded {
+        window: 100,
+        answers: Mutex::new(VecDeque::from([
+            ModelAnswer {
+                calls: vec![ToolCall {
+                    id: "todo-1".into(),
+                    name: "todo_write".into(),
+                    arguments: json!({"items":[{"content":"step","status":"pending","activeForm":"step"}]}),
+                }],
+                usage: json!({"unknown_tokens":10}),
+                ..Default::default()
+            },
+            ModelAnswer {
+                content: "usage missing".into(),
+                usage: json!({"prompt_tokens":2,"completion_tokens":3}),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "turn".into(), provider.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let end = events.iter().rev().find(|e| e.kind == "turn.end").unwrap();
+    assert_eq!(end.data["status"], "completed");
 }
 
 #[tokio::test]

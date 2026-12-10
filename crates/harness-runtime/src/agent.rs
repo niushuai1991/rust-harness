@@ -2706,7 +2706,6 @@ impl Runtime {
         let status = match snapshot.stopped {
             None => "active",
             Some(BudgetStop::LimitReached) => "exhausted",
-            Some(BudgetStop::UsageUnavailable) => "usageUnavailable",
         };
         let data = json!({
             "turnId": token_budget.turn_id(),
@@ -2729,18 +2728,18 @@ impl Runtime {
         usage: &Value,
     ) -> AppResult<BudgetSnapshot> {
         let _updates = token_budget.serialize_updates().await;
-        let (snapshot, usage_error) = match consumed_tokens(usage) {
-            Ok(tokens) => (token_budget.add_usage(tokens), None),
-            Err(error) => (token_budget.mark_usage_unavailable(), Some(error)),
+        let snapshot = match consumed_tokens(usage) {
+            Ok(tokens) => token_budget.add_usage(tokens),
+            Err(_) => {
+                // 模型未返回可识别用量时只跳过本次累计并标记不完整，回合继续运行。
+                token_budget.mark_usage_incomplete()
+            }
         };
         if snapshot.stopped.is_some() {
             token_budget.cancel_others(session);
         }
         self.publish_token_budget(session, token_budget, snapshot)
             .await?;
-        if let Some(error) = usage_error {
-            return Err(token_budget.error().unwrap_or(error));
-        }
         Ok(snapshot)
     }
     async fn record_unknown_token_usage(
@@ -6478,7 +6477,8 @@ pub(crate) fn last_input_tokens(events: &[SessionEvent]) -> AppResult<Option<u64
                 if usage.is_null() {
                     continue;
                 }
-                return total_input_tokens(usage).map(Some);
+                // 用量不可识别时无法估算上下文占用：跳过本次压缩估算，回合继续运行。
+                return Ok(total_input_tokens(usage).ok());
             }
             _ => {}
         }
