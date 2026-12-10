@@ -19,8 +19,9 @@
 - Chat Completions：`prompt_tokens - prompt_tokens_details.cached_tokens + completion_tokens`；缓存 token 大于 `prompt_tokens` 时用量无效。
 - Responses：`input_tokens - input_tokens_details.cached_tokens + output_tokens`；缓存 token 大于 `input_tokens` 时用量无效。
 - Anthropic：`input_tokens + cache_creation_input_tokens + output_tokens`；`cache_read_input_tokens` 是缓存命中，不计入。
-- 用量解析发生在模型响应成功后，即使模型返回的工具调用无效也不能绕过累计。HTTP 流在工具参数解析失败前已收到 usage 时，仍先记账再返回协议错误；若只有不完整用量，则以 `TOKEN_USAGE_UNAVAILABLE` 停止当前回合。
+- 用量解析发生在模型响应成功后，即使模型返回的工具调用无效也不能绕过累计。HTTP 流在工具参数解析失败前已收到 usage 时，仍先记账再返回协议错误；若用量不完整或不可识别，跳过该次累计并将共享预算标记为不完整，当前回合继续运行，不因此停止回合。
 - 已发出的请求未返回可识别用量时，立即将共享预算标记为不完整并持久化；子代理或自动压缩失败后，父任务继续也不得丢失该标记。
+- 请求前自动压缩的上下文占用估算依赖历史中最近一条成功响应的 usage；该用量不可识别或损坏时跳过本次压缩估算，不中断回合。
 
 ## 上限行为
 

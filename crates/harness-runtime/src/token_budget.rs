@@ -19,12 +19,7 @@ pub(crate) fn validate_limit(limit: u64) -> AppResult<u64> {
 }
 
 pub(crate) fn consumed_tokens(usage: &Value) -> AppResult<u64> {
-    let unavailable = || {
-        AppError::new(
-            "TOKEN_USAGE_UNAVAILABLE",
-            "模型未返回可识别的 token 用量，已停止本回合以避免绕过预算",
-        )
-    };
+    let unavailable = || AppError::new("TOKEN_USAGE_UNAVAILABLE", "模型未返回可识别的 token 用量");
     let record = usage.as_object().ok_or_else(unavailable)?;
     let count = |value: Option<&Value>| -> AppResult<Option<u64>> {
         value
@@ -109,7 +104,6 @@ pub(crate) fn total_input_tokens(usage: &Value) -> AppResult<u64> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BudgetStop {
     LimitReached,
-    UsageUnavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,23 +216,6 @@ impl TurnBudget {
         }
     }
 
-    pub(crate) fn mark_usage_unavailable(&self) -> BudgetSnapshot {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.stopped.is_none() {
-            state.stopped = Some(BudgetStop::UsageUnavailable);
-        }
-        state.usage_incomplete = true;
-        BudgetSnapshot {
-            used_tokens: state.used_tokens,
-            limit_tokens: self.limit_tokens,
-            stopped: state.stopped,
-            usage_incomplete: state.usage_incomplete,
-        }
-    }
-
     pub(crate) fn check_available(&self) -> AppResult<()> {
         match self.snapshot().stopped {
             Some(reason) => Err(Self::error_for(reason)),
@@ -285,10 +262,6 @@ impl TurnBudget {
             BudgetStop::LimitReached => AppError::new(
                 "TOKEN_BUDGET_EXCEEDED",
                 "本轮 Token 预算已耗尽，后续模型调用已停止",
-            ),
-            BudgetStop::UsageUnavailable => AppError::new(
-                "TOKEN_USAGE_UNAVAILABLE",
-                "模型未返回可识别的 token 用量，已停止本回合以避免绕过预算",
             ),
         }
     }
@@ -408,6 +381,15 @@ mod tests {
         budget.cancel_others("root");
         assert!(!root_cancel.is_cancelled());
         assert!(child_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn unavailable_usage_marks_incomplete_without_stopping() {
+        let budget = TurnBudget::new("root".into(), "turn".into(), 5);
+        let snapshot = budget.mark_usage_incomplete();
+        assert_eq!(snapshot.stopped, None);
+        assert!(snapshot.usage_incomplete);
+        assert!(budget.check_available().is_ok());
     }
 
     #[test]
