@@ -102,6 +102,7 @@ impl Runtime {
             id: new_id(),
             name: format!("plugin__{plugin}__command:{name}"),
             arguments: arguments.clone(),
+            unparsed_arguments: None,
         };
         self.append(
             session,

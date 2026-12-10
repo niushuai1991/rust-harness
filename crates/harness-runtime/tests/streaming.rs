@@ -101,3 +101,94 @@ fn trailing_garbage_on_done_marker_is_located() {
     assert_eq!(error.code, "MODEL_PROTOCOL");
     assert!(error.message.contains("数据帧 #2"), "{}", error.message);
 }
+
+#[test]
+fn malformed_chat_tool_arguments_are_marked_not_fatal() {
+    // 部分模型/网关会把工具参数流拼成非法 JSON；这属于单次调用失败，
+    // 不应判死整个回合——流正常收尾，坏参数带原始文本交给执行层处理。
+    let mut decoder = SseDecoder::default();
+    decoder
+        .push("data: {\"choices\":[{\"delta\":{\"content\":\"分析完成\"}}]}\n\n".as_bytes())
+        .unwrap();
+    decoder
+        .push(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n")
+        .unwrap();
+    decoder.push(b"data: [DONE]\n\n").unwrap();
+    let result = decoder.finish().unwrap();
+    assert_eq!(result.content, "分析完成");
+    let call = &result.calls[0];
+    assert_eq!(call.name, "read");
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.unparsed_arguments.as_deref(), Some("{\"path\":"));
+}
+
+#[test]
+fn empty_chat_tool_arguments_mean_no_parameters() {
+    let mut decoder = SseDecoder::default();
+    decoder
+        .push(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"list\",\"arguments\":\"\"}}]}}]}\n\n")
+        .unwrap();
+    decoder.push(b"data: [DONE]\n\n").unwrap();
+    let result = decoder.finish().unwrap();
+    assert_eq!(result.calls[0].arguments, serde_json::json!({}));
+    assert!(result.calls[0].unparsed_arguments.is_none());
+}
+
+#[test]
+fn object_chat_tool_arguments_are_taken_verbatim() {
+    // 某些聚合网关把 arguments 直接作为对象返回而不是字符串。
+    let mut decoder = SseDecoder::default();
+    decoder
+        .push(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":{\"path\":\"a.txt\"}}}]}}]}\n\n")
+        .unwrap();
+    decoder.push(b"data: [DONE]\n\n").unwrap();
+    let result = decoder.finish().unwrap();
+    assert_eq!(result.calls[0].arguments["path"], "a.txt");
+    assert!(result.calls[0].unparsed_arguments.is_none());
+}
+
+#[test]
+fn anthropic_malformed_input_json_is_marked_not_fatal() {
+    let route = ModelRoute {
+        provider_id: "p".into(),
+        api_mode: ApiMode::Anthropic,
+        model: "m".into(),
+        base_url: "https://example.invalid/api/anthropic".into(),
+    };
+    let mut decoder = SseDecoder::for_route(route);
+    decoder
+        .push(concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_1\",\"name\":\"read\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ).as_bytes())
+        .unwrap();
+    let result = decoder.finish().unwrap();
+    let call = &result.calls[0];
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.unparsed_arguments.as_deref(), Some("{\"path\":"));
+}
+
+#[test]
+fn responses_malformed_function_arguments_are_marked_not_fatal() {
+    let route = ModelRoute {
+        provider_id: "p".into(),
+        api_mode: ApiMode::Responses,
+        model: "m".into(),
+        base_url: "https://example.invalid/api/responses".into(),
+    };
+    let mut decoder = SseDecoder::for_route(route);
+    decoder
+        .push(concat!(
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}],\"usage\":{}}}\n\n",
+        ).as_bytes())
+        .unwrap();
+    let result = decoder.finish().unwrap();
+    let call = &result.calls[0];
+    assert_eq!(call.arguments, serde_json::json!({}));
+    assert_eq!(call.unparsed_arguments.as_deref(), Some("{\"path\":"));
+}

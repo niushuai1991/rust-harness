@@ -44,6 +44,7 @@ fn call(id: &str, name: &str, args: Value) -> ModelAnswer {
             id: id.into(),
             name: name.into(),
             arguments: args,
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }
@@ -112,6 +113,7 @@ impl ModelProvider for SharedBudgetProvider {
                     id: "spawn-budget-child".into(),
                     name: "agent_spawn".into(),
                     arguments: json!({"task":"预算子任务"}),
+                    unparsed_arguments: None,
                 }],
                 usage: json!({"prompt_tokens":2,"completion_tokens":0}),
                 ..Default::default()
@@ -209,6 +211,7 @@ impl ModelProvider for ChildWithoutUsageProvider {
                     id: "spawn-unknown".into(),
                     name: "agent_spawn".into(),
                     arguments: json!({"task":"无用量子任务"}),
+                    unparsed_arguments: None,
                 }],
                 usage: json!({"prompt_tokens":2,"completion_tokens":0}),
                 ..Default::default()

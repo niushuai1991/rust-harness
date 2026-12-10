@@ -55,6 +55,7 @@ fn call(id: &str, name: &str, mut args: Value) -> ModelAnswer {
             id: id.into(),
             name: name.into(),
             arguments: args,
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }

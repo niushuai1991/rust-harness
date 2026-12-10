@@ -77,6 +77,7 @@ fn shell_call(id: &str, command: &str) -> ModelAnswer {
             id: id.into(),
             name: "shell".into(),
             arguments: json!({"command": command}),
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }
@@ -237,6 +238,7 @@ async fn non_shell_tool_times_out_unknown() {
                     id: "c1".into(),
                     name: "probe".into(),
                     arguments: json!({}),
+                    unparsed_arguments: None,
                 }],
                 ..Default::default()
             },

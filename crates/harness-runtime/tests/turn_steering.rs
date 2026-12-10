@@ -280,6 +280,7 @@ impl ModelProvider for ToolModel {
                 id: "call".into(),
                 name: "gate".into(),
                 arguments: serde_json::json!({}),
+                unparsed_arguments: None,
             }]
         } else {
             vec![]

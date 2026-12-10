@@ -963,6 +963,7 @@ async fn session_model_can_discover_and_call_its_saved_mcp_tool() {
                         id: "call-1".into(),
                         name: tool.name.clone(),
                         arguments: json!({}),
+                        unparsed_arguments: None,
                     }],
                     usage,
                     ..Default::default()

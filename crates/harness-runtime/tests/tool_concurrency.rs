@@ -47,6 +47,7 @@ fn batch(calls: Vec<(&str, &str)>) -> ModelAnswer {
                 id: id.into(),
                 name: name.into(),
                 arguments: json!({}),
+                unparsed_arguments: None,
             })
             .collect(),
         ..Default::default()
@@ -388,16 +389,19 @@ async fn write_barrier_keeps_probes_serial() {
                         id: "c1".into(),
                         name: "probe_a".into(),
                         arguments: json!({}),
+                        unparsed_arguments: None,
                     },
                     ToolCall {
                         id: "c2".into(),
                         name: "write".into(),
                         arguments: json!({"path":"w.txt","content":"x"}),
+                        unparsed_arguments: None,
                     },
                     ToolCall {
                         id: "c3".into(),
                         name: "probe_b".into(),
                         arguments: json!({}),
+                        unparsed_arguments: None,
                     },
                 ],
                 ..Default::default()
@@ -538,11 +542,13 @@ async fn concurrent_reads_then_edit_passes_read_before_edit() {
                         id: "c1".into(),
                         name: "read".into(),
                         arguments: json!({"path":"a.txt"}),
+                        unparsed_arguments: None,
                     },
                     ToolCall {
                         id: "c2".into(),
                         name: "read".into(),
                         arguments: json!({"path":"b.txt"}),
+                        unparsed_arguments: None,
                     },
                 ],
                 ..Default::default()
@@ -552,6 +558,7 @@ async fn concurrent_reads_then_edit_passes_read_before_edit() {
                     id: "c3".into(),
                     name: "edit".into(),
                     arguments: json!({"path":"a.txt","oldText":"hello","newText":"hi"}),
+                    unparsed_arguments: None,
                 }],
                 ..Default::default()
             },
