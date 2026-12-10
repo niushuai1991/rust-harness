@@ -175,7 +175,7 @@ async fn malformed_tool_arguments_still_report_completed_usage() {
     };
     let observed = Arc::new(Mutex::new(None));
     let observed_by_sink = observed.clone();
-    let error = provider
+    let answer = provider
         .complete_with_partial_usage(
             vec![],
             vec![],
@@ -184,19 +184,25 @@ async fn malformed_tool_arguments_still_report_completed_usage() {
             Arc::new(move |usage| *observed_by_sink.lock().unwrap() = Some(usage)),
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(error.code, "MODEL_PROTOCOL");
+    // 坏参数降级为带标记的空对象调用，回合不再失败；usage 经正常完成路径上报。
+    assert_eq!(answer.calls[0].arguments, json!({}));
+    assert_eq!(answer.calls[0].unparsed_arguments.as_deref(), Some("{"));
     assert_eq!(
-        observed.lock().unwrap().as_ref().unwrap(),
-        &json!({"prompt_tokens":4,"completion_tokens":1})
+        answer.usage,
+        json!({"prompt_tokens":4,"completion_tokens":1})
+    );
+    assert!(
+        observed.lock().unwrap().is_none(),
+        "无错误时不应走部分用量回调"
     );
     let _request = requests.recv().await.unwrap();
     server.await.unwrap();
 }
 
 #[tokio::test]
-async fn responses_eof_frame_usage_survives_tool_argument_decode_error() {
+async fn responses_eof_frame_usage_survives_malformed_tool_arguments() {
     let terminal = json!({
         "type":"response.completed",
         "response":{
@@ -218,7 +224,7 @@ async fn responses_eof_frame_usage_survives_tool_argument_decode_error() {
     };
     let observed = Arc::new(Mutex::new(None));
     let observed_by_sink = observed.clone();
-    let error = provider
+    let answer = provider
         .complete_with_partial_usage(
             vec![],
             vec![],
@@ -227,12 +233,14 @@ async fn responses_eof_frame_usage_survives_tool_argument_decode_error() {
             Arc::new(move |usage| *observed_by_sink.lock().unwrap() = Some(usage)),
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(error.code, "INCOMPLETE_STREAM");
-    assert_eq!(
-        observed.lock().unwrap().as_ref().unwrap(),
-        &json!({"input_tokens":4,"output_tokens":1})
+    assert_eq!(answer.calls[0].arguments, json!({}));
+    assert_eq!(answer.calls[0].unparsed_arguments.as_deref(), Some("{"));
+    assert_eq!(answer.usage, json!({"input_tokens":4,"output_tokens":1}));
+    assert!(
+        observed.lock().unwrap().is_none(),
+        "无错误时不应走部分用量回调"
     );
     let _request = requests.recv().await.unwrap();
     server.await.unwrap();

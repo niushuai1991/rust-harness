@@ -234,6 +234,12 @@ pub struct ToolCall {
     pub name: String,
     #[specta(type = JsonValue)]
     pub arguments: Value,
+    /// 模型返回的工具参数无法解析为 JSON 时的原始文本；arguments 固定为空对象。
+    /// 仅随内存中的调用对象传递：序列化与反序列化都不携带它，事件持久化、
+    /// 历史投影与模型请求看到的都是空对象参数；恢复场景由 schema 校验兜底。
+    #[serde(skip)]
+    #[specta(optional)]
+    pub unparsed_arguments: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

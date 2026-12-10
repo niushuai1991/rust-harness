@@ -5050,6 +5050,11 @@ impl Runtime {
                 .iter()
                 .find(|t| t.name == call.name)
                 .ok_or_else(|| AppError::new("TOOL_UNAVAILABLE", &call.name))?;
+            // 模型参数拼不成合法 JSON 时在执行前失败：工具不动副作用，
+            // 错误随结果回给模型，下一轮可自行修正；回合整体不受影响。
+            if let Some(raw) = call.unparsed_arguments.as_deref() {
+                return Err(unparsed_tool_arguments_error(&call.name, raw));
+            }
             let schema = jsonschema::validator_for(&definition.parameters).map_err(internal)?;
             if !schema.is_valid(&call.arguments) {
                 return Err(AppError::new("TOOL_ARGUMENTS", "工具参数不符合JSON Schema"));
@@ -5809,6 +5814,24 @@ struct PreparedCall {
     needs_approval: bool,
     force_approval: bool,
     failure: Option<AppError>,
+}
+/// 无法解析的工具参数在执行前生成的可恢复错误：预览模型实际发送的内容，
+/// 帮助其在下一轮修正后重试。
+fn unparsed_tool_arguments_error(tool: &str, raw: &str) -> AppError {
+    const PREVIEW_CHARS: usize = 200;
+    let total = raw.chars().count();
+    let preview: String = raw.chars().take(PREVIEW_CHARS).collect();
+    let range = if total > PREVIEW_CHARS {
+        format!("前 {PREVIEW_CHARS} 字符，共 {total} 字符")
+    } else {
+        format!("共 {total} 字符")
+    };
+    AppError::new(
+        "TOOL_ARGUMENTS",
+        format!(
+            "工具 {tool} 的参数无法解析为 JSON（{range}）：{preview}。常见原因：路径反斜杠未转义、控制字符未转义或输出被截断；请用合法 JSON 重新调用。"
+        ),
+    )
 }
 /// shell 前台转后台所需的最小元数据（input 移动进工具体前提取）。
 struct HandoffMeta {

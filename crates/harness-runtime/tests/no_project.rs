@@ -37,6 +37,7 @@ fn call_tool(id: &str, name: &str, args: Value) -> ModelAnswer {
             id: id.into(),
             name: name.into(),
             arguments: args,
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }

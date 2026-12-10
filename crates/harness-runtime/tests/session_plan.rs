@@ -133,6 +133,7 @@ async fn unattended_plan_exit_is_rejected_even_with_auto_approval() {
             id: "exit".into(),
             name: "plan_exit".into(),
             arguments: json!({"content":"proposal"}),
+            unparsed_arguments: None,
         }],
         usage: json!({"prompt_tokens":0,"completion_tokens":0}),
         ..Default::default()
@@ -178,11 +179,13 @@ async fn plan_exit_requires_explicit_selected_approval_and_rejects_switch_while_
                     id: format!("exit-{n}"),
                     name: "plan_exit".into(),
                     arguments: json!({"content":"proposal"}),
+                    unparsed_arguments: None,
                 },
                 ToolCall {
                     id: format!("write-{n}"),
                     name: "write".into(),
                     arguments: json!({"path":"approved.txt","content":"done"}),
+                    unparsed_arguments: None,
                 },
             ],
             usage: json!({"prompt_tokens":0,"completion_tokens":0}),
@@ -376,6 +379,7 @@ async fn plan_can_reenter_after_completed_normal_turn() {
                     id: "write-approved".into(),
                     name: "write".into(),
                     arguments: json!({"path":"approved.txt","content":"done"}),
+                    unparsed_arguments: None,
                 }],
                 usage: json!({"prompt_tokens":0,"completion_tokens":0}),
                 ..Default::default()
@@ -670,6 +674,7 @@ async fn plan_denies_unsafe_tools_but_allows_read_plan_write_and_research_spawn(
         id: id.into(),
         name: name.into(),
         arguments,
+        unparsed_arguments: None,
     })
     .collect();
     let provider = Arc::new(Provider(Mutex::new(Some(ModelAnswer {
@@ -756,6 +761,7 @@ async fn plan_mode_allows_readonly_shell_without_approval() {
         id: id.into(),
         name: name.into(),
         arguments,
+        unparsed_arguments: None,
     })
     .collect();
     let provider = Arc::new(Provider(Mutex::new(Some(ModelAnswer {
@@ -810,6 +816,7 @@ async fn plan_mode_denies_writing_shell_and_redirection() {
         id: id.into(),
         name: name.into(),
         arguments,
+        unparsed_arguments: None,
     })
     .collect();
     let provider = Arc::new(Provider(Mutex::new(Some(ModelAnswer {
@@ -860,6 +867,7 @@ async fn plan_mode_denies_shell_escalate_requests() {
         id: id.into(),
         name: name.into(),
         arguments,
+        unparsed_arguments: None,
     })
     .collect();
     let provider = Arc::new(Provider(Mutex::new(Some(ModelAnswer {
@@ -896,6 +904,7 @@ async fn plan_mode_shell_never_escalates_on_sandbox_denial() {
         id: id.into(),
         name: name.into(),
         arguments,
+        unparsed_arguments: None,
     })
     .collect();
     let provider = Arc::new(Provider(Mutex::new(Some(ModelAnswer {

@@ -42,6 +42,7 @@ fn call(id: &str, name: &str, args: Value) -> ModelAnswer {
             id: id.into(),
             name: name.into(),
             arguments: args,
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }
@@ -182,11 +183,13 @@ async fn never_policy_allows_readonly_shell_without_pending() {
                         id: "read".into(),
                         name: "shell".into(),
                         arguments: json!({"command": read}),
+                        unparsed_arguments: None,
                     },
                     ToolCall {
                         id: "write".into(),
                         name: "shell".into(),
                         arguments: json!({"command": write}),
+                        unparsed_arguments: None,
                     },
                 ],
                 ..Default::default()

@@ -637,6 +637,7 @@ fn call(id: &str, name: &str, args: Value) -> ModelAnswer {
             id: id.into(),
             name: name.into(),
             arguments: args,
+            unparsed_arguments: None,
         }],
         ..Default::default()
     }
@@ -1297,11 +1298,13 @@ async fn project_hook_added_during_parallel_preparation_blocks_prepared_reads() 
                     id: "read-a".into(),
                     name: "read".into(),
                     arguments: json!({"path":"a.txt"}),
+                    unparsed_arguments: None,
                 },
                 ToolCall {
                     id: "read-b".into(),
                     name: "read".into(),
                     arguments: json!({"path":"b.txt"}),
+                    unparsed_arguments: None,
                 },
             ],
             ..Default::default()
@@ -3658,6 +3661,7 @@ async fn token_budget_stops_the_turn_and_skips_the_returned_tool_batch() {
                 id: "todo-1".into(),
                 name: "todo_write".into(),
                 arguments: json!({"items":[]}),
+                unparsed_arguments: None,
             }],
             usage: json!({"prompt_tokens":4,"completion_tokens":1}),
             ..Default::default()
@@ -4052,6 +4056,7 @@ async fn duplicate_tool_ids_are_rejected_before_settling_assistant_history() {
         id: "same".into(),
         name: "list_files".into(),
         arguments: json!({}),
+        unparsed_arguments: None,
     };
     let model = Arc::new(Recorded {
         answers: Mutex::new(VecDeque::from([ModelAnswer {
@@ -5431,4 +5436,73 @@ async fn todo_write_persists_claude_code_style_items() {
         .find(|event| event.kind == "tool.result" && event.data["name"] == "todo_write")
         .expect("应有 todo_write 结果");
     assert_eq!(result.data["isError"], false);
+}
+
+#[tokio::test]
+async fn unparsed_tool_arguments_fail_the_call_without_executing() {
+    // 模型返回的工具参数拼不成合法 JSON 时：单次调用报错、工具不执行，
+    // 回合继续；原始文本只出现在错误结果里，历史投影仍是无害空对象。
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, harness_contracts::ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "tools")
+        .await
+        .unwrap();
+    let provider = Arc::new(Recorded {
+        answers: Mutex::new(VecDeque::from([
+            ModelAnswer {
+                calls: vec![ToolCall {
+                    id: "call_bad".into(),
+                    name: "read".into(),
+                    arguments: json!({}),
+                    unparsed_arguments: Some("{\"path\": ".into()),
+                }],
+                ..Default::default()
+            },
+            ModelAnswer {
+                content: "done".into(),
+                ..Default::default()
+            },
+        ])),
+        requests: Mutex::new(vec![]),
+    });
+
+    runtime
+        .clone()
+        .run_session(session.id.clone(), "解析失败参数".into(), provider.clone())
+        .await
+        .unwrap();
+
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let result = events
+        .iter()
+        .find(|event| event.kind == "tool.result")
+        .expect("应有工具结果");
+    assert_eq!(result.data["isError"], true);
+    assert_eq!(result.data["status"], "error");
+    let message = result.data["content"].as_str().unwrap();
+    assert!(message.contains("无法解析"), "{}", message);
+    assert!(message.contains("{\"path\": "), "{}", message);
+    // 事件与持久化只保留空对象参数，原始文本不进入 tool.call 事件。
+    let call = events
+        .iter()
+        .find(|event| event.kind == "tool.call")
+        .expect("应有工具调用");
+    assert_eq!(call.data["arguments"], json!({}));
+    assert!(call.data.get("unparsedArguments").is_none());
+    // 下一轮请求的历史投影：助手消息的工具参数是无害空对象。
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "回合应继续到第二次模型请求");
+    let assistant = requests[1]
+        .iter()
+        .find(|m| m.role == MessageRole::Assistant)
+        .expect("第二请求应含助手消息");
+    assert_eq!(assistant.tool_calls[0].arguments, json!({}));
 }

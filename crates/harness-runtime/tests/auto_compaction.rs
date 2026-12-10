@@ -64,6 +64,7 @@ fn threshold_call(id: &str, prompt: u64) -> ModelAnswer {
             id: id.into(),
             name: "todo_write".into(),
             arguments: json!({"items":[]}),
+            unparsed_arguments: None,
         }],
         usage: json!({"prompt_tokens":prompt,"completion_tokens":10}),
         ..Default::default()

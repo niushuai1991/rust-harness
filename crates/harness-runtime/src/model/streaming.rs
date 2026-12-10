@@ -21,8 +21,16 @@ fn stream_interrupted() -> AppError {
         "模型流中断（连接提前关闭，末尾数据不完整）",
     )
 }
-fn parse_json(text: &str) -> AppResult<Value> {
-    serde_json::from_str(text).map_err(|_| protocol_error("模型流不是完整 JSON"))
+/// 解析工具调用参数：空文本视为未提供参数；非法 JSON 不判死整个流，
+/// 返回空对象并保留原始文本，供工具执行层生成可恢复的错误结果。
+fn parse_tool_arguments(raw: &str) -> (Value, Option<String>) {
+    if raw.trim().is_empty() {
+        return (json!({}), None);
+    }
+    match serde_json::from_str(raw) {
+        Ok(value) => (value, None),
+        Err(_) => (json!({}), Some(raw.to_owned())),
+    }
 }
 
 /// 出错帧样本上限：保留前缀与尾部各一段，单条记录不超过 1280 字节。
@@ -147,6 +155,8 @@ pub struct SseDecoder {
     calls: BTreeMap<u64, (String, String, String)>,
     blocks: BTreeMap<u64, Value>,
     inputs: BTreeMap<u64, String>,
+    /// Anthropic 工具块收尾时参数 JSON 解析失败的原始文本，按块索引保存。
+    unparsed_inputs: BTreeMap<u64, String>,
     open_blocks: BTreeSet<u64>,
     stop_reason: Option<String>,
     finished: bool,
@@ -268,8 +278,11 @@ impl SseDecoder {
                 if let Some(name) = call["function"]["name"].as_str() {
                     slot.1.push_str(name);
                 }
-                if let Some(args) = call["function"]["arguments"].as_str() {
-                    slot.2.push_str(args);
+                match &call["function"]["arguments"] {
+                    Value::String(args) => slot.2.push_str(args),
+                    // 部分网关把 arguments 作为完整对象返回而不是字符串分片。
+                    Value::Object(_) => slot.2 = call["function"]["arguments"].to_string(),
+                    _ => {}
                 }
             }
         }
@@ -377,7 +390,11 @@ impl SseDecoder {
                         .blocks
                         .get_mut(&index)
                         .ok_or_else(|| protocol_error("工具块缺失"))?;
-                    block["input"] = parse_json(&input)?;
+                    let (value, unparsed) = parse_tool_arguments(&input);
+                    if let Some(raw) = unparsed {
+                        self.unparsed_inputs.insert(index, raw);
+                    }
+                    block["input"] = value;
                 }
             }
             "message_delta" => {
@@ -451,10 +468,12 @@ impl SseDecoder {
                     if id.is_empty() || name.is_empty() {
                         return Err(protocol_error("工具调用缺少标识或名称"));
                     }
+                    let (arguments, unparsed) = parse_tool_arguments(&args);
                     self.answer.calls.push(ToolCall {
                         id,
                         name,
-                        arguments: parse_json(&args)?,
+                        arguments,
+                        unparsed_arguments: unparsed,
                     });
                 }
             }
@@ -463,15 +482,22 @@ impl SseDecoder {
                 let mut reasoning = String::new();
                 for item in std::mem::take(&mut self.blocks).into_values() {
                     match item["type"].as_str().unwrap_or("") {
-                        "function_call" => self.answer.calls.push(ToolCall {
-                            id: required(&item, "call_id")?,
-                            name: required(&item, "name")?,
-                            arguments: parse_json(
-                                item["arguments"]
-                                    .as_str()
-                                    .ok_or_else(|| protocol_error("函数参数缺失"))?,
-                            )?,
-                        }),
+                        "function_call" => {
+                            let (arguments, unparsed) = match item["arguments"].as_str() {
+                                Some(raw) => parse_tool_arguments(raw),
+                                // 参数已是对象或缺失（null）时直接采用，交给工具层校验。
+                                None => {
+                                    let value = item["arguments"].clone();
+                                    (if value.is_null() { json!({}) } else { value }, None)
+                                }
+                            };
+                            self.answer.calls.push(ToolCall {
+                                id: required(&item, "call_id")?,
+                                name: required(&item, "name")?,
+                                arguments,
+                                unparsed_arguments: unparsed,
+                            });
+                        }
                         "message" => {
                             for part in item["content"].as_array().into_iter().flatten() {
                                 if part["type"] == "refusal" {
@@ -506,12 +532,13 @@ impl SseDecoder {
                 }
             }
             ApiMode::Anthropic => {
-                for block in std::mem::take(&mut self.blocks).into_values() {
+                for (index, block) in std::mem::take(&mut self.blocks) {
                     match block["type"].as_str().unwrap_or("") {
                         "tool_use" => self.answer.calls.push(ToolCall {
                             id: required(&block, "id")?,
                             name: required(&block, "name")?,
                             arguments: block["input"].clone(),
+                            unparsed_arguments: self.unparsed_inputs.remove(&index),
                         }),
                         "text" | "thinking" | "redacted_thinking" => {}
                         _ => return Err(protocol_error("Anthropic 返回了未请求的内容块类型")),
