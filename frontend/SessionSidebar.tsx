@@ -18,6 +18,28 @@ import { GROUP_LABELS, groupByProject, groupByTime, type ViewMode } from "./sess
 import { useSidePanel } from "./sidePanelStore";
 import type { SessionInfo, WorkspaceInfo } from "./types";
 
+// 会话行左端图标：运行中的会话把对话气泡换成八点轮转 loading，未运行的保持气泡图标。
+function SessionLeadIcon({
+  session,
+  running,
+  activeIds,
+}: {
+  session: SessionInfo;
+  running: Record<string, boolean>;
+  activeIds: Set<string>;
+}) {
+  if (running[session.id] || activeIds.has(session.id)) {
+    return (
+      <span className="live-spin" aria-label="运行中">
+        {Array.from({ length: 8 }, (_, dot) => (
+          <i key={dot} />
+        ))}
+      </span>
+    );
+  }
+  return <MessageSquare size={16} />;
+}
+
 type SidebarProps = {
   sidebarWidth: number;
   newSession: () => void;
@@ -147,7 +169,7 @@ export function SessionSidebar({
                       onMouseEnter={(event) => openSessionPop(s, event.currentTarget)}
                       onMouseLeave={scheduleSessionPopClose}
                     >
-                      <MessageSquare size={16} />
+                      <SessionLeadIcon session={s} running={running} activeIds={activeIds} />
                       <span className="session-lines">
                         <span className="session-l1">
                           <span className="session-title">{s.title}</span>
@@ -171,9 +193,6 @@ export function SessionSidebar({
                             <span>{projectName(s.workspaceId)}</span>
                           )}
                           {ws?.pinned && <Pin size={10} aria-hidden="true" />}
-                          {(running[s.id] || activeIds.has(s.id)) && (
-                            <i className="live-dot" aria-label="运行中" />
-                          )}
                         </span>
                       </span>
                     </button>
@@ -245,12 +264,9 @@ export function SessionSidebar({
                           onMouseEnter={(event) => openSessionPop(s, event.currentTarget)}
                           onMouseLeave={scheduleSessionPopClose}
                         >
-                          <MessageSquare size={16} />
+                          <SessionLeadIcon session={s} running={running} activeIds={activeIds} />
                           <span className="session-title">{s.title}</span>
                           {pendingAskIds.has(s.id) && <em className="ask-badge">待答复</em>}
-                          {(running[s.id] || activeIds.has(s.id)) && (
-                            <i className="live-dot" aria-label="运行中" />
-                          )}
                           <span
                             role="button"
                             tabIndex={0}
