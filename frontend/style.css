@@ -275,6 +275,62 @@ small,
   border-radius: 50%;
   flex-shrink: 0;
 }
+/* 会话列表运行中标记：行首八点轮转 loading，替换对话气泡图标；未运行会话保持气泡。 */
+.live-spin {
+  position: relative;
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.live-spin i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.5px;
+  height: 2.5px;
+  margin: -1.25px 0 0 -1.25px;
+  border-radius: 50%;
+  background: #739567;
+  transform: rotate(var(--a, 0deg)) translateY(-6px);
+  animation: live-orbit-fade 0.8s linear infinite;
+}
+.live-spin i:nth-child(2) {
+  --a: 45deg;
+  animation-delay: -0.1s;
+}
+.live-spin i:nth-child(3) {
+  --a: 90deg;
+  animation-delay: -0.2s;
+}
+.live-spin i:nth-child(4) {
+  --a: 135deg;
+  animation-delay: -0.3s;
+}
+.live-spin i:nth-child(5) {
+  --a: 180deg;
+  animation-delay: -0.4s;
+}
+.live-spin i:nth-child(6) {
+  --a: 225deg;
+  animation-delay: -0.5s;
+}
+.live-spin i:nth-child(7) {
+  --a: 270deg;
+  animation-delay: -0.6s;
+}
+.live-spin i:nth-child(8) {
+  --a: 315deg;
+  animation-delay: -0.7s;
+}
+@keyframes live-orbit-fade {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.12;
+  }
+}
 .count {
   margin-left: auto;
   background: var(--surface);

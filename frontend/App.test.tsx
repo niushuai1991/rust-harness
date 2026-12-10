@@ -5055,6 +5055,35 @@ describe("会话列表视图", () => {
       return [];
     });
   }
+  it("运行中会话行左侧图标换成八点轮转 loading 且不再显示绿点，未运行行保持气泡图标", async () => {
+    localStorage.clear();
+    installSessionMocks();
+    const base = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "session_active_list") return ["a"];
+      return base(name, args);
+    });
+    await renderOpenA();
+    const sessionList = screen.getByRole("navigation", { name: "会话列表" });
+    const runningRow = await waitFor(() => {
+      const row = within(sessionList).getByRole("button", { name: /会话 A/ });
+      expect(row.querySelector(".live-spin")).not.toBeNull();
+      return row;
+    });
+    expect(runningRow.querySelectorAll(".live-spin i")).toHaveLength(8);
+    expect(runningRow.querySelector(".live-dot")).toBeNull();
+    const idleRow = within(sessionList).getByRole("button", { name: /B 的会话/ });
+    expect(idleRow.querySelector(".live-spin")).toBeNull();
+    expect(idleRow.querySelector("svg")).not.toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "切换视图：项目 / 最近" }));
+    const projectRow = await waitFor(() => {
+      const rows = screen.getAllByRole("button", { name: /会话 A/ });
+      const row = rows.find((r) => r.querySelector(".live-spin"));
+      expect(row).toBeDefined();
+      return row!;
+    });
+    expect(projectRow.querySelectorAll(".live-spin i")).toHaveLength(8);
+  });
   it("「最近」视图按时间分组并展示跨工作区会话，switch 切到「项目」按工作区分组", async () => {
     localStorage.clear();
     installSessionMocks();
