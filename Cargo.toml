@@ -48,6 +48,15 @@ base64 = "0.22"
 crossterm = "0.29"
 unicode-width = "0.2"
 
+[profile.dev]
+# 控制 target 体积：workspace 成员的调试信息只保留行号，堆栈仍显示文件与行号；
+# 代价是调试器中无法查看局部变量和类型
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# 第三方依赖不生成调试信息，避免每个测试二进制的 PDB 膨胀
+debug = false
+
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
