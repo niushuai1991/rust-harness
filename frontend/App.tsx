@@ -1147,8 +1147,8 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
-    if (autoFollow.current && !document.hidden)
-      end.current?.scrollIntoView?.({ behavior: "smooth" });
+    // 自动跟随一律直接定位到最新内容：平滑动画在长会话里要滚很久，短距离增量跟随同样无需动画。
+    if (autoFollow.current && !document.hidden) end.current?.scrollIntoView?.({ block: "end" });
   }, [events, stream]);
   // 最小化期间跳过的滚动在还原时一次性归位：积压的平滑动画会集中回放卡住主线程。
   useEffect(() => {
