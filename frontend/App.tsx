@@ -1,3 +1,4 @@
+import { fileTokenUnderCursor, filterFiles, completeFile } from "./fileMentions";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -833,6 +834,43 @@ export default function App() {
         : null,
     [composerText, cursor, sessionId, drafting, sessionCreating],
   );
+  const fileToken = useMemo(
+    () =>
+      (sessionId || drafting) && !sessionCreating
+        ? fileTokenUnderCursor(composerText, cursor)
+        : null,
+    [composerText, cursor, sessionId, drafting, sessionCreating],
+  );
+  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
+  useEffect(() => {
+    if (!fileToken || !desktop() || (!sessionId && !draftWorkspaceId)) {
+      setMentionFiles([]);
+      return;
+    }
+    let alive = true;
+    setMentionFiles([]);
+    command<string[]>("workspace_mention_files", {
+      workspaceId: sessionId ? workspaceId : draftWorkspaceId,
+      sessionId: sessionId || null,
+      executionMode: draftExecMode,
+    })
+      .then((files) => {
+        if (alive) setMentionFiles(files);
+      })
+      .catch((err) => {
+        if (alive) setNotice(`文件列表加载失败：${errorText(err)}`);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [!!fileToken, sessionId, workspaceId, draftWorkspaceId, draftExecMode]);
+  const activeFile =
+    fileToken && fileToken.token !== dismissedToken
+      ? (() => {
+          const items = filterFiles(mentionFiles, fileToken.token.slice(1));
+          return items.length ? { tok: fileToken, items } : null;
+        })()
+      : null;
   const activeSkill =
     skillToken && skillToken.token !== dismissedToken
       ? (() => {
@@ -842,11 +880,11 @@ export default function App() {
       : null;
   useEffect(() => {
     setSlashIndex(0);
-  }, [slashToken, skillToken]);
+  }, [slashToken, skillToken, fileToken]);
   // 补全弹层滚动跟随：选中项或候选集变化时把选中项滚入可视区（容器 overflow:auto 不会自动跟随；jsdom 无实现，?. 跳过）。
   useEffect(() => {
     selectedOptionRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [slashIndex, activeSlash, activeSkill]);
+  }, [slashIndex, activeSlash, activeSkill, activeFile]);
   const taskCount = useMemo(() => {
     const open = new Set<string>();
     for (const e of events) {
@@ -1916,6 +1954,15 @@ export default function App() {
       textareaRef.current?.setSelectionRange(caret, caret);
     });
   }
+  function applyFileCompletion(path: string, tok: import("./fileMentions").FileToken) {
+    const result = completeFile(composerText, tok, path);
+    setComposerText(result.text);
+    setCursor(result.cursor);
+    setDismissedToken("");
+    requestAnimationFrame(() =>
+      textareaRef.current?.setSelectionRange(result.cursor, result.cursor),
+    );
+  }
   // /side（别名 /btw）：从当前会话派生侧聊——父会话历史仅供模型参考，侧聊在右侧抽屉从空白开始；
   // 带文字时作为侧聊首条消息发送。主会话不切换、不清附件与引用，侧聊挂在父会话名下。
   async function startSideConversation(firstText?: string) {
@@ -2768,6 +2815,8 @@ export default function App() {
             <ComposerInput
               {...{
                 activeSkill,
+                activeFile,
+                applyFileCompletion,
                 activeSlash,
                 slashIndex,
                 selectedOptionRef,

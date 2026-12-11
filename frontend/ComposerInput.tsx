@@ -1,8 +1,11 @@
+import type { FileToken } from "./fileMentions";
 import type { ClipboardEvent, RefObject } from "react";
 import type { SkillRow, SkillToken } from "./skills";
 import type { SlashSpec } from "./slashCommands";
 
 type ComposerInputProps = {
+  activeFile: { items: string[]; tok: FileToken } | null;
+  applyFileCompletion: (path: string, token: FileToken) => void;
   activeSkill: { items: SkillRow[]; tok: SkillToken } | null;
   activeSlash: { items: SlashSpec[]; token: string } | null;
   slashIndex: number;
@@ -26,6 +29,8 @@ type ComposerInputProps = {
 
 export function ComposerInput({
   activeSkill,
+  activeFile,
+  applyFileCompletion,
   activeSlash,
   slashIndex,
   selectedOptionRef,
@@ -47,6 +52,29 @@ export function ComposerInput({
 }: ComposerInputProps) {
   return (
     <>
+      {activeFile && (
+        <div className="slash-menu" role="listbox" aria-label="文件补全">
+          {activeFile.items.map((path, index) => {
+            const selected = index === Math.min(slashIndex, activeFile.items.length - 1);
+            return (
+              <button
+                type="button"
+                key={path}
+                role="option"
+                aria-selected={selected}
+                ref={selected ? selectedOptionRef : undefined}
+                className={selected ? "selected" : undefined}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyFileCompletion(path, activeFile.tok);
+                }}
+              >
+                <strong>{path}</strong>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {activeSkill && (
         <div className="slash-menu" role="listbox" aria-label="技能补全">
           {activeSkill.items.map((row, index) => {
@@ -103,9 +131,9 @@ export function ComposerInput({
           sessionCreating
             ? "正在准备会话…"
             : sessionId
-              ? "描述任务，或继续你的想法…（输入 / 唤出命令）"
+              ? "描述任务，或继续你的想法…（输入 / 唤出命令，@ 引用文件）"
               : drafting && draftWorkspaceId !== null
-                ? `描述任务，发送后将在 ${projectName(draftWorkspaceId)} 创建会话（输入 / 唤出命令）`
+                ? `描述任务，发送后将在 ${projectName(draftWorkspaceId)} 创建会话（输入 / 唤出命令，@ 引用文件）`
                 : "选择项目后开始协作"
         }
         value={composerText}
@@ -119,6 +147,29 @@ export function ComposerInput({
         onKeyDown={(e) => {
           const menu = activeSlash,
             menuSkill = activeSkill;
+          if (activeFile && !e.nativeEvent.isComposing) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const delta = e.key === "ArrowDown" ? 1 : -1;
+              setSlashIndex(
+                (slashIndex + delta + activeFile.items.length) % activeFile.items.length,
+              );
+              return;
+            }
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+              e.preventDefault();
+              applyFileCompletion(
+                activeFile.items[Math.min(slashIndex, activeFile.items.length - 1)],
+                activeFile.tok,
+              );
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDismissedToken(activeFile.tok.token);
+              return;
+            }
+          }
           if (menu) {
             if (e.key === "ArrowDown") {
               e.preventDefault();

@@ -666,6 +666,29 @@ pub async fn open_local_file(
         .map_err(error)
 }
 
+/// 输入框文件引用候选：已建会话使用实际执行根，草稿使用目标项目目录。
+#[tauri::command]
+#[specta::specta]
+pub async fn workspace_mention_files(
+    state: Backend<'_>,
+    workspace_id: String,
+    session_id: Option<String>,
+    execution_mode: Option<ExecutionMode>,
+) -> AppResult<Vec<String>> {
+    let root = if let Some(id) = session_id.filter(|s| !s.is_empty()) {
+        session_root(state.inner(), &id).await?
+    } else {
+        let info = state.workspaces.get(&workspace_id)?;
+        match execution_mode.unwrap_or(ExecutionMode::Direct) {
+            ExecutionMode::Replica => PathBuf::from(info.replica_path),
+            ExecutionMode::Direct | ExecutionMode::Worktree => PathBuf::from(info.source_path),
+        }
+    };
+    tokio::task::spawn_blocking(move || harness_platform::list_files(&root))
+        .await
+        .map_err(error)?
+}
+
 /// 右侧面板的文件预览（32KiB 截断 + 二进制占位）；带会话时相对路径按会话
 /// 执行根解析，直接模式与 worktree 模式下预览的是实际执行目录里的文件。
 #[tauri::command]
@@ -2164,6 +2187,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         workspace_diff,
         workspace_file_diff,
         workspace_file_preview,
+        workspace_mention_files,
         open_local_file,
         read_local_pdf,
         workspace_apply,
