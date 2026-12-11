@@ -142,7 +142,17 @@ function SessionLink({ href, children }: { href?: string; children?: ReactNode }
     </>
   );
 }
-function CodeBlock({ raw, children }: { raw: string; children?: ReactNode }) {
+/// 从围栏原文提取复制正文：去掉首行语言信息行与末行闭合围栏，正文原样保留
+/// （含引用与缩进前缀，避免误伤 shell 提示符、diff 标记等内容）。
+function fencedCodeBody(raw: string): string | null {
+  const open = /^```(?!`)[^`\r\n]*(?:\r\n|\r|\n)/.exec(raw);
+  if (!open) return null;
+  const rest = raw.slice(open[0].length);
+  const close = /(?:^|\r\n|\r|\n)[ \t]*(?:> ?)*```[ \t]*$/.exec(rest);
+  if (!close) return null;
+  return rest.slice(0, close.index);
+}
+function CodeBlock({ raw, body, children }: { raw: string; body: string; children?: ReactNode }) {
   const [state, setState] = useState<"idle" | "success" | "error">("idle");
   useEffect(() => {
     if (state === "idle") return;
@@ -151,7 +161,7 @@ function CodeBlock({ raw, children }: { raw: string; children?: ReactNode }) {
   }, [state]);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(raw);
+      await navigator.clipboard.writeText(body);
       setState("success");
     } catch {
       setState("error");
@@ -215,12 +225,13 @@ export const SessionMarkdown = memo(function SessionMarkdown({
         const start = node?.position?.start.offset,
           end = node?.position?.end.offset;
         const raw = start !== undefined && end !== undefined ? content.slice(start, end) : "";
-        if (
-          !/^```(?!`)[^`\r\n]*(?:\r\n|\r|\n)/.test(raw) ||
-          !/(?:^|\r|\n)[ \t]*(?:> ?)*```[ \t]*$/.test(raw)
-        )
-          return <pre>{children}</pre>;
-        return <CodeBlock raw={raw}>{children}</CodeBlock>;
+        const body = fencedCodeBody(raw);
+        if (body === null) return <pre>{children}</pre>;
+        return (
+          <CodeBlock raw={raw} body={body}>
+            {children}
+          </CodeBlock>
+        );
       },
     }),
     [content, sessionLinks],
