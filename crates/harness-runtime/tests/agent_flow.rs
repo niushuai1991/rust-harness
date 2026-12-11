@@ -3885,6 +3885,7 @@ async fn unknown_usage_skips_accounting_but_the_turn_continues() {
                     id: "todo-1".into(),
                     name: "todo_write".into(),
                     arguments: json!({"items":[{"content":"step","status":"pending","activeForm":"step"}]}),
+                    unparsed_arguments: None,
                 }],
                 usage: json!({"unknown_tokens":10}),
                 ..Default::default()
@@ -3940,6 +3941,7 @@ async fn unknown_usage_skips_the_auto_compaction_check_and_keeps_running() {
                     id: "todo-1".into(),
                     name: "todo_write".into(),
                     arguments: json!({"items":[{"content":"step","status":"pending","activeForm":"step"}]}),
+                    unparsed_arguments: None,
                 }],
                 usage: json!({"unknown_tokens":10}),
                 ..Default::default()
