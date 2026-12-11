@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileTokenUnderCursor, filterFiles, completeFile } from "./fileMentions";
+import { fileTokenUnderCursor, completeFile } from "./fileMentions";
 
 describe("文件引用", () => {
   it("只识别光标所在的 @ 文件查询", () => {
@@ -10,15 +10,6 @@ describe("文件引用", () => {
     });
     expect(fileTokenUnderCursor("mail a@b.com", 12)).toBeNull();
     expect(fileTokenUnderCursor("看 @src/ma 然后", 11)).toBeNull();
-  });
-  it("忽略大小写过滤路径并限制候选数量", () => {
-    expect(filterFiles(["src/Main.ts", "README.md"], "MAIN")).toEqual(["src/Main.ts"]);
-    expect(
-      filterFiles(
-        Array.from({ length: 30 }, (_, i) => `${i}.ts`),
-        "",
-      ),
-    ).toHaveLength(20);
   });
   it("保留文件名中的反引号", () => {
     expect(completeFile("@a", { token: "@a", start: 0, end: 2 }, "a`b.ts").text).toBe(

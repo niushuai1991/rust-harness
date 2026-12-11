@@ -1,11 +1,13 @@
 //! Host workspace and process isolation services.
 pub mod diffview;
+mod mentions;
 mod paths;
 mod pty;
 mod secrets;
 mod shell;
 pub mod text;
 mod workspace;
+pub use mentions::{MentionFileIndex, fuzzy_filter_files};
 pub use paths::{
     DATA_DIR_NAME, default_data_dir, home_dir, list_files, read_file, read_file_bounded,
     read_file_bounded_sized, read_file_with_bom, resolve_data_dir, resolve_path, write_file,

@@ -667,6 +667,8 @@ pub async fn open_local_file(
 }
 
 /// 输入框文件引用候选：已建会话使用实际执行根，草稿使用目标项目目录。
+/// 模糊匹配（fzf 式子序列评分）在后端完成，返回评分最高的前 20 条；
+/// 文件列表按执行根缓存，TTL 内连续按键查询免重扫。
 #[tauri::command]
 #[specta::specta]
 pub async fn workspace_mention_files(
@@ -674,6 +676,8 @@ pub async fn workspace_mention_files(
     workspace_id: String,
     session_id: Option<String>,
     execution_mode: Option<ExecutionMode>,
+    query: String,
+    mention_index: State<'_, Arc<harness_platform::MentionFileIndex>>,
 ) -> AppResult<Vec<String>> {
     let root = if let Some(id) = session_id.filter(|s| !s.is_empty()) {
         session_root(state.inner(), &id).await?
@@ -684,9 +688,13 @@ pub async fn workspace_mention_files(
             ExecutionMode::Direct | ExecutionMode::Worktree => PathBuf::from(info.source_path),
         }
     };
-    tokio::task::spawn_blocking(move || harness_platform::list_files(&root))
-        .await
-        .map_err(error)?
+    let index = mention_index.inner().clone();
+    tokio::task::spawn_blocking(move || -> AppResult<Vec<String>> {
+        let files = index.files(&root)?;
+        Ok(harness_platform::fuzzy_filter_files(&files, &query, 20))
+    })
+    .await
+    .map_err(error)?
 }
 
 /// 右侧面板的文件预览（32KiB 截断 + 二进制占位）；带会话时相对路径按会话

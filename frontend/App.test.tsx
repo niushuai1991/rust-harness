@@ -8068,11 +8068,30 @@ it("在会话中使用 @ 选择文件并发送相对路径", async () => {
   expect(await screen.findByRole("option", { name: "src/main.rs" })).toBeInTheDocument();
   expect(mocks.command).toHaveBeenCalledWith(
     "workspace_mention_files",
-    expect.objectContaining({ sessionId: "a", workspaceId: "w" }),
+    expect.objectContaining({ sessionId: "a", workspaceId: "w", query: "main" }),
   );
   fireEvent.keyDown(input, { key: "Enter" });
   expect(input.value).toBe("看看 `src/main.rs` ");
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() => expect(mocks.send).toHaveBeenCalled());
   expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(["a", "看看 `src/main.rs` "]);
+});
+
+it("@ 过滤词变化时携带新查询重新请求候选", async () => {
+  const original = mocks.command.getMockImplementation()!;
+  const queries: string[] = [];
+  mocks.command.mockImplementation(async (name: string, args: any) => {
+    if (name === "workspace_mention_files") {
+      queries.push(args.query);
+      return args.query === "ma" ? ["src/main.rs"] : ["src/main.rs", "src/mains.rs"];
+    }
+    return original(name, args);
+  });
+  await renderOpenA();
+  const input = screen.getByLabelText("消息") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "看看 @ma", selectionStart: 7 } });
+  await screen.findByRole("option", { name: "src/main.rs" });
+  fireEvent.change(input, { target: { value: "看看 @main.rs", selectionStart: 11 } });
+  await screen.findByRole("option", { name: "src/mains.rs" });
+  expect(queries).toEqual(["ma", "main.rs"]);
 });

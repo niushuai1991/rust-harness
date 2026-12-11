@@ -106,6 +106,10 @@ pub fn run() {
             }
         });
         app.manage(runtime);
+        // @ 文件引用候选的文件列表缓存：TTL 内按键查询免重扫（见 harness-platform mentions）。
+        app.manage(std::sync::Arc::new(
+            harness_platform::MentionFileIndex::new(),
+        ));
         desktop::setup(app)?;
         #[cfg(windows)]
         disable_webview2_browser_chrome(app.handle());
