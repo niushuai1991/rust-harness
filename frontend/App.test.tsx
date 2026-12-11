@@ -8056,6 +8056,80 @@ describe("隐藏窗口跳过平滑滚动", () => {
   });
 });
 
+describe("自动跟随直接定位", () => {
+  // jsdom 未实现 scrollIntoView：测试期间替换为 spy，结束后还原。
+  let scrollIntoView: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    scrollIntoView = vi.fn();
+    (Element.prototype as any).scrollIntoView = scrollIntoView;
+  });
+  afterEach(() => {
+    delete (Element.prototype as any).scrollIntoView;
+    vi.restoreAllMocks();
+  });
+  // jsdom 无布局：给滚动容器注入 scrollHeight/clientHeight 构造远/近距离场景。
+  const metrics = (conversation: HTMLElement, scrollHeight: number, clientHeight: number) => {
+    Object.defineProperty(conversation, "scrollHeight", {
+      configurable: true,
+      value: scrollHeight,
+    });
+    Object.defineProperty(conversation, "clientHeight", {
+      configurable: true,
+      value: clientHeight,
+    });
+  };
+  const restoreMetrics = (conversation: HTMLElement) => {
+    delete (conversation as unknown as Record<string, unknown>).scrollHeight;
+    delete (conversation as unknown as Record<string, unknown>).clientHeight;
+  };
+  it("距底部超过两屏时直接跳转，不做平滑动画", async () => {
+    await renderOpenA();
+    const conversation = screen.getByLabelText("聊天消息");
+    metrics(conversation, 12000, 400);
+    try {
+      scrollIntoView.mockClear();
+      await act(async () => {
+        useChat
+          .getState()
+          .receive({ type: "durable", event: event("e-a-2", "a", "2", "追加内容") });
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    } finally {
+      restoreMetrics(conversation);
+    }
+  });
+  it("距底部两屏以内同样直接跳转", async () => {
+    await renderOpenA();
+    const conversation = screen.getByLabelText("聊天消息");
+    metrics(conversation, 1200, 400);
+    try {
+      conversation.scrollTop = 500;
+      scrollIntoView.mockClear();
+      await act(async () => {
+        useChat
+          .getState()
+          .receive({ type: "durable", event: event("e-a-2", "a", "2", "追加内容") });
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    } finally {
+      restoreMetrics(conversation);
+    }
+  });
+  it("切换到长会话后定位最新内容直接跳转", async () => {
+    await renderOpenA();
+    const conversation = screen.getByLabelText("聊天消息");
+    metrics(conversation, 12000, 400);
+    try {
+      scrollIntoView.mockClear();
+      await openSidebarSession(/会话 B/);
+      await screen.findByText("内容 b");
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    } finally {
+      restoreMetrics(conversation);
+    }
+  });
+});
+
 it("在会话中使用 @ 选择文件并发送相对路径", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name: string, args: any) => {
