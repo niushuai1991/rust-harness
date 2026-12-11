@@ -1,4 +1,4 @@
-import { fileTokenUnderCursor, filterFiles, completeFile } from "./fileMentions";
+import { fileTokenUnderCursor, completeFile } from "./fileMentions";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -848,11 +848,13 @@ export default function App() {
       return;
     }
     let alive = true;
-    setMentionFiles([]);
+    // 查询变化时保留上一份候选直到新结果到达，避免连续按键时弹层闪烁；
+    // 过期响应由 cleanup 的 alive 标志丢弃，不会覆盖当前查询的结果。
     command<string[]>("workspace_mention_files", {
       workspaceId: sessionId ? workspaceId : draftWorkspaceId,
       sessionId: sessionId || null,
       executionMode: draftExecMode,
+      query: fileToken.token.slice(1),
     })
       .then((files) => {
         if (alive) setMentionFiles(files);
@@ -863,13 +865,10 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [!!fileToken, sessionId, workspaceId, draftWorkspaceId, draftExecMode]);
+  }, [!!fileToken, fileToken?.token, sessionId, workspaceId, draftWorkspaceId, draftExecMode]);
   const activeFile =
-    fileToken && fileToken.token !== dismissedToken
-      ? (() => {
-          const items = filterFiles(mentionFiles, fileToken.token.slice(1));
-          return items.length ? { tok: fileToken, items } : null;
-        })()
+    fileToken && fileToken.token !== dismissedToken && mentionFiles.length
+      ? { tok: fileToken, items: mentionFiles }
       : null;
   const activeSkill =
     skillToken && skillToken.token !== dismissedToken

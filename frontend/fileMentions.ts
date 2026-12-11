@@ -1,3 +1,5 @@
+// @ 文件引用：候选的模糊匹配与截断在后端 workspace_mention_files 完成，
+// 这里只负责光标所在 @ token 的识别与选中后的文本插入。
 export type FileToken = { token: string; start: number; end: number };
 
 export function fileTokenUnderCursor(text: string, cursor: number): FileToken | null {
@@ -6,11 +8,6 @@ export function fileTokenUnderCursor(text: string, cursor: number): FileToken | 
   const end = start + (match?.[0].length ?? 0);
   const token = text.slice(start, end);
   return cursor <= end && token.startsWith("@") ? { token, start, end } : null;
-}
-
-export function filterFiles(files: string[], query: string): string[] {
-  const q = query.toLowerCase();
-  return files.filter((path) => path.toLowerCase().includes(q)).slice(0, 20);
 }
 
 export function completeFile(text: string, token: FileToken, path: string) {
