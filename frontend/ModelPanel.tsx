@@ -827,7 +827,7 @@ export function ModelPanel({
                 {currentModels.map((m) => (
                   <div key={m.id} className={`model-row${draft?.id === m.id ? " selected" : ""}`}>
                     <button className="model-name" onClick={() => startEditModel(m)}>
-                      {m.name} · {m.model}
+                      {m.name}
                     </button>
                     <VisionBadge value={m.supportsVision} />
                     {!m.enabled && <em className="off-badge">已停用</em>}
