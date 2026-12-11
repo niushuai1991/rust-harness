@@ -8055,3 +8055,24 @@ describe("隐藏窗口跳过平滑滚动", () => {
     expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
   });
 });
+
+it("在会话中使用 @ 选择文件并发送相对路径", async () => {
+  const original = mocks.command.getMockImplementation()!;
+  mocks.command.mockImplementation(async (name: string, args: any) => {
+    if (name === "workspace_mention_files") return ["src/main.rs", "README.md"];
+    return original(name, args);
+  });
+  await renderOpenA();
+  const input = screen.getByLabelText("消息") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "看看 @main", selectionStart: 8 } });
+  expect(await screen.findByRole("option", { name: "src/main.rs" })).toBeInTheDocument();
+  expect(mocks.command).toHaveBeenCalledWith(
+    "workspace_mention_files",
+    expect.objectContaining({ sessionId: "a", workspaceId: "w" }),
+  );
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input.value).toBe("看看 `src/main.rs` ");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled());
+  expect(mocks.send.mock.calls[0].slice(0, 2)).toEqual(["a", "看看 `src/main.rs` "]);
+});
