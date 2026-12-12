@@ -1119,7 +1119,7 @@ impl Runtime {
             _ => None,
         };
         if let Ok(servers) = crate::file_plugins::active::active_mcp_configs(
-            &self.workspaces.data_dir(),
+            self.workspaces.data_dir(),
             root.as_deref(),
         ) {
             for config in servers {
@@ -3354,11 +3354,9 @@ impl Runtime {
     /// 解析用户消息中的 `$name` 提及：命中启用技能时 append `skill.loaded` 注入正文。
     /// 单个技能加载失败仅告警跳过，不阻塞回合。
     async fn load_skill_mentions(&self, session: &str, text: &str, root: &Path) -> AppResult<()> {
-        let plugin_roots = crate::file_plugins::active::active_skill_roots(
-            &self.workspaces.data_dir(),
-            Some(root),
-        )
-        .unwrap_or_default();
+        let plugin_roots =
+            crate::file_plugins::active::active_skill_roots(self.workspaces.data_dir(), Some(root))
+                .unwrap_or_default();
         let skills = self.skills.list_with(root, &plugin_roots).await?;
         let known: std::collections::BTreeSet<String> = skills
             .iter()
@@ -3410,11 +3408,9 @@ impl Runtime {
                 "kv".into(),
             ],
         );
-        let plugin_roots = crate::file_plugins::active::active_skill_roots(
-            &self.workspaces.data_dir(),
-            Some(root),
-        )
-        .unwrap_or_default();
+        let plugin_roots =
+            crate::file_plugins::active::active_skill_roots(self.workspaces.data_dir(), Some(root))
+                .unwrap_or_default();
         let skills_catalog = self.skills.catalog_with(root, &plugin_roots).await?;
         // 全局指令：数据目录下的 AGENTS.md（默认 ~/.RustHarness/AGENTS.md），缺失或空白静默跳过，
         // 32000 字符截断与项目级一致；每回合重算，修改后下一回合生效。读取用普通文件读取而非

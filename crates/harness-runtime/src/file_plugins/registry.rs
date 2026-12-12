@@ -108,8 +108,8 @@ impl InstalledRegistry {
             .as_object()
             .ok_or_else(|| err("登记文件必须是 JSON 对象"))?;
         let version = obj.get("version").and_then(|v| v.as_u64());
-        if let Some(v) = version {
-            if v > REGISTRY_VERSION as u64 {
+        if let Some(v) = version.filter(|v| *v > REGISTRY_VERSION as u64) {
+            {
                 return Err(err(format!(
                     "登记文件 version {v} 高于本程序可识别的 {REGISTRY_VERSION}，保持原样不迁移"
                 )));

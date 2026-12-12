@@ -69,10 +69,7 @@ pub fn active_plugins(
             continue;
         }
         let _ = mark_in_use(&version_dir);
-        let manifest = match read_cache_manifest(&version_dir) {
-            Ok(m) => m,
-            Err(e) => return Err(e),
-        };
+        let manifest = read_cache_manifest(&version_dir)?;
         let name = id.split('@').next().unwrap_or(id).to_string();
         out.push(ActivePlugin {
             id: id.clone(),
@@ -148,11 +145,7 @@ pub fn active_mcp_configs(
                     args: spec
                         .get("args")
                         .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(|s| subst(s)))
-                                .collect()
-                        })
+                        .map(|a| a.iter().filter_map(|v| v.as_str().map(subst)).collect())
                         .unwrap_or_default(),
                     cwd: None,
                     env: spec
@@ -244,8 +237,6 @@ mod tests {
     }
 
     fn enable(data_dir: &Path, id: &str) {
-        let mut reg = InstalledRegistry::default();
-        let _ = reg; // enabledPlugins 写在 settings.json
         std::fs::write(
             data_dir.join("settings.json"),
             format!(r#"{{"enabledPlugins": {{"{id}": true}}}}"#),

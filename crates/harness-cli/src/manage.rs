@@ -706,64 +706,6 @@ async fn current_default_preset(runtime: &Arc<Runtime>) -> AppResult<Option<Stri
         .and_then(|value| value.as_str().map(str::to_owned)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn model(id: &str) -> ModelConfig {
-        serde_json::from_value(json!({
-            "id": id, "name": id, "baseUrl": "http://x", "model": "m",
-            "credentialRef": "c", "providerId": "p",
-            "apiMode": "chatCompletions", "maxOutputTokens": 1024
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn default_model_must_exist_when_setting() {
-        let models = vec![model("a"), model("b")];
-        assert!(ensure_model_exists(&models, "a").is_ok());
-        let error = ensure_model_exists(&models, "missing").unwrap_err();
-        assert_eq!(error.code, "MODEL_NOT_FOUND");
-        assert!(error.message.contains("可用模型"), "错误应列出可用模型");
-    }
-
-    fn model_with_efforts(id: &str, efforts: &[&str]) -> ModelConfig {
-        let mut config = model(id);
-        config.efforts = efforts.iter().map(|value| value.to_string()).collect();
-        config
-    }
-
-    #[test]
-    fn normalize_effort_falls_back_to_highest_level() {
-        let config = model_with_efforts("m", &["low", "high", "max"]);
-        // 缺省与无效档位都回落最高档
-        assert_eq!(normalize_effort(&config, None).as_deref(), Some("max"));
-        assert_eq!(
-            normalize_effort(&config, Some("ultra".into())).as_deref(),
-            Some("max")
-        );
-        // 支持的档位原样保留
-        assert_eq!(
-            normalize_effort(&config, Some("low".into())).as_deref(),
-            Some("low")
-        );
-        // 无档位模型永远为 None
-        let bare = model_with_efforts("bare", &[]);
-        assert_eq!(normalize_effort(&bare, Some("high".into())), None);
-        assert_eq!(normalize_effort(&bare, None), None);
-    }
-
-    #[test]
-    fn enabled_id_list_skips_disabled_models() {
-        let mut disabled = model("off");
-        disabled.enabled = false;
-        let models = vec![model("on"), disabled];
-        assert_eq!(enabled_id_list(&models), "on");
-    }
-}
-
 // ===== File plugin management (docs/specs/plugin-system-reference.md) =====
 
 #[derive(Debug, clap::Args)]
@@ -973,5 +915,63 @@ pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn model(id: &str) -> ModelConfig {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "baseUrl": "http://x", "model": "m",
+            "credentialRef": "c", "providerId": "p",
+            "apiMode": "chatCompletions", "maxOutputTokens": 1024
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn default_model_must_exist_when_setting() {
+        let models = vec![model("a"), model("b")];
+        assert!(ensure_model_exists(&models, "a").is_ok());
+        let error = ensure_model_exists(&models, "missing").unwrap_err();
+        assert_eq!(error.code, "MODEL_NOT_FOUND");
+        assert!(error.message.contains("可用模型"), "错误应列出可用模型");
+    }
+
+    fn model_with_efforts(id: &str, efforts: &[&str]) -> ModelConfig {
+        let mut config = model(id);
+        config.efforts = efforts.iter().map(|value| value.to_string()).collect();
+        config
+    }
+
+    #[test]
+    fn normalize_effort_falls_back_to_highest_level() {
+        let config = model_with_efforts("m", &["low", "high", "max"]);
+        // 缺省与无效档位都回落最高档
+        assert_eq!(normalize_effort(&config, None).as_deref(), Some("max"));
+        assert_eq!(
+            normalize_effort(&config, Some("ultra".into())).as_deref(),
+            Some("max")
+        );
+        // 支持的档位原样保留
+        assert_eq!(
+            normalize_effort(&config, Some("low".into())).as_deref(),
+            Some("low")
+        );
+        // 无档位模型永远为 None
+        let bare = model_with_efforts("bare", &[]);
+        assert_eq!(normalize_effort(&bare, Some("high".into())), None);
+        assert_eq!(normalize_effort(&bare, None), None);
+    }
+
+    #[test]
+    fn enabled_id_list_skips_disabled_models() {
+        let mut disabled = model("off");
+        disabled.enabled = false;
+        let models = vec![model("on"), disabled];
+        assert_eq!(enabled_id_list(&models), "on");
     }
 }

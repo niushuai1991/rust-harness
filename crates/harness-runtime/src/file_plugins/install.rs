@@ -10,7 +10,10 @@ use super::registry::{
     InstalledEntry, InstalledRegistry, InstalledScope, MarketplaceRegistration, load_marketplaces,
 };
 use harness_contracts::{AppError, AppResult};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 pub const INSTALL_ERROR: &str = "FILE_PLUGIN_INSTALL";
 

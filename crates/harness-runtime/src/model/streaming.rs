@@ -433,6 +433,8 @@ impl SseDecoder {
     pub fn finish(self) -> AppResult<ModelAnswer> {
         self.finish_with_usage().map_err(|(error, _, _)| error)
     }
+    // 错误元组携带帧失败详情，尺寸是有意为之。
+    #[allow(clippy::result_large_err)]
     pub(crate) fn finish_with_usage(
         mut self,
     ) -> Result<ModelAnswer, (AppError, Value, Option<Box<FrameFailure>>)> {

@@ -635,41 +635,6 @@ async fn skill_rows(runtime: &Arc<Runtime>, workspace_id: &str) -> Vec<line_edit
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn help_text_lists_every_registered_command() {
-        let text = help_text();
-        for spec in SLASH_COMMANDS {
-            assert!(
-                text.contains(&spec.display()),
-                "帮助缺少 {}",
-                spec.display()
-            );
-            assert!(
-                text.contains(spec.description),
-                "帮助缺少描述：{}",
-                spec.description
-            );
-        }
-    }
-
-    #[test]
-    fn init_prompt_mentions_agents_md() {
-        assert!(INIT_PROMPT.contains("AGENTS.md"));
-    }
-
-    #[test]
-    fn goal_prompt_embeds_objective_and_tool_name() {
-        let prompt = slash_prompt(GOAL_PROMPT, "目标", "完成导出功能");
-        assert!(prompt.contains("goal_write"));
-        assert!(prompt.contains("完成导出功能"));
-        assert!(prompt.starts_with(GOAL_PROMPT));
-    }
-}
-
 /// 文件插件列表行（REPL `/plugins`）。
 async fn plugin_list_lines(runtime: &Arc<Runtime>, workspace: &str) -> AppResult<Vec<String>> {
     let data_dir = runtime.workspaces.data_dir().to_path_buf();
@@ -718,4 +683,39 @@ async fn try_plugin_command(
         &command.content,
         args,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_text_lists_every_registered_command() {
+        let text = help_text();
+        for spec in SLASH_COMMANDS {
+            assert!(
+                text.contains(&spec.display()),
+                "帮助缺少 {}",
+                spec.display()
+            );
+            assert!(
+                text.contains(spec.description),
+                "帮助缺少描述：{}",
+                spec.description
+            );
+        }
+    }
+
+    #[test]
+    fn init_prompt_mentions_agents_md() {
+        assert!(INIT_PROMPT.contains("AGENTS.md"));
+    }
+
+    #[test]
+    fn goal_prompt_embeds_objective_and_tool_name() {
+        let prompt = slash_prompt(GOAL_PROMPT, "目标", "完成导出功能");
+        assert!(prompt.contains("goal_write"));
+        assert!(prompt.contains("完成导出功能"));
+        assert!(prompt.starts_with(GOAL_PROMPT));
+    }
 }

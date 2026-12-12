@@ -51,9 +51,9 @@ fn git_url(source: &MarketplaceSource) -> Option<String> {
 
 /// 克隆仓库到 target；`checkout` 非 None 时不做浅克隆以便检出任意提交。
 pub(crate) fn clone_repo(url: &str, target: &Path, checkout: Option<&str>) -> AppResult<()> {
-    if checkout.is_some() {
+    if let Some(commit) = checkout {
         run_git(&["clone", url, &target.to_string_lossy()], None)?;
-        run_git(&["checkout", checkout.unwrap()], Some(target))?;
+        run_git(&["checkout", commit], Some(target))?;
     } else {
         run_git(
             &["clone", "--depth", "1", url, &target.to_string_lossy()],
