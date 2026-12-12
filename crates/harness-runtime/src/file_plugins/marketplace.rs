@@ -217,6 +217,35 @@ pub fn remove_marketplace(plugins_dir: &Path, name: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 解析市场来源描述：存在的本地目录 → Local；git 地址形态 → Git；
+/// `owner/repo`（不含冒号的路径对）→ Github。无法识别时报错。
+/// CLI `marketplace add` 与桌面添加市场共用。
+pub fn parse_market_source(source: &str) -> AppResult<MarketplaceSource> {
+    let path = std::path::Path::new(source);
+    if path.is_dir() {
+        return Ok(MarketplaceSource::Local {
+            path: path.to_path_buf(),
+        });
+    }
+    if source.ends_with(".git")
+        || source.starts_with("http://")
+        || source.starts_with("https://")
+        || source.starts_with("git@")
+    {
+        return Ok(MarketplaceSource::Git {
+            url: source.to_string(),
+        });
+    }
+    if !source.contains(':') && source.split('/').count() == 2 {
+        return Ok(MarketplaceSource::Github {
+            repo: source.to_string(),
+        });
+    }
+    Err(err(
+        "无法识别的市场来源：应为本地目录、git 地址或 owner/repo",
+    ))
+}
+
 /// 市场条目视图（桌面与 CLI 浏览市场用）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -579,5 +608,43 @@ mod tests {
                 "local:C:/plugins/dir-one"
             ]
         );
+    }
+
+    #[test]
+    fn parse_market_source_accepts_local_git_and_github_shapes() {
+        let dir = TempRoot::new();
+        std::fs::create_dir_all(dir.path().join(".plugin")).unwrap();
+        std::fs::write(
+            dir.path().join(".plugin").join("marketplace.json"),
+            r#"{"name":"local-dir"}"#,
+        )
+        .unwrap();
+        // 存在的本地目录 → Local
+        match parse_market_source(dir.path().to_string_lossy().as_ref()).unwrap() {
+            MarketplaceSource::Local { path } => assert_eq!(path, dir.path()),
+            other => panic!("目录应解析为 Local: {other:?}"),
+        }
+        // git URL 与 owner/repo 形态
+        assert_eq!(
+            parse_market_source("https://example.com/m.git").unwrap(),
+            MarketplaceSource::Git {
+                url: "https://example.com/m.git".into()
+            }
+        );
+        assert_eq!(
+            parse_market_source("git@github.com:org/repo.git").unwrap(),
+            MarketplaceSource::Git {
+                url: "git@github.com:org/repo.git".into()
+            }
+        );
+        assert_eq!(
+            parse_market_source("org/repo").unwrap(),
+            MarketplaceSource::Github {
+                repo: "org/repo".into()
+            }
+        );
+        // 无法识别的形态报错
+        let e = parse_market_source("not a source").unwrap_err();
+        assert!(e.message.contains("无法识别的市场来源"));
     }
 }

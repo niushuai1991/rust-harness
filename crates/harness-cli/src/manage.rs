@@ -748,31 +748,7 @@ pub enum PluginMarketCmd {
 fn parse_market_source(
     source: &str,
 ) -> AppResult<harness_runtime::file_plugins::registry::MarketplaceSource> {
-    use harness_runtime::file_plugins::registry::MarketplaceSource;
-    let path = std::path::Path::new(source);
-    if path.is_dir() {
-        return Ok(MarketplaceSource::Local {
-            path: path.to_path_buf(),
-        });
-    }
-    if source.ends_with(".git")
-        || source.starts_with("http://")
-        || source.starts_with("https://")
-        || source.starts_with("git@")
-    {
-        return Ok(MarketplaceSource::Git {
-            url: source.to_string(),
-        });
-    }
-    if !source.contains(':') && source.split('/').count() == 2 {
-        return Ok(MarketplaceSource::Github {
-            repo: source.to_string(),
-        });
-    }
-    Err(AppError::new(
-        "FILE_PLUGIN_MARKETPLACE",
-        "Unrecognized marketplace source: expected a local directory, git URL, or owner/repo",
-    ))
+    harness_runtime::file_plugins::marketplace::parse_market_source(source)
 }
 
 pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {

@@ -2314,7 +2314,18 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::plugin_commands::plugin_contributions,
         crate::plugin_commands::plugin_settings_save,
         crate::plugin_commands::plugin_command,
-        crate::plugin_commands::plugin_file_preview
+        crate::plugin_commands::plugin_file_preview,
+        crate::file_plugin_commands::file_plugin_list,
+        crate::file_plugin_commands::file_plugin_set_enabled,
+        crate::file_plugin_commands::file_plugin_install,
+        crate::file_plugin_commands::file_plugin_uninstall,
+        crate::file_plugin_commands::file_plugin_market_list,
+        crate::file_plugin_commands::file_plugin_market_add,
+        crate::file_plugin_commands::file_plugin_market_update,
+        crate::file_plugin_commands::file_plugin_market_remove,
+        crate::file_plugin_commands::file_plugin_market_entries,
+        crate::file_plugin_commands::file_plugin_commands,
+        crate::file_plugin_commands::file_plugin_expand
     ])
 }
 
