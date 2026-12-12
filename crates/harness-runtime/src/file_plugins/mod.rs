@@ -7,6 +7,7 @@ pub mod install;
 pub mod manifest;
 pub mod marketplace;
 pub mod registry;
+pub mod sweep;
 
 #[cfg(test)]
 pub(crate) mod test_fixtures;
