@@ -1087,8 +1087,7 @@ impl Runtime {
                 continue;
             };
             let valid = if let Ok(session) = self.store.session(session_id).await {
-                self.mcp_config
-                    .effective(Some(&session.workspace_id))
+                self.mcp_effective_with_plugins(Some(&session.workspace_id))
                     .await?
                     .contains(&binding)
             } else {
@@ -1105,6 +1104,36 @@ impl Runtime {
         Ok(())
     }
 
+    /// 有效 MCP 服务器（含启用插件提供的服务器，信任随安装授予）。
+    async fn mcp_effective_with_plugins(
+        &self,
+        workspace: Option<&str>,
+    ) -> AppResult<Vec<crate::mcp_config::EffectiveMcpConfig>> {
+        let mut list = self.mcp_config.effective(workspace).await?;
+        let root = match workspace {
+            Some(w) if !w.is_empty() => self
+                .workspaces
+                .get(w)
+                .ok()
+                .map(|info| std::path::PathBuf::from(info.replica_path)),
+            _ => None,
+        };
+        if let Ok(servers) = crate::file_plugins::active::active_mcp_configs(
+            &self.workspaces.data_dir(),
+            root.as_deref(),
+        ) {
+            for config in servers {
+                list.push(crate::mcp_config::EffectiveMcpConfig {
+                    scope: crate::mcp_config::McpScope::Global,
+                    config,
+                    trusted: true,
+                    trust_digest: None,
+                });
+            }
+        }
+        Ok(list)
+    }
+
     async fn ensure_session_mcp(
         &self,
         session_id: &str,
@@ -1112,7 +1141,7 @@ impl Runtime {
         cancel: &CancellationToken,
     ) -> AppResult<()> {
         use futures::StreamExt;
-        let servers = self.mcp_config.effective(Some(workspace)).await?;
+        let servers = self.mcp_effective_with_plugins(Some(workspace)).await?;
         let parent = self.parents.lock().unwrap().get(session_id).cloned();
         let mut jobs = futures::stream::iter(servers.into_iter().filter(|entry| entry.config.enabled))
             .map(|entry| {
@@ -1183,8 +1212,7 @@ impl Runtime {
         use harness_extensions::mcp::ServerConfig;
         let session = self.store.session(session_id).await?;
         let entry = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?
             .into_iter()
             .find(|entry| entry.config.id == id)
@@ -1210,8 +1238,7 @@ impl Runtime {
     pub async fn session_mcp_status(&self, session_id: &str) -> AppResult<Vec<Value>> {
         let session = self.store.session(session_id).await?;
         let configs = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?;
         let connections = self.mcp_connections().await;
         let statuses = self.mcp_startup_status.lock().unwrap().clone();
@@ -1341,8 +1368,7 @@ impl Runtime {
             let target = resolved_target(&entry.config, &mut missing);
             if matches!(entry.scope, McpScope::Project(_)) {
                 let current = self
-                    .mcp_config
-                    .effective(Some(&session.workspace_id))
+                    .mcp_effective_with_plugins(Some(&session.workspace_id))
                     .await?;
                 let digest = target.digest();
                 if !current.contains(entry)
@@ -1442,7 +1468,10 @@ impl Runtime {
         };
         let _publish = self.mcp_gate.lock().await;
         if let Some(entry) = &binding {
-            let current = match self.mcp_config.effective(Some(&session.workspace_id)).await {
+            let current = match self
+                .mcp_effective_with_plugins(Some(&session.workspace_id))
+                .await
+            {
                 Ok(current) => current,
                 Err(error) => {
                     let _ = self.mcp.disconnect(&internal_id).await;
@@ -1490,8 +1519,7 @@ impl Runtime {
         };
         let bindings = self.mcp_bound_configs.lock().unwrap().clone();
         let effective = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?;
         let prefixes: Vec<String> = ids
             .into_iter()
