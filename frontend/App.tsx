@@ -2005,6 +2005,31 @@ export default function App() {
   function openSideChat(childId: string, parentId: string) {
     useSidePanel.getState().openChat(childId, parentId);
   }
+  // 轮尾分叉：以按钮所在回合的结束序号为边界复制会话为新会话，成功后切换过去；原会话保留在列表里。
+  async function forkSession(sourceId: string, untilSeq: string) {
+    if (sessionCreating) {
+      setNotice("会话正在创建，请稍候再分叉。");
+      return;
+    }
+    try {
+      const forked = await command<SessionInfo>("session_fork", {
+        sessionId: sourceId,
+        untilSeq,
+      });
+      if (deletedSessionIds.current.has(forked.id)) return;
+      if (forked.workspaceId !== workspaceId) throw new Error("分叉出的会话不属于当前工作区。");
+      setSessions((old) => (old.some((s) => s.id === forked.id) ? old : [forked, ...old]));
+      setAllSessions((old) => upsertSession(old, forked));
+      syncSessionModel(forked);
+      setSessionId(forked.id);
+      setDrafting(false);
+      setDraftWorkspaceId(null);
+      setText("");
+      setNotice(`已分叉出新会话「${forked.title}」，原会话保留不变。`);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }
   async function executeSlash(spec: SlashSpec) {
     setComposerText("");
     setCursor(0);
@@ -2633,6 +2658,7 @@ export default function App() {
                 workspaceId={workspaceId}
                 onOpenSession={openSession}
                 onOpenSideChat={(id) => openSideChat(id, sessionId)}
+                onForkSession={forkSession}
                 activeIds={activeIds}
                 askAnswers={askAnswers}
               />

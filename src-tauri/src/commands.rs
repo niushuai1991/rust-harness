@@ -1121,10 +1121,11 @@ pub async fn session_fork(
     state: Backend<'_>,
     session_id: String,
     as_side: Option<bool>,
+    until_seq: Option<String>,
 ) -> AppResult<SessionInfo> {
     match as_side {
         Some(true) => state.fork_as_side(&session_id).await,
-        _ => state.fork(&session_id).await,
+        _ => state.fork(&session_id, until_seq.as_deref()).await,
     }
 }
 #[tauri::command]

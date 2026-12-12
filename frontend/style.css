@@ -5285,6 +5285,10 @@ button.run-session:hover {
   background: var(--surface);
   color: var(--text);
 }
+/* 轮尾分叉按钮：与复制按钮同行同形态，位于其右侧。 */
+.message-copy.message-fork {
+  margin-left: 6px;
+}
 
 .chat-body {
   flex: 1;

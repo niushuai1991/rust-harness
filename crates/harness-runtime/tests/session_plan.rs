@@ -282,7 +282,7 @@ async fn plan_toggle_rejects_busy_session_and_fork_preserves_mode() {
     );
     drop(boundary);
     runtime.session_plan_set(&session.id, true).await.unwrap();
-    let fork = runtime.fork(&session.id).await.unwrap();
+    let fork = runtime.fork(&session.id, None).await.unwrap();
     assert!(runtime.session_plan_get(&fork.id).await.unwrap());
     drop(runtime);
     let runtime = Runtime::open(data).await.unwrap();

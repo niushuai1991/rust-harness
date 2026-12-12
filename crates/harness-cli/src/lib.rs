@@ -167,7 +167,7 @@ pub async fn dispatch(runtime: Arc<Runtime>, method: &str, p: Value) -> AppResul
             if p["asSide"].as_bool().unwrap_or(false) {
                 json!(runtime.fork_as_side(session).await?)
             } else {
-                json!(runtime.fork(session).await?)
+                json!(runtime.fork(session, p["untilSeq"].as_str()).await?)
             }
         }
         "session.export" => json!(runtime.store.export(field(&p, "sessionId")?).await?),

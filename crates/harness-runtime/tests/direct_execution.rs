@@ -238,7 +238,7 @@ async fn fork_inherits_execution_position_and_creates_own_worktree() {
         .ensure_session_worktree(&workspace.id, &session.id)
         .unwrap();
 
-    let fork = runtime.fork(&session.id).await.unwrap();
+    let fork = runtime.fork(&session.id, None).await.unwrap();
     assert_eq!(fork.execution_mode, Some(ExecutionMode::Worktree));
     // fork 不在命令内写工作区记录；首次执行时懒建自己的 worktree。
     assert!(

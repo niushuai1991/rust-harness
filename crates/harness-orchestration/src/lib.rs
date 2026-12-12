@@ -1031,7 +1031,7 @@ impl ExternalTool for Tool {
                 if source_info.workspace_id != context.workspace_id {
                     return Err(AppError::new("AGENT_SCOPE", "子代理工作区不匹配"));
                 }
-                let fork = r.fork(source).await?;
+                let fork = r.fork(source, None).await?;
                 r.adopt_child(&context.session_id, &fork.id)?;
                 // 子代理继承发起会话的审批策略，避免策略在子代理处失效。
                 if let Some(policy) = r.approval_policy(&context.session_id) {
