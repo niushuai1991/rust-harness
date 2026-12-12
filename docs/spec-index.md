@@ -50,6 +50,7 @@
 | [网络代理](specs/network-proxy.md) | 模型与账号流量的全局三档代理设置（不使用代理/跟随系统/自定义），桌面「网络」分类与 CLI 同源。 |
 | [桌面端原生交互约定](specs/desktop-native-feel.md) | 桌面 WebView 的文本选择、光标、拖拽与拼写检查约定：界面文字默认不可选，内容白名单恢复可选。 |
 | [会话代码块语法高亮](specs/code-block-highlight.md) | 会话 Markdown 围栏代码块对 bash/xml/json/toml/yaml 做词法高亮，复制与回退行为不变。 |
+| [文件插件系统参考机制](specs/plugin-system-reference.md) | 市场分发、清单与约定目录、版本化缓存、启用策略、组件注入与成本模型的参考机制，供插件能力立项引用。 |
 
 
 ## 关联实现文档
