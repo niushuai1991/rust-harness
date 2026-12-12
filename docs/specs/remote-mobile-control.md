@@ -1,0 +1,152 @@
+# 手机远程控制（自有服务器中转）
+
+- 日期：2026-12-15
+- 状态：现行规范（一期实施中）
+- 范围：手机浏览器远程操作桌面端——中转服务、桌面桥接、前端复用与响应式改造、配对与安全边界。
+
+背景：桌面端已承载完整运行时（runtime、SQLite 事件源、广播事件通道），本设计引入手机浏览器作为第二个客户端，经用户自有服务器中转接入同一运行时。连接形态参考 zcode 的 Web 远控（桌面宿主 + 外部中转纯透传 + 手机 replayable），此处只在背景交代一次参考来源，正文均为本项目的落地方案。
+
+## 总体架构
+
+```text
+手机浏览器（同一前端构建，浏览器模式）
+  │  WSS
+  中转服务 harness-relay（用户自有服务器：鉴权配对、心跳、透传、静态托管）
+  │  WSS
+  桌面桥接 harness-remote（出站连接；命令回环 + 事件转发）
+  │
+  桌面 WebView（前端执行真实 Tauri 命令）+ Runtime（事件广播与 SQLite）
+```
+
+- 手机不运行独立 Host 或 Agent；桌面端仍是唯一执行者与事实来源。
+- 中转只负责配对鉴权、心跳与 `data` 帧透传，不解析业务负载，不落盘。
+- 手机与桌面使用同一份前端构建产物（`dist/`）：Tauri 环境走 IPC，浏览器环境走 WS。
+- 桌面前端同时保持原有交互不变；手机操作不改变桌面选中态。
+
+## 中转服务 harness-relay
+
+独立二进制（`crates/harness-relay`），部署在用户自有服务器，单进程、内存态。
+
+### HTTP 端点
+
+| 端点 | 行为 |
+|---|---|
+| `GET /ws` 升级 | WebSocket 接入，首帧 `hello` 决定角色与鉴权 |
+| `GET /*` | 静态托管前端构建产物 `--web-root`（默认 `./dist`）；非文件路径一律回退 `index.html`（SPA 路由，含 `/pair/<code>`） |
+
+`dist` 缺失时返回内建提示页；`/ws` 之外路径不做任何鉴权（静态资源公开）。
+
+### WS 帧（`harness-remote-protocol` crate 定义，serde JSON）
+
+| 帧 | 方向 | 字段 |
+|---|---|---|
+| `hello` | 端 → 中转 | `role`（`device`/`phone`）、`name`、`token?`、`pair?`、`version` |
+| `hello-ok` | 中转 → 端 | `token`（房间令牌，重连凭据）、`paired: bool`、`pair_code?`（等待配对时下发给桌面） |
+| `error` | 中转 → 端 | `code`（`PAIR_INVALID`/`PAIR_EXPIRED`/`ROOM_GONE`/`PHONE_BUSY`/`PROTOCOL`）、`message` |
+| `data` | 双向（房间内） | `payload`（不解析、原样透传） |
+| `peer-state` | 中转 → 另一端 | `peer`（上线/下线的对端角色）、`online`；桌面据此显示「手机已连接」，手机据此显示「电脑离线」 |
+| `ping`/`pong` | 双向 | 应用层心跳，45 秒无收到任一帧判定断开 |
+
+单帧上限 1 MiB；`data.payload` 内为业务帧（手机 ↔ 桌面）：
+
+| 帧 | 方向 | 字段 |
+|---|---|---|
+| `cmd` | 手机 → 桌面 | `id`、`name`（Tauri 命令名）、`params` |
+| `cmd-res` | 桌面 → 手机 | `id`、`ok`、`result?`、`error?`（`{code, message}`） |
+| `event` | 桌面 → 手机 | `live`（LiveEvent：durable/delta/status） |
+
+### 配对与房间
+
+1. 桌面连接：`hello{role:"device"}` 无 `token` 时，中转创建房间并生成 8 位配对码（5 分钟过期、一次性），回 `hello-ok{paired:false, pair_code, token}`——`token` 是房间令牌，桌面持久化到 KV；配对码由桌面渲染为二维码，内容为 `<server>/pair/<code>`。
+2. 手机扫码打开页面（浏览器模式）→ 连接 `hello{role:"phone", pair:<code>}` → 中转校验配对码、确认桌面在线后绑定，向双方回 `hello-ok{paired:true, token}`（手机收到新 token，覆盖 localStorage）；此后房间进入透传。
+3. 重连：任一端断开后携带 `token` 重新 `hello`，校验通过即回到房间继续透传；房间内手机连接存在时，第二个 `phone` 拒绝（`PHONE_BUSY`）。
+4. 回收：双方均离线超过 10 分钟房间删除；此后旧 `token` 报 `ROOM_GONE`，桌面自动回到等待配对态并刷新二维码，手机端提示重新扫码。
+5. 桌面在线期间手机可以反复断连重连（蜂窝网络切换、锁屏）；桌面断连时手机显示「电脑离线」并自动重试。
+
+### 部署
+
+- 进程参数：`--port`（默认 8787）、`--web-root`。
+- HTTPS/WSS 由部署方反向代理提供（Caddy/Nginx 最小配置写入 crate README）；中转本身只监听 HTTP。
+- 进程重启即房间全失（内存态），两端自动进入重配对流程；不做持久化。
+
+## 桌面桥接 harness-remote
+
+`crates/harness-remote`，不含 tauri 依赖（便于独立测试）；宿主注入三件事：KV 存储（`runtime.store`）、事件源（`runtime.subscribe()`）、命令执行回调。
+
+### 生命周期与状态机
+
+`disabled → connecting → waiting_pair（二维码有效）→ paired（透传中）→ reconnecting → …`
+
+- 配置存 KV：`remote.server_url`、`remote.enabled`、`remote.room_token`、`remote.device_name`。
+- `enabled` 时随应用启动自动连接；断线按 1s/2s/4s/…（上限 30s）指数退避重连；`ROOM_GONE` 清空本地 token 回到 `waiting_pair`。
+- 状态变化以 Tauri 事件 `remote-state` 推送前端（设置页徽标与二维码弹窗消费）。
+
+### 命令回环（零逻辑复制）
+
+手机 `cmd` 的执行路径：桥接 emit Tauri 事件 `remote-cmd-request`（含 `reqId/name/params`）→ 桌面前端监听并调用真实 `command(name, params)`（会话发送/继续类命令补哑 Channel）→ 结果经新命令 `remote_cmd_result(reqId, ok, result|error)` 回到桥接 → `cmd-res` 发给手机。
+
+- 优点：桌面能执行的命令手机全部可用，命令演化零维护成本；桌面前端未打开时命令报 `DESKTOP_FRONTEND_GONE`。
+- 边界：远程操作等同于桌面操作（含打开项目、读取会话内容）；授权锚点是用户主动扫码配对，命令级白名单留待二期。
+
+### 事件转发
+
+桥接订阅 `runtime.subscribe()`，把全部 `LiveEvent`（durable/delta/status）作为 `event` 帧转发手机，不做过滤与缓存；手机端按 `mergeEvents`（按事件 id 去重）与 delta `seen` 键去重，广播与回环通道的重复投递安全。
+
+桌面端补齐：`lib.rs` 常驻转发循环在现有 `session-steering-event`（durable）之外，将 Delta/Status 以新事件 `session-stream-event` 推给前端，使远程发起的回合在桌面也有流式增量显示；前端监听并入同一 `receive()`，重复安全。
+
+## 前端复用改造
+
+### 双通道 api.ts
+
+- `desktop()`（`isTauri()`）分流：桌面环境保持现有 `invoke` 路径不动；浏览器环境 `command()` 经 WS 发 `cmd` 帧（请求表 + 超时）。
+- `send`/`resume` 浏览器模式不构造 Tauri Channel，`onEvent` 由桌面回环侧补哑通道；事件一律经 `event` 帧流回。
+- 全局事件流：浏览器模式注册单一 WS 事件监听，路由到 `useChat.receive()`，并复用 `session-steering-event` 监听器的回合结束重载与自动化侧栏刷新逻辑（合并为一个共享处理器，桌面监听与手机事件流共用）。
+- WS 断开自动重连（指数退避）；页面回前台立即重连；连接期间 `command()` 请求排队，连接建立后发出。
+
+### 配对页与启动门
+
+- `main.tsx` 浏览器模式下先经启动门：路径匹配 `/pair/<code>` 用配对码连接；否则用 localStorage token 重连；`hello-ok` 后挂载 `<App/>`。
+- 未配对/`ROOM_GONE`/电脑离线时显示启动门页面（提示扫码与重试状态），不挂载 App。
+- 桌面模式跳过启动门，行为不变。
+
+### 桌面能力降级（浏览器模式）
+
+| 能力 | 行为 |
+|---|---|
+| 文件选择/保存对话框（附件导入、导出、文件链接） | 按钮隐藏或点击提示「桌面端可用」 |
+| 右侧「网页」面板（WebView2） | 隐藏入口 |
+| 窗口状态、托盘等宿主能力 | 不触碰（现有 `isTauri` 守卫已覆盖） |
+
+时间线渲染、Markdown/代码高亮、审批卡、提问卡、输入框、会话列表等直接复用现有组件，不做阉割。
+
+### 响应式改造
+
+- `≤700px`：侧栏改为覆盖式抽屉（topbar 汉堡按钮开关，路由点击后自动收起）；右侧面板改为全屏覆盖；输入框与顶栏压缩留白，触控目标不小于 36px。
+- `701–1100px`：沿用现有 1100px 断点（侧栏 225px）。
+- 桌面布局（>1100px）完全不变。
+
+### 设置页「手机连接」（仅桌面模式显示）
+
+- 服务器地址输入 + 启用开关 + 状态徽标（未启用/连接中/等待配对/已连接/重连中）。
+- 「生成配对二维码」：`waiting_pair` 态展示二维码（npm `qrcode` 生成 SVG）与链接文本、过期倒计时；重置按钮清空 KV token 重新配对。
+
+## 安全边界
+
+- 配对码：8 位、5 分钟、一次性；房间 token：32 字节随机十六进制，仅存两端本地（KV/localStorage）与中转内存。
+- 中转不解析、不落盘 `data.payload`；部署文档要求 HTTPS（反向代理终结 TLS）。
+- 手机端命令能力 = 桌面前端能力；Agent 副作用仍受权限模式约束，审批卡在两端同步出现，`approval_resolve` 先到先得（现有命令语义）。
+- 一期不做：命令白名单、端到端加密（中转只见密文）、多手机连接、操作审计。列入二期。
+
+## 一期范围与验收
+
+| 项 | 要求 |
+|---|---|
+| 配对 | 桌面扫码 → 手机浏览器进入会话界面；配对码过期/重放被拒 |
+| 浏览 | 会话列表、时间线（含 Markdown/代码块）、审批/提问卡与桌面一致 |
+| 操作 | 发送输入、审批裁决、提问回答、取消回合均生效且两端同步 |
+| 同步 | 手机刷新/断网恢复后自动重连并补齐事件；桌面选中态不被手机改变 |
+| 降级 | 浏览器模式下桌面专属入口隐藏，无控制台报错；桌面模式行为与现状完全一致 |
+| 测试 | 协议 serde 往返、中转配对/透传/回收、桥接状态机与 cmd 回环、api 双通道均有自动化测试 |
+| 验证 | `cargo fmt/clippy/test/build` 全绿（含桌面 crate），前端 `format:check`/`vitest` 通过 |
+
+二期预留：命令白名单与远程审计、端到端加密、多手机与设备管理面板、手机推送通知、`dist` 内嵌单二进制分发。
