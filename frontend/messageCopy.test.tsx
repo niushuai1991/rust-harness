@@ -125,8 +125,11 @@ describe("消息复制按钮", () => {
     fireEvent.click(button);
     await waitFor(() => expect(copy).toHaveBeenCalledWith("回复内容"));
     expect(screen.getByRole("button", { name: "复制消息" })).toBe(button);
+    // 按钮组（复制 + 右侧分叉）仍位于消息体末尾（左下角）。
     const body = button.closest(".message-body")!;
-    expect(body.lastElementChild).toBe(button);
+    const fork = body.querySelector(".message-fork")!;
+    expect(body.lastElementChild).toBe(fork);
+    expect(fork.previousElementSibling).toBe(button);
   });
   it("用户消息不渲染复制按钮，复制入口仅轮尾总结一处", async () => {
     const copy = installClipboard();

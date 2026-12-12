@@ -12,6 +12,7 @@ import {
   Download,
   FileCode,
   FilePlus,
+  GitFork,
   ListTodo,
   MessageSquare,
   NotepadText,
@@ -57,13 +58,15 @@ const TERMINAL_STATUS: { [status: string]: string } = {
 export function Markdown({ content }: { content: string }) {
   return <SessionMarkdown content={content} />;
 }
-// 总结复制按钮按需读取完整回合正文；失败时允许重试。
+// 总结复制按钮按需读取完整回合正文；失败时允许重试。children 渲染在复制按钮之后、错误提示之前。
 function MessageCopyButton({
   text,
   turn,
+  children,
 }: {
   text: string;
   turn?: { sessionId: string; startSeq: string; endSeq: string };
+  children?: ReactNode;
 }) {
   const [failure, setFailure] = useState(""),
     [busy, setBusy] = useState(false);
@@ -107,12 +110,53 @@ function MessageCopyButton({
       >
         <Copy size={13} />
       </button>
+      {children}
       {failure && (
         <span role="alert" className="inline-error">
           {failure}
         </span>
       )}
     </>
+  );
+}
+// 轮尾分叉按钮：以按钮所在回合的结束序号为边界复制会话，切换到新会话的编排由调用方完成。
+function MessageForkButton({
+  sessionId,
+  untilSeq,
+  onForkSession,
+}: {
+  sessionId: string;
+  untilSeq: string;
+  onForkSession: (sessionId: string, untilSeq: string) => unknown;
+}) {
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  async function fork() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onForkSession(sessionId, untilSeq);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+  return (
+    <button
+      type="button"
+      className="message-copy message-fork"
+      aria-label="分叉会话"
+      title="基于当前会话分叉新会话"
+      disabled={busy}
+      onClick={() => void fork()}
+    >
+      <GitFork size={13} />
+    </button>
   );
 }
 function durationText(start?: SessionEvent, end?: SessionEvent) {
@@ -181,10 +225,17 @@ type EventCardExtras = {
   workspaceId?: string;
   onOpenSession?: (id: string) => void;
   onOpenSideChat?: (id: string) => void;
+  onForkSession?: (sessionId: string, untilSeq: string) => unknown;
   activeIds?: Set<string>;
   askAnswers?: Record<string, { answer: string; source: string }>;
   steerStatuses?: Map<string, string>;
 };
+// 分叉边界序号：优先取回合元数据的结束序号，缺失时回退回合内最后一条 turn.end 事件。
+function forkBoundary(turn?: TimelineTurn, events?: SessionEvent[]) {
+  if (turn?.endSeq) return turn.endSeq;
+  const last = events?.at(-1);
+  return last?.kind === "turn.end" ? last.seq : undefined;
+}
 function SteeringTurn({
   events,
   turn,
@@ -288,6 +339,7 @@ function SteeringTurn({
           event={event}
           copyEnabled
           copyText={copyText}
+          forkSeq={forkBoundary(turn, events)}
           copyTurn={
             copyRange && turn?.endSeq
               ? { sessionId: event.sessionId, startSeq: turn.startSeq, endSeq: turn.endSeq }
@@ -350,6 +402,7 @@ function CompletedTurn({
           event={final}
           copyEnabled
           copyText={copyText}
+          forkSeq={forkBoundary(turn, events)}
           copyTurn={
             copyRange && turn?.endSeq
               ? { sessionId: final.sessionId, startSeq: turn.startSeq, endSeq: turn.endSeq }
@@ -933,6 +986,7 @@ export function EventCard({
   copyText,
   copyTurn,
   copyEnabled,
+  forkSeq,
   hideCopy,
   ...extras
 }: {
@@ -940,6 +994,7 @@ export function EventCard({
   copyText?: string;
   copyTurn?: { sessionId: string; startSeq: string; endSeq: string };
   copyEnabled?: boolean;
+  forkSeq?: string;
   hideCopy?: boolean;
 } & EventCardExtras) {
   const { kind, data } = event;
@@ -1057,7 +1112,15 @@ export function EventCard({
           {body}
           {!!data.error && <div className="inline-error">{printable(data.error)}</div>}
           {copyEnabled && hasBody && (
-            <MessageCopyButton text={copyText ?? content} turn={copyTurn} />
+            <MessageCopyButton text={copyText ?? content} turn={copyTurn}>
+              {forkSeq && extras.onForkSession && (
+                <MessageForkButton
+                  sessionId={event.sessionId}
+                  untilSeq={forkSeq}
+                  onForkSession={extras.onForkSession}
+                />
+              )}
+            </MessageCopyButton>
           )}
         </div>
       </article>

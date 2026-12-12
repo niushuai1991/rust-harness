@@ -5575,10 +5575,23 @@ impl Runtime {
         .await?;
         Ok(answer)
     }
-    pub async fn fork(&self, id: &str) -> AppResult<SessionInfo> {
+    pub async fn fork(&self, id: &str, until_seq: Option<&str>) -> AppResult<SessionInfo> {
         let _boundary = self.session_boundary(id).await;
         let original = self.store.session(id).await?;
-        let events = self.store.events(id, 0).await?;
+        let mut events = self.store.events(id, 0).await?;
+        if let Some(bound) = until_seq {
+            let bound = bound.parse::<i64>().map_err(|_| {
+                AppError::new("INVALID_ARGUMENT", format!("无效的分叉边界序号：{bound}"))
+            })?;
+            // 截至「该回合结束」分叉：丢弃边界之后的事件；序号异常的事件按不复制处理。
+            events.retain(|event| {
+                event
+                    .seq
+                    .parse::<i64>()
+                    .map(|seq| seq <= bound)
+                    .unwrap_or(false)
+            });
+        }
         self.replay_into_new_session(&original, events, format!("{} · 副本", original.title))
             .await
     }
