@@ -17,6 +17,9 @@ harness-runtime = { path = "crates/harness-runtime" }
 harness-extensions = { path = "crates/harness-extensions" }
 harness-orchestration = { path = "crates/harness-orchestration" }
 harness-browser = { path = "crates/harness-browser" }
+harness-remote-protocol = { path = "crates/harness-remote-protocol" }
+harness-relay = { path = "crates/harness-relay" }
+harness-remote = { path = "crates/harness-remote" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -47,6 +50,8 @@ tokio-tungstenite = "0.27"
 base64 = "0.22"
 crossterm = "0.29"
 unicode-width = "0.2"
+axum = { version = "0.8", default-features = false, features = ["http1", "ws", "tokio"] }
+rand = "0.9"
 
 [profile.dev]
 # 控制 target 体积：workspace 成员的调试信息只保留行号，堆栈仍显示文件与行号；
