@@ -58,6 +58,8 @@ enum Commands {
     Presets(manage::PresetsArgs),
     /// 技能管理
     Skills(manage::SkillsArgs),
+    /// 插件管理（文件插件）
+    Plugin(manage::PluginArgs),
     /// 审核项目 Hook 信任
     Hooks {
         #[command(subcommand)]
@@ -135,6 +137,7 @@ async fn run() -> AppResult<()> {
         Commands::Models(args) => manage::models(runtime, args).await,
         Commands::Presets(args) => manage::presets(runtime, args).await,
         Commands::Skills(args) => manage::skills(runtime, args).await,
+        Commands::Plugin(args) => manage::plugin(runtime, args).await,
         Commands::Hooks { action } => {
             match action {
                 HookAction::Review { session } => println!(

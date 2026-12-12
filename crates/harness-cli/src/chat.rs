@@ -140,6 +140,26 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<()> {
             json: false,
             color: ColorChoice::Auto,
         };
+        if trimmed == "/plugins" {
+            match plugin_list_lines(&runtime, &workspace_id).await {
+                Ok(lines) => {
+                    for line in lines {
+                        eprintln!("{line}");
+                    }
+                }
+                Err(error) => eprintln!("插件列表失败：{error}"),
+            }
+            continue;
+        }
+        if trimmed.starts_with('/')
+            && trimmed.contains(':')
+            && let Some(expanded) = try_plugin_command(&runtime, &workspace_id, trimmed).await
+        {
+            if let Err(error) = run::turn_once(runtime.clone(), context, expanded.as_str()).await {
+                eprintln!("回合发起失败：{error}");
+            }
+            continue;
+        }
         match parse_command(trimmed) {
             ChatCommand::Quit => break,
             ChatCommand::Help => eprintln!("{}", help_text()),
@@ -423,6 +443,7 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<()> {
                         let scope = match skill.scope {
                             harness_contracts::SkillScope::Project => "项目",
                             harness_contracts::SkillScope::User => "用户",
+                            harness_contracts::SkillScope::Plugin => "插件",
                         };
                         eprintln!(
                             "  ${}<TAB>补全	{}	{}	{}{}",
@@ -612,6 +633,56 @@ async fn skill_rows(runtime: &Arc<Runtime>, workspace_id: &str) -> Vec<line_edit
             description: skill.description.unwrap_or_default(),
         })
         .collect()
+}
+
+/// 文件插件列表行（REPL `/plugins`）。
+async fn plugin_list_lines(runtime: &Arc<Runtime>, workspace: &str) -> AppResult<Vec<String>> {
+    let data_dir = runtime.workspaces.data_dir().to_path_buf();
+    let plugins = harness_runtime::file_plugins::active::active_plugins(
+        &data_dir,
+        Some(std::path::Path::new(workspace)),
+    )?;
+    let mut out = vec![format!("启用的文件插件（{}）：", plugins.len())];
+    for plugin in &plugins {
+        let commands = harness_runtime::file_plugins::components::discover_commands(
+            &plugin.version_dir,
+            &plugin.manifest,
+            &plugin.name,
+        );
+        let names: Vec<String> = commands.iter().map(|c| c.full_name.clone()).collect();
+        out.push(format!(
+            "  {} — 技能/命令：{}",
+            plugin.id,
+            if names.is_empty() {
+                "（无）".to_string()
+            } else {
+                names.join(" ")
+            }
+        ));
+    }
+    Ok(out)
+}
+
+/// `/plugin:command args` 展开为提示词消息；未命中插件命令时返回 None。
+async fn try_plugin_command(
+    runtime: &Arc<Runtime>,
+    workspace: &str,
+    input: &str,
+) -> Option<String> {
+    let data_dir = runtime.workspaces.data_dir().to_path_buf();
+    let commands = harness_runtime::file_plugins::active::active_commands(
+        &data_dir,
+        Some(std::path::Path::new(workspace)),
+    )
+    .ok()?;
+    let mut parts = input[1..].splitn(2, char::is_whitespace);
+    let name = parts.next()?.trim_end();
+    let args = parts.next().unwrap_or("");
+    let command = commands.into_iter().find(|c| c.full_name == name)?;
+    Some(harness_runtime::file_plugins::components::expand_command(
+        &command.content,
+        args,
+    ))
 }
 
 #[cfg(test)]

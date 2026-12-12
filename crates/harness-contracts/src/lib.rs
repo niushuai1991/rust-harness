@@ -1232,6 +1232,9 @@ pub struct SkillInfo {
     /// 技能不可用的原因（name 非法等）；None 表示可用。
     #[serde(default)]
     pub broken_reason: Option<String>,
+    /// Plugin skill version dir (absolute, forward slashes); None otherwise.
+    #[serde(default)]
+    pub plugin_root: Option<String>,
 }
 
 /// 技能来源层：项目级（工作副本）与用户级（主目录 `~/.agents/skills/`）。
@@ -1240,6 +1243,7 @@ pub struct SkillInfo {
 pub enum SkillScope {
     Project,
     User,
+    Plugin,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

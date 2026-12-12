@@ -472,6 +472,13 @@ impl Runtime {
         let workspaces = WorkspaceManager::new(data_dir.clone())?;
         let plugins = Arc::new(PluginManager::new(data_dir.join("plugins"))?);
         plugins.set_host_policy(Arc::new(ReplicaHost));
+        // 启动时清扫一次插件缓存孤儿（无存活占用且超 30 天）。
+        {
+            let plugins_dir = data_dir.join("plugins");
+            std::thread::spawn(move || {
+                let _ = crate::file_plugins::sweep::sweep_cache_root(&plugins_dir);
+            });
+        }
         let (events, _) = broadcast::channel(4096);
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
         let mut parents: HashMap<String, String> = HashMap::new();
@@ -1080,8 +1087,7 @@ impl Runtime {
                 continue;
             };
             let valid = if let Ok(session) = self.store.session(session_id).await {
-                self.mcp_config
-                    .effective(Some(&session.workspace_id))
+                self.mcp_effective_with_plugins(Some(&session.workspace_id))
                     .await?
                     .contains(&binding)
             } else {
@@ -1098,6 +1104,36 @@ impl Runtime {
         Ok(())
     }
 
+    /// 有效 MCP 服务器（含启用插件提供的服务器，信任随安装授予）。
+    async fn mcp_effective_with_plugins(
+        &self,
+        workspace: Option<&str>,
+    ) -> AppResult<Vec<crate::mcp_config::EffectiveMcpConfig>> {
+        let mut list = self.mcp_config.effective(workspace).await?;
+        let root = match workspace {
+            Some(w) if !w.is_empty() => self
+                .workspaces
+                .get(w)
+                .ok()
+                .map(|info| std::path::PathBuf::from(info.replica_path)),
+            _ => None,
+        };
+        if let Ok(servers) = crate::file_plugins::active::active_mcp_configs(
+            self.workspaces.data_dir(),
+            root.as_deref(),
+        ) {
+            for config in servers {
+                list.push(crate::mcp_config::EffectiveMcpConfig {
+                    scope: crate::mcp_config::McpScope::Global,
+                    config,
+                    trusted: true,
+                    trust_digest: None,
+                });
+            }
+        }
+        Ok(list)
+    }
+
     async fn ensure_session_mcp(
         &self,
         session_id: &str,
@@ -1105,7 +1141,7 @@ impl Runtime {
         cancel: &CancellationToken,
     ) -> AppResult<()> {
         use futures::StreamExt;
-        let servers = self.mcp_config.effective(Some(workspace)).await?;
+        let servers = self.mcp_effective_with_plugins(Some(workspace)).await?;
         let parent = self.parents.lock().unwrap().get(session_id).cloned();
         let mut jobs = futures::stream::iter(servers.into_iter().filter(|entry| entry.config.enabled))
             .map(|entry| {
@@ -1176,8 +1212,7 @@ impl Runtime {
         use harness_extensions::mcp::ServerConfig;
         let session = self.store.session(session_id).await?;
         let entry = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?
             .into_iter()
             .find(|entry| entry.config.id == id)
@@ -1203,8 +1238,7 @@ impl Runtime {
     pub async fn session_mcp_status(&self, session_id: &str) -> AppResult<Vec<Value>> {
         let session = self.store.session(session_id).await?;
         let configs = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?;
         let connections = self.mcp_connections().await;
         let statuses = self.mcp_startup_status.lock().unwrap().clone();
@@ -1334,8 +1368,7 @@ impl Runtime {
             let target = resolved_target(&entry.config, &mut missing);
             if matches!(entry.scope, McpScope::Project(_)) {
                 let current = self
-                    .mcp_config
-                    .effective(Some(&session.workspace_id))
+                    .mcp_effective_with_plugins(Some(&session.workspace_id))
                     .await?;
                 let digest = target.digest();
                 if !current.contains(entry)
@@ -1435,7 +1468,10 @@ impl Runtime {
         };
         let _publish = self.mcp_gate.lock().await;
         if let Some(entry) = &binding {
-            let current = match self.mcp_config.effective(Some(&session.workspace_id)).await {
+            let current = match self
+                .mcp_effective_with_plugins(Some(&session.workspace_id))
+                .await
+            {
                 Ok(current) => current,
                 Err(error) => {
                     let _ = self.mcp.disconnect(&internal_id).await;
@@ -1483,8 +1519,7 @@ impl Runtime {
         };
         let bindings = self.mcp_bound_configs.lock().unwrap().clone();
         let effective = self
-            .mcp_config
-            .effective(Some(&session.workspace_id))
+            .mcp_effective_with_plugins(Some(&session.workspace_id))
             .await?;
         let prefixes: Vec<String> = ids
             .into_iter()
@@ -3319,14 +3354,17 @@ impl Runtime {
     /// 解析用户消息中的 `$name` 提及：命中启用技能时 append `skill.loaded` 注入正文。
     /// 单个技能加载失败仅告警跳过，不阻塞回合。
     async fn load_skill_mentions(&self, session: &str, text: &str, root: &Path) -> AppResult<()> {
-        let skills = self.skills.list(root).await?;
+        let plugin_roots =
+            crate::file_plugins::active::active_skill_roots(self.workspaces.data_dir(), Some(root))
+                .unwrap_or_default();
+        let skills = self.skills.list_with(root, &plugin_roots).await?;
         let known: std::collections::BTreeSet<String> = skills
             .iter()
             .filter(|s| s.enabled && s.broken_reason.is_none())
             .map(|s| s.name.clone())
             .collect();
         for name in crate::skills::extract_mentions(text, &known) {
-            match self.skills.resolve(root, &name).await {
+            match self.skills.resolve_with(root, &plugin_roots, &name).await {
                 Ok(Some(resolved)) => {
                     self.append(
                         session,
@@ -3370,7 +3408,10 @@ impl Runtime {
                 "kv".into(),
             ],
         );
-        let skills_catalog = self.skills.catalog(root).await?;
+        let plugin_roots =
+            crate::file_plugins::active::active_skill_roots(self.workspaces.data_dir(), Some(root))
+                .unwrap_or_default();
+        let skills_catalog = self.skills.catalog_with(root, &plugin_roots).await?;
         // 全局指令：数据目录下的 AGENTS.md（默认 ~/.RustHarness/AGENTS.md），缺失或空白静默跳过，
         // 32000 字符截断与项目级一致；每回合重算，修改后下一回合生效。读取用普通文件读取而非
         // 副本工作区的受控 read_file：全局文件是用户自有配置，允许符号链接（受控读取会拒绝
