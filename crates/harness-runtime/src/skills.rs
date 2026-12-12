@@ -69,8 +69,17 @@ impl SkillService {
 
     /// 全量目录：三源扫描 + 禁用标记；排序 project 主约定 > project 兜底 > user，同级按 name。
     pub async fn list(&self, root: &Path) -> AppResult<Vec<SkillInfo>> {
+        self.list_with(root, &[]).await
+    }
+
+    /// Same as `list` with extra plugin skill roots (each dir is one skill root).
+    pub async fn list_with(
+        &self,
+        root: &Path,
+        plugin_roots: &[PathBuf],
+    ) -> AppResult<Vec<SkillInfo>> {
         let disabled = self.disabled().await?;
-        Ok(discover_with_home(root, self.home.as_deref())
+        Ok(discover_all(root, self.home.as_deref(), plugin_roots)
             .into_iter()
             .map(|mut info| {
                 info.enabled = !disabled.contains(&info.path);
@@ -81,8 +90,13 @@ impl SkillService {
 
     /// 系统提示注入的 catalog 文本；无可用技能返回空串。
     pub async fn catalog(&self, root: &Path) -> AppResult<String> {
+        self.catalog_with(root, &[]).await
+    }
+
+    /// Same as `catalog` with extra plugin skill roots.
+    pub async fn catalog_with(&self, root: &Path, plugin_roots: &[PathBuf]) -> AppResult<String> {
         let disabled = self.disabled().await?;
-        let usable: Vec<SkillInfo> = discover_with_home(root, self.home.as_deref())
+        let usable: Vec<SkillInfo> = discover_all(root, self.home.as_deref(), plugin_roots)
             .into_iter()
             .filter(|s| !disabled.contains(&s.path) && s.broken_reason.is_none())
             .collect();
@@ -91,8 +105,18 @@ impl SkillService {
 
     /// 解析 `$name` 提及：按排序取第一同名可用技能；未命中返回 None。
     pub async fn resolve(&self, root: &Path, name: &str) -> AppResult<Option<ResolvedSkill>> {
+        self.resolve_with(root, &[], name).await
+    }
+
+    /// Same as `resolve` with extra plugin skill roots.
+    pub async fn resolve_with(
+        &self,
+        root: &Path,
+        plugin_roots: &[PathBuf],
+        name: &str,
+    ) -> AppResult<Option<ResolvedSkill>> {
         let disabled = self.disabled().await?;
-        let Some(info) = discover_with_home(root, self.home.as_deref())
+        let Some(info) = discover_all(root, self.home.as_deref(), plugin_roots)
             .into_iter()
             .find(|s| s.name == name && !disabled.contains(&s.path) && s.broken_reason.is_none())
         else {
@@ -107,6 +131,12 @@ impl SkillService {
             }
             SkillScope::Project => {
                 harness_platform::read_file_bounded(root, &info.path, MAX_SOURCE_BYTES)?
+            }
+            SkillScope::Plugin => {
+                let base = info.plugin_root.as_deref().map(Path::new).ok_or_else(|| {
+                    AppError::new("SKILL_CONFIG", "plugin skill missing plugin_root")
+                })?;
+                harness_platform::read_file_bounded(base, &info.path, MAX_SOURCE_BYTES)?
             }
         };
         Ok(Some(ResolvedSkill {
@@ -157,6 +187,7 @@ pub fn discover_with_home(root: &Path, home: Option<&Path>) -> Vec<SkillInfo> {
                 &relative,
                 SkillScope::Project,
                 relative.clone(),
+                None,
             ));
         }
     }
@@ -175,6 +206,7 @@ pub fn discover_with_home(root: &Path, home: Option<&Path>) -> Vec<SkillInfo> {
                     &relative,
                     SkillScope::User,
                     display,
+                    None,
                 ));
             }
         }
@@ -186,6 +218,7 @@ pub fn discover_with_home(root: &Path, home: Option<&Path>) -> Vec<SkillInfo> {
 /// 排序键：项目级主约定 < 项目级兜底 < 用户级，同级按 name、path。
 fn scope_key(info: &SkillInfo) -> (u8, &str, &str) {
     let rank = match info.scope {
+        SkillScope::Plugin => 3,
         SkillScope::User => 2,
         SkillScope::Project if info.path.starts_with(".agents/skills/") => 0,
         SkillScope::Project => 1,
@@ -194,7 +227,13 @@ fn scope_key(info: &SkillInfo) -> (u8, &str, &str) {
 }
 
 /// 组装目录行：读取 frontmatter，读取失败或 name 非法时 broken（fail-open，不阻塞其余技能）。
-fn build_skill(base: &Path, relative: &str, scope: SkillScope, display: String) -> SkillInfo {
+fn build_skill(
+    base: &Path,
+    relative: &str,
+    scope: SkillScope,
+    display: String,
+    plugin_root: Option<String>,
+) -> SkillInfo {
     let broken = |reason: String| SkillInfo {
         name: default_skill_name(relative),
         description: None,
@@ -202,6 +241,7 @@ fn build_skill(base: &Path, relative: &str, scope: SkillScope, display: String) 
         scope,
         enabled: true,
         broken_reason: Some(reason),
+        plugin_root: plugin_root.clone(),
     };
     let text = match harness_platform::read_file(base, relative) {
         Ok(text) => text,
@@ -223,6 +263,7 @@ fn build_skill(base: &Path, relative: &str, scope: SkillScope, display: String) 
         scope,
         enabled: true,
         broken_reason: None,
+        plugin_root,
     }
 }
 
@@ -378,8 +419,58 @@ fn is_skill_file(path: &str) -> bool {
         .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
 }
 
+pub fn discover_all(root: &Path, home: Option<&Path>, plugin_roots: &[PathBuf]) -> Vec<SkillInfo> {
+    let mut out = discover_with_home(root, home);
+    for plugin_root in plugin_roots {
+        if let Ok(files) = harness_platform::list_files(plugin_root) {
+            for relative in files
+                .into_iter()
+                .filter(|f| is_skill_file(f))
+                .take(MAX_SCAN_FILES)
+            {
+                let absolute = plugin_root.join(&relative);
+                let display = absolute.to_string_lossy().replace('\\', "/");
+                let origin = Some(plugin_root.to_string_lossy().replace('\\', "/"));
+                out.push(build_skill(
+                    plugin_root,
+                    &relative,
+                    SkillScope::Plugin,
+                    display,
+                    origin,
+                ));
+            }
+        }
+    }
+    out.sort_by(|a, b| scope_key(a).cmp(&scope_key(b)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discover_all_merges_plugin_roots_after_user() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let plugin_root = tempfile::tempdir().unwrap();
+        let skill_dir = plugin_root.path().join("plug-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: plug-skill\ndescription: from plugin\n---\nbody",
+        )
+        .unwrap();
+        let infos = super::discover_all(
+            root.path(),
+            Some(home.path()),
+            &[plugin_root.path().to_path_buf()],
+        );
+        let last = infos.last().unwrap();
+        assert_eq!(last.name, "plug-skill");
+        assert_eq!(last.scope, SkillScope::Plugin);
+        let expected = plugin_root.path().to_string_lossy().replace('\\', "/");
+        assert_eq!(last.plugin_root.as_deref(), Some(expected.as_str()));
+    }
+
     use super::*;
     use std::fs;
 
@@ -397,6 +488,7 @@ mod tests {
             scope,
             enabled: true,
             broken_reason: None,
+            plugin_root: None,
         }
     }
 
