@@ -33,6 +33,7 @@ import { LspPanel } from "./LspPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { WasmPluginsPanel } from "./WasmPluginsPanel";
 import { FilePluginsPanel } from "./FilePluginsPanel";
+import { RemotePanel } from "./RemotePanel";
 
 export type SettingsPanelId = "presets" | "skills";
 type SettingsSectionId =
@@ -47,6 +48,7 @@ type SettingsSectionId =
   | "lsp"
   | "hooks"
   | "plugins"
+  | "remote"
   | "about";
 
 export type SettingsCategoryId = Exclude<SettingsSectionId, "overview">;
@@ -151,6 +153,14 @@ const ITEMS: SettingsItem[] = [
     icon: Globe,
   },
   {
+    id: "remote",
+    title: "手机连接",
+    description: "配置自有中转服务器，手机浏览器扫码后操作同一套界面。",
+    summary: "默认停用 · 扫码配对",
+    group: "扩展与安全",
+    icon: Globe,
+  },
+  {
     id: "about",
     title: "关于",
     description: "查看版本号、构建时间与对应的提交记录。",
@@ -175,6 +185,8 @@ const INTRO: Record<SettingsCategoryId, string> = {
   network:
     "代理设置作用于模型请求、ChatGPT 账号登录、模型列表与额度查询；不使用代理时会忽略环境变量与系统代理。",
   archive: "归档后的会话不会出现在任务列表里，但仍保留在本机；在这里按项目查看并恢复。",
+  remote:
+    "手机浏览器经自有服务器中转接入桌面：扫码配对后可浏览会话、发送输入和处理审批，桌面端保持原样。",
   about: "查看当前安装的版本号、构建时间与对应的提交记录。",
 };
 
@@ -448,6 +460,7 @@ function SettingsCategory({
         item.id !== "memory" &&
         item.id !== "performance" &&
         item.id !== "network" &&
+        item.id !== "remote" &&
         item.id !== "models" &&
         item.id !== "mcp" &&
         item.id !== "lsp" &&
@@ -471,6 +484,7 @@ function SettingsCategory({
       {item.id === "memory" && <MemoryPanel workspaceId={workspaceId} />}
       {item.id === "performance" && <PerformancePanel />}
       {item.id === "network" && <NetworkPanel />}
+      {item.id === "remote" && <RemotePanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
       {item.id === "lsp" && <LspPanel workspaceId={workspaceId} />}
       {item.id === "hooks" && (

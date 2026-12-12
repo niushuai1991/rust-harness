@@ -5,6 +5,7 @@ import { useSidePanel } from "./sidePanelStore";
 const mocks = vi.hoisted(() => ({ command: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("./api", () => ({
   command: mocks.command,
+  desktop: () => true,
   errorText: (error: unknown) => String(error),
 }));
 vi.mock("./PlansPanel", () => ({
