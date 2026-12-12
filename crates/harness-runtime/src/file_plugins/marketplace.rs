@@ -4,7 +4,7 @@
 //! 不复制。同名市场已存在时拒绝，走 update 更新。
 
 use super::git_util::run_git;
-use super::manifest::MarketplaceManifest;
+use super::manifest::{MarketplaceManifest, PluginSource};
 use super::registry::{
     InstalledRegistry, MarketplaceRegistration, MarketplaceSource, load_marketplaces,
     save_marketplaces,
@@ -217,6 +217,77 @@ pub fn remove_marketplace(plugins_dir: &Path, name: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 市场条目视图（桌面与 CLI 浏览市场用）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplaceEntryInfo {
+    pub name: String,
+    pub description: Option<String>,
+    /// 人读来源标签：`market:<路径>` / `git:<url>[@sha]` / `local:<路径>`。
+    pub source_label: String,
+    /// true 时安装要求插件带 `.plugin/plugin.json`。
+    pub strict: bool,
+    /// 该插件（`<名>@<市场>`）是否已在安装登记中。
+    pub installed: bool,
+    /// 已安装时的版本（取首个登记条目）。
+    pub installed_version: Option<String>,
+}
+
+/// 浏览某市场的插件条目：解析市场清单并对照安装登记标记安装状态。
+pub fn marketplace_entries(
+    plugins_dir: &Path,
+    market: &str,
+) -> AppResult<Vec<MarketplaceEntryInfo>> {
+    let known = load_marketplaces(plugins_dir)?;
+    let reg = known
+        .get(market)
+        .ok_or_else(|| err(format!("未登记市场 {market}")))?;
+    let manifest = read_marketplace_manifest(&reg.install_location)?;
+    let installed = InstalledRegistry::load(plugins_dir)?.0;
+    let base = manifest
+        .metadata
+        .as_ref()
+        .and_then(|m| m.plugin_root.clone())
+        .unwrap_or_default();
+    Ok(manifest
+        .plugins
+        .iter()
+        .map(|entry| {
+            let source_label = match &entry.source {
+                PluginSource::Relative(p) => {
+                    if base.is_empty() {
+                        format!("market:{p}")
+                    } else {
+                        format!(
+                            "market:{}/{}",
+                            base.trim_end_matches('/'),
+                            p.trim_start_matches('/')
+                        )
+                    }
+                }
+                PluginSource::Git(g) => match &g.sha {
+                    Some(sha) => format!("git:{}@{sha}", g.url),
+                    None => format!("git:{}", g.url),
+                },
+                PluginSource::Local(l) => format!("local:{}", l.path),
+            };
+            let installed_version = installed
+                .plugins
+                .get(&format!("{}@{market}", entry.name))
+                .and_then(|entries| entries.first())
+                .map(|e| e.version.clone());
+            MarketplaceEntryInfo {
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                source_label,
+                strict: entry.strict,
+                installed: installed_version.is_some(),
+                installed_version,
+            }
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +493,91 @@ mod tests {
             load_marketplaces(pd.path())
                 .unwrap()
                 .contains_key("demo-market")
+        );
+    }
+
+    #[test]
+    fn marketplace_entries_lists_labels_and_installed_state() {
+        let pd = TempRoot::new();
+        let repo = TempRoot::new();
+        write_marketplace_tree(repo.path());
+        commit_all(repo.path(), "init");
+        add_marketplace(
+            pd.path(),
+            MarketplaceSource::Local {
+                path: repo.path().to_path_buf(),
+            },
+        )
+        .unwrap();
+        // pluginRoot 与 relative 路径拼接成完整来源标签
+        let rooted = TempRoot::new();
+        std::fs::create_dir_all(rooted.path().join(".plugin")).unwrap();
+        std::fs::write(
+            rooted.path().join(".plugin").join("marketplace.json"),
+            r#"{"name":"rooted-market","metadata":{"pluginRoot":"./pkg"},"plugins":[{"name":"inner","source":"inner-plugin"}]}"#,
+        )
+        .unwrap();
+        add_marketplace(
+            pd.path(),
+            MarketplaceSource::Local {
+                path: rooted.path().to_path_buf(),
+            },
+        )
+        .unwrap();
+
+        let entries = marketplace_entries(pd.path(), "demo-market").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "local-one");
+        assert_eq!(entries[0].description.as_deref(), Some("相对路径插件"));
+        assert_eq!(entries[0].source_label, "market:./plugins/local-one");
+        assert!(!entries[0].installed);
+        assert_eq!(entries[0].installed_version, None);
+        assert_eq!(entries[0].strict, false);
+
+        let rooted_entries = marketplace_entries(pd.path(), "rooted-market").unwrap();
+        assert_eq!(rooted_entries.len(), 1);
+        assert_eq!(rooted_entries[0].source_label, "market:./pkg/inner-plugin");
+
+        // 安装后条目标记已安装与版本
+        super::super::install::install_plugin(pd.path(), "local-one@demo-market").unwrap();
+        let entries = marketplace_entries(pd.path(), "demo-market").unwrap();
+        assert!(entries[0].installed);
+        assert_eq!(entries[0].installed_version.as_deref(), Some("1.0.0"));
+
+        let e = marketplace_entries(pd.path(), "nope").unwrap_err();
+        assert!(e.message.contains("未登记市场"));
+    }
+
+    #[test]
+    fn marketplace_entries_label_git_and_local_sources() {
+        let pd = TempRoot::new();
+        let market = TempRoot::new();
+        std::fs::create_dir_all(market.path().join(".plugin")).unwrap();
+        std::fs::write(
+            market.path().join(".plugin").join("marketplace.json"),
+            r#"{"name":"mixed-market","plugins":[
+                {"name":"git-one","source":{"source":"git","url":"https://example.com/x.git","sha":"abc123"}},
+                {"name":"hub-one","source":{"source":"github","repo":"org/repo"}},
+                {"name":"dir-one","source":{"source":"local","path":"C:/plugins/dir-one"}}
+            ]}"#,
+        )
+        .unwrap();
+        add_marketplace(
+            pd.path(),
+            MarketplaceSource::Local {
+                path: market.path().to_path_buf(),
+            },
+        )
+        .unwrap();
+        let entries = marketplace_entries(pd.path(), "mixed-market").unwrap();
+        let labels: Vec<&str> = entries.iter().map(|e| e.source_label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "git:https://example.com/x.git@abc123",
+                "git:https://github.com/org/repo.git",
+                "local:C:/plugins/dir-one"
+            ]
         );
     }
 }

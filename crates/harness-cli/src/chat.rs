@@ -636,12 +636,11 @@ async fn skill_rows(runtime: &Arc<Runtime>, workspace_id: &str) -> Vec<line_edit
 }
 
 /// 文件插件列表行（REPL `/plugins`）。
-async fn plugin_list_lines(runtime: &Arc<Runtime>, workspace: &str) -> AppResult<Vec<String>> {
+async fn plugin_list_lines(runtime: &Arc<Runtime>, workspace_id: &str) -> AppResult<Vec<String>> {
     let data_dir = runtime.workspaces.data_dir().to_path_buf();
-    let plugins = harness_runtime::file_plugins::active::active_plugins(
-        &data_dir,
-        Some(std::path::Path::new(workspace)),
-    )?;
+    let info = runtime.workspaces.get(workspace_id)?;
+    let replica = std::path::Path::new(&info.replica_path);
+    let plugins = harness_runtime::file_plugins::active::active_plugins(&data_dir, Some(replica))?;
     let mut out = vec![format!("启用的文件插件（{}）：", plugins.len())];
     for plugin in &plugins {
         let commands = harness_runtime::file_plugins::components::discover_commands(
@@ -664,25 +663,23 @@ async fn plugin_list_lines(runtime: &Arc<Runtime>, workspace: &str) -> AppResult
 }
 
 /// `/plugin:command args` 展开为提示词消息；未命中插件命令时返回 None。
+/// 执行根取会话工作区的副本路径（与回合流程的项目层启用表一致）。
 async fn try_plugin_command(
     runtime: &Arc<Runtime>,
-    workspace: &str,
+    workspace_id: &str,
     input: &str,
 ) -> Option<String> {
+    let Ok(info) = runtime.workspaces.get(workspace_id) else {
+        return None;
+    };
     let data_dir = runtime.workspaces.data_dir().to_path_buf();
-    let commands = harness_runtime::file_plugins::active::active_commands(
+    harness_runtime::file_plugins::active::expand_active_command(
         &data_dir,
-        Some(std::path::Path::new(workspace)),
+        Some(std::path::Path::new(&info.replica_path)),
+        input,
     )
-    .ok()?;
-    let mut parts = input[1..].splitn(2, char::is_whitespace);
-    let name = parts.next()?.trim_end();
-    let args = parts.next().unwrap_or("");
-    let command = commands.into_iter().find(|c| c.full_name == name)?;
-    Some(harness_runtime::file_plugins::components::expand_command(
-        &command.content,
-        args,
-    ))
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

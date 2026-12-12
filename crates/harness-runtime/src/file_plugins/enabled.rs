@@ -6,11 +6,16 @@
 
 use super::manifest::is_kebab_case;
 use super::registry::InstalledRegistry;
-use harness_contracts::AppResult;
+use harness_contracts::{AppError, AppResult};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const ENABLED_KEY: &str = "enabledPlugins";
+pub const ENABLED_ERROR: &str = "FILE_PLUGIN_ENABLED";
+
+fn err(msg: impl Into<String>) -> AppError {
+    AppError::new(ENABLED_ERROR, msg.into())
+}
 
 /// 键必须是 `<插件名>@<市场名>`，两段均 kebab-case。
 pub fn is_plugin_id(id: &str) -> bool {
@@ -75,6 +80,36 @@ pub fn effective_enabled_plugins(
     }
     missing.sort();
     Ok((enabled, missing))
+}
+
+/// 把用户层（数据目录 `settings.json`）的 `enabledPlugins` 中某插件置为指定
+/// 布尔；其他字段与既有键保留，文件缺失时创建。桌面启停与 CLI enable/disable
+/// 共用此写回语义。
+pub fn set_user_enabled_flag(data_dir: &Path, id: &str, enabled: bool) -> AppResult<()> {
+    if !is_plugin_id(id) {
+        return Err(err(format!("插件标识无效: {id}（应为 插件名@市场名）")));
+    }
+    let path = data_dir.join("settings.json");
+    let mut settings: serde_json::Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| err(format!("settings.json 不是有效 JSON: {e}")))?,
+        Err(_) => serde_json::json!({}),
+    };
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| err("settings.json 必须是 JSON 对象"))?;
+    let table = object
+        .entry(ENABLED_KEY)
+        .or_insert_with(|| serde_json::json!({}));
+    table
+        .as_object_mut()
+        .ok_or_else(|| err("enabledPlugins 必须是 JSON 对象"))?
+        .insert(id.to_string(), serde_json::Value::from(enabled));
+    let bytes = serde_json::to_vec_pretty(&settings)
+        .map_err(|e| err(format!("settings.json 序列化失败: {e}")))?;
+    std::fs::create_dir_all(data_dir).map_err(|e| err(format!("创建数据目录失败: {e}")))?;
+    std::fs::write(&path, bytes).map_err(|e| err(format!("写入 settings.json 失败: {e}")))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -163,6 +198,38 @@ mod tests {
         let (enabled, missing) = effective_enabled_plugins(data.path(), None, &registry).unwrap();
         assert!(enabled.is_empty(), "未安装项不进有效启用集");
         assert_eq!(missing, vec!["a@m".to_string()]);
+    }
+
+    #[test]
+    fn set_user_enabled_flag_creates_updates_and_preserves_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 文件缺失时创建并写入
+        set_user_enabled_flag(tmp.path(), "a@m", true).unwrap();
+        assert_eq!(
+            read_enabled_layer(&tmp.path().join("settings.json")),
+            json!({"a@m": true})
+        );
+        // 覆盖既有键，保留其他字段与键
+        std::fs::write(
+            tmp.path().join("settings.json"),
+            r#"{"cli":{"x":1},"enabledPlugins":{"a@m":true,"b@m":false}}"#,
+        )
+        .unwrap();
+        set_user_enabled_flag(tmp.path(), "a@m", false).unwrap();
+        let value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.path().join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["enabledPlugins"]["a@m"], json!(false));
+        assert_eq!(value["enabledPlugins"]["b@m"], json!(false));
+        assert_eq!(value["cli"]["x"], json!(1));
+        // 非法标识报错
+        let e = set_user_enabled_flag(tmp.path(), "bad id", true).unwrap_err();
+        assert!(e.message.contains("插件标识"));
+        // settings.json 非对象报错
+        std::fs::write(tmp.path().join("settings.json"), "[]").unwrap();
+        let e2 = set_user_enabled_flag(tmp.path(), "a@m", true).unwrap_err();
+        assert!(e2.message.contains("settings.json"));
     }
 
     fn sample_entry() -> super::super::registry::InstalledEntry {
