@@ -13,6 +13,7 @@ mod artifacts;
 pub mod hook_trust;
 mod hooks;
 
+pub mod file_plugins;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod hook_test_profile;
