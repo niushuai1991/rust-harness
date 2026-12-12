@@ -5,21 +5,27 @@
 
 ## 构建与运行
 
-```bash
-# 仓库根目录构建（Windows 开发机或 Linux 服务器均可）
-cargo build --release -p harness-relay
+两种部署形态：单二进制（推荐，前端页面内嵌）或二进制 + dist 目录（调试用）。
 
-# 服务器上先构建前端产物并随二进制一起部署
-npm run build          # 产出 dist/
-# 部署目录布局：
-#   harness-relay        （二进制）
-#   dist/                （前端构建产物）
+```bash
+# 形态一：单二进制分发（推荐）。先构建前端，再以内嵌方式编译中转：
+npm run build                                  # 仓库根执行，产出 dist/
+cargo build --release -p harness-relay --features embed-dist
+# 服务器上只需要一个二进制，无需携带 dist 目录：
+./harness-relay --host 0.0.0.0 --port 8787
+
+# 形态二：外置目录（调试前端或热更新时用）
+cargo build --release -p harness-relay
 ./harness-relay --host 0.0.0.0 --port 8787 --web-root ./dist
 ```
 
 - `--host`：监听地址，默认 `0.0.0.0`。
 - `--port`：监听端口，默认 `8787`。
-- `--web-root`：前端构建产物目录（vite build 的 `dist`），缺目录时返回内建提示页。
+- `--web-root`：前端构建产物目录；缺省时仅使用内嵌产物。磁盘目录里缺 `index.html`
+  时回落内嵌产物，两者都没有时返回内建提示页。
+- `--features embed-dist`：编译期内嵌仓库根 `dist/`（`include_dir`）；构建顺序必须是
+  先 `npm run build` 再编译本 crate。`--all-features` 构建时若 `dist/` 不存在，
+  build.rs 会生成占位首页兜底，不会失败。
 
 ## HTTPS 与 WSS
 
@@ -47,3 +53,6 @@ Nginx 等价配置需开启 WebSocket 升级头（`Upgrade`/`Connection`）并�
 - 配对码一次性、5 分钟过期；房间 token 仅存两端本地与中转内存。
 - 中转只透传 `data` 帧，不解析、不记录业务内容。
 - 部署在自有服务器：请启用 HTTPS（反向代理）并限制端口暴露面；进程重启即清空全部房间状态。
+- 命令白名单与审计在桌面端落地：白名单外的命令直接拒绝（`CMD_FORBIDDEN`），
+  手机发起的命令、配对与上下线记录在桌面数据目录 `remote-audit.jsonl`，
+  设置页「手机连接 → 最近远程活动」可查看最近 20 条。
