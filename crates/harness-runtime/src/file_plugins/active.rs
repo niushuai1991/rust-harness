@@ -8,6 +8,7 @@ use super::manifest::PluginManifest;
 use super::registry::{InstalledRegistry, InstalledScope};
 use super::sweep::mark_in_use;
 use harness_contracts::{AppError, AppResult};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const ACTIVE_ERROR: &str = "FILE_PLUGIN_ACTIVE";
@@ -94,6 +95,91 @@ pub fn active_skill_roots(
         roots.extend(skill_roots(&plugin.version_dir, &plugin.manifest));
     }
     Ok(roots)
+}
+
+/// 插件提供的 MCP 服务器（`.mcp.json`，标准 `mcpServers` 表）。
+/// 服务器 id 为 `plugin_<插件>_<服务器>`；`${RH_PLUGIN_ROOT}` 替换为版本目录。
+/// 非法 id 的服务器跳过；仅支持 stdio 与 streamable-http。
+pub fn active_mcp_configs(
+    data_dir: &Path,
+    workspace_root: Option<&Path>,
+) -> AppResult<Vec<crate::mcp_config::McpServerConfig>> {
+    use crate::mcp_config::{McpServerConfig, McpTransport, McpValue};
+    let mut out = Vec::new();
+    for plugin in active_plugins(data_dir, workspace_root)? {
+        let file = plugin.version_dir.join(".mcp.json");
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(plugin = %plugin.id, error = %e, "插件 .mcp.json 解析失败，跳过");
+                continue;
+            }
+        };
+        let Some(table) = value.get("mcpServers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let root_text = plugin.version_dir.to_string_lossy().replace('\\', "/");
+        let subst = |s: &str| s.replace("${RH_PLUGIN_ROOT}", &root_text);
+        for (server, spec) in table {
+            let id = format!("plugin_{}_{}", plugin.name, server);
+            if !crate::mcp_config::valid_server_id(&id) {
+                tracing::warn!(plugin = %plugin.id, server = %server, "MCP 服务器 id 非法，跳过");
+                continue;
+            }
+            let is_http = spec.get("type").and_then(|v| v.as_str()) == Some("http")
+                || spec.get("url").is_some_and(|v| v.is_string());
+            let transport = if is_http {
+                let Some(url) = spec.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                McpTransport::StreamableHttp {
+                    url: subst(url),
+                    headers: BTreeMap::new(),
+                }
+            } else {
+                let Some(command) = spec.get("command").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                McpTransport::Stdio {
+                    command: subst(command),
+                    args: spec
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(|s| subst(s)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    cwd: None,
+                    env: spec
+                        .get("env")
+                        .and_then(|v| v.as_object())
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(k, v)| {
+                                    v.as_str().map(|s| (k.clone(), McpValue::Literal(subst(s))))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }
+            };
+            out.push(McpServerConfig {
+                id,
+                enabled: true,
+                transport,
+                startup_timeout_secs: 30,
+                tool_timeout_secs: 60,
+                enabled_tools: None,
+                disabled_tools: Vec::new(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// 启用插件的斜杠命令合集（`插件名:命令名`）。
@@ -231,6 +317,52 @@ mod tests {
         let cmds = active_commands(data.path(), None).unwrap();
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].full_name, "demo:greet");
+    }
+
+    #[test]
+    fn active_mcp_configs_parses_stdio_and_substitutes_root() {
+        use crate::mcp_config::McpTransport;
+        let data = tempfile::tempdir().unwrap();
+        let dir = build_cache(data.path(), "m1", "demo", "1.0.0");
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"srv":{"command":"${RH_PLUGIN_ROOT}/bin/srv.exe","args":["--x"],"env":{"K":"v"}}}}"#,
+        )
+        .unwrap();
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        enable(data.path(), "demo@m1");
+        let servers = active_mcp_configs(data.path(), None).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].id, "plugin_demo_srv");
+        match &servers[0].transport {
+            McpTransport::Stdio {
+                command, args, env, ..
+            } => {
+                assert!(command.ends_with("/bin/srv.exe"), "{command}");
+                assert_eq!(args, &vec!["--x".to_string()]);
+                assert_eq!(env.len(), 1);
+            }
+            other => panic!("stdio expected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn active_mcp_configs_skips_bad_ids() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = build_cache(data.path(), "m1", "demo", "1.0.0");
+        std::fs::write(
+            dir.join(".mcp.json"),
+            r#"{"mcpServers":{"Bad Name":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        enable(data.path(), "demo@m1");
+        let servers = active_mcp_configs(data.path(), None).unwrap();
+        assert!(servers.is_empty(), "invalid ids skipped");
     }
 
     #[test]
