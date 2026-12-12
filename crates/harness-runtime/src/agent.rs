@@ -472,6 +472,13 @@ impl Runtime {
         let workspaces = WorkspaceManager::new(data_dir.clone())?;
         let plugins = Arc::new(PluginManager::new(data_dir.join("plugins"))?);
         plugins.set_host_policy(Arc::new(ReplicaHost));
+        // 启动时清扫一次插件缓存孤儿（无存活占用且超 30 天）。
+        {
+            let plugins_dir = data_dir.join("plugins");
+            std::thread::spawn(move || {
+                let _ = crate::file_plugins::sweep::sweep_cache_root(&plugins_dir);
+            });
+        }
         let (events, _) = broadcast::channel(4096);
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
         let mut parents: HashMap<String, String> = HashMap::new();
@@ -3319,14 +3326,19 @@ impl Runtime {
     /// 解析用户消息中的 `$name` 提及：命中启用技能时 append `skill.loaded` 注入正文。
     /// 单个技能加载失败仅告警跳过，不阻塞回合。
     async fn load_skill_mentions(&self, session: &str, text: &str, root: &Path) -> AppResult<()> {
-        let skills = self.skills.list(root).await?;
+        let plugin_roots = crate::file_plugins::active::active_skill_roots(
+            &self.workspaces.data_dir(),
+            Some(root),
+        )
+        .unwrap_or_default();
+        let skills = self.skills.list_with(root, &plugin_roots).await?;
         let known: std::collections::BTreeSet<String> = skills
             .iter()
             .filter(|s| s.enabled && s.broken_reason.is_none())
             .map(|s| s.name.clone())
             .collect();
         for name in crate::skills::extract_mentions(text, &known) {
-            match self.skills.resolve(root, &name).await {
+            match self.skills.resolve_with(root, &plugin_roots, &name).await {
                 Ok(Some(resolved)) => {
                     self.append(
                         session,
@@ -3370,7 +3382,12 @@ impl Runtime {
                 "kv".into(),
             ],
         );
-        let skills_catalog = self.skills.catalog(root).await?;
+        let plugin_roots = crate::file_plugins::active::active_skill_roots(
+            &self.workspaces.data_dir(),
+            Some(root),
+        )
+        .unwrap_or_default();
+        let skills_catalog = self.skills.catalog_with(root, &plugin_roots).await?;
         // 全局指令：数据目录下的 AGENTS.md（默认 ~/.RustHarness/AGENTS.md），缺失或空白静默跳过，
         // 32000 字符截断与项目级一致；每回合重算，修改后下一回合生效。读取用普通文件读取而非
         // 副本工作区的受控 read_file：全局文件是用户自有配置，允许符号链接（受控读取会拒绝
