@@ -569,6 +569,7 @@ pub async fn skills(runtime: Arc<Runtime>, args: SkillsArgs) -> AppResult<()> {
                 let scope = match skill.scope {
                     harness_contracts::SkillScope::Project => "项目",
                     harness_contracts::SkillScope::User => "用户",
+                    harness_contracts::SkillScope::Plugin => "插件",
                 };
                 let state = match (&skill.broken_reason, skill.enabled) {
                     (Some(reason), _) => format!("	不可用（{reason}）"),
@@ -760,5 +761,217 @@ mod tests {
         disabled.enabled = false;
         let models = vec![model("on"), disabled];
         assert_eq!(enabled_id_list(&models), "on");
+    }
+}
+
+// ===== File plugin management (docs/specs/plugin-system-reference.md) =====
+
+#[derive(Debug, clap::Args)]
+pub struct PluginArgs {
+    #[command(subcommand)]
+    pub cmd: Option<PluginCmd>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PluginCmd {
+    /// List installed plugins (with enable state and version)
+    List,
+    /// Install a plugin from a marketplace (`name@marketplace`); enables it
+    Install { spec: String },
+    /// Enable an installed plugin
+    Enable { spec: String },
+    /// Disable a plugin
+    Disable { spec: String },
+    /// Uninstall a plugin (removes registry entry and cache)
+    Uninstall { spec: String },
+    /// Marketplace management
+    Marketplace {
+        #[command(subcommand)]
+        cmd: PluginMarketCmd,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PluginMarketCmd {
+    /// Add a marketplace: git URL, `owner/repo`, or local directory
+    Add { source: String },
+    /// List registered marketplaces
+    List,
+    /// Update marketplaces from source (default: all)
+    Update { name: Option<String> },
+    /// Remove a marketplace
+    Remove { name: String },
+}
+
+fn parse_market_source(
+    source: &str,
+) -> AppResult<harness_runtime::file_plugins::registry::MarketplaceSource> {
+    use harness_runtime::file_plugins::registry::MarketplaceSource;
+    let path = std::path::Path::new(source);
+    if path.is_dir() {
+        return Ok(MarketplaceSource::Local {
+            path: path.to_path_buf(),
+        });
+    }
+    if source.ends_with(".git")
+        || source.starts_with("http://")
+        || source.starts_with("https://")
+        || source.starts_with("git@")
+    {
+        return Ok(MarketplaceSource::Git {
+            url: source.to_string(),
+        });
+    }
+    if !source.contains(':') && source.split('/').count() == 2 {
+        return Ok(MarketplaceSource::Github {
+            repo: source.to_string(),
+        });
+    }
+    Err(AppError::new(
+        "FILE_PLUGIN_MARKETPLACE",
+        "Unrecognized marketplace source: expected a local directory, git URL, or owner/repo",
+    ))
+}
+
+fn enabled_table(data_dir: &std::path::Path) -> serde_json::Value {
+    let path = data_dir.join("settings.json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("enabledPlugins").cloned())
+            .unwrap_or(serde_json::json!({})),
+        Err(_) => serde_json::json!({}),
+    }
+}
+
+fn set_enabled_flag(data_dir: &std::path::Path, id: &str, enabled: bool) -> AppResult<()> {
+    let path = data_dir.join("settings.json");
+    let mut settings: serde_json::Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            AppError::new(
+                "FILE_PLUGIN_ENABLED",
+                format!("settings.json is not valid JSON: {e}"),
+            )
+        })?,
+        Err(_) => serde_json::json!({}),
+    };
+    let object = settings
+        .as_object_mut()
+        .ok_or_else(|| AppError::new("FILE_PLUGIN_ENABLED", "settings.json must be an object"))?;
+    let table = object
+        .entry("enabledPlugins")
+        .or_insert_with(|| serde_json::json!({}));
+    table
+        .as_object_mut()
+        .ok_or_else(|| AppError::new("FILE_PLUGIN_ENABLED", "enabledPlugins must be an object"))?
+        .insert(id.to_string(), serde_json::json!(enabled));
+    let bytes = serde_json::to_vec_pretty(&settings)
+        .map_err(|e| AppError::new("FILE_PLUGIN_ENABLED", e.to_string()))?;
+    std::fs::write(&path, bytes)
+        .map_err(|e| AppError::new("FILE_PLUGIN_ENABLED", format!("write settings.json: {e}")))?;
+    Ok(())
+}
+
+pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {
+    let data_dir = runtime.workspaces.data_dir().to_path_buf();
+    let plugins_dir = data_dir.join("plugins");
+    use harness_runtime::file_plugins::{
+        enabled::merge_enabled_plugins, install, marketplace, registry::InstalledRegistry,
+    };
+    match args.cmd.unwrap_or(PluginCmd::List) {
+        PluginCmd::List => {
+            let (registry, _) = InstalledRegistry::load(&plugins_dir)?;
+            let table = enabled_table(&data_dir);
+            let enabled = merge_enabled_plugins(&[&table]);
+            println!("id\\tversion\\tstate\\tinstallPath");
+            for (id, entries) in &registry.plugins {
+                let Some(entry) = entries.first() else {
+                    continue;
+                };
+                let state = match enabled.get(id) {
+                    Some(true) => "enabled",
+                    Some(false) => "disabled",
+                    None => "installed",
+                };
+                println!(
+                    "{id}\\t{}\\t{state}\\t{}",
+                    entry.version,
+                    entry.install_path.display()
+                );
+            }
+            Ok(())
+        }
+        PluginCmd::Install { spec } => {
+            let entry = install::install_plugin(&plugins_dir, &spec)?;
+            set_enabled_flag(&data_dir, &spec, true)?;
+            println!("installed {spec} {} (enabled)", entry.version);
+            Ok(())
+        }
+        PluginCmd::Enable { spec } => {
+            let (registry, _) = InstalledRegistry::load(&plugins_dir)?;
+            if !registry.plugins.contains_key(&spec) {
+                return Err(AppError::new(
+                    "FILE_PLUGIN_INSTALL",
+                    format!("plugin {spec} is not installed"),
+                ));
+            }
+            set_enabled_flag(&data_dir, &spec, true)?;
+            println!("enabled {spec}");
+            Ok(())
+        }
+        PluginCmd::Disable { spec } => {
+            set_enabled_flag(&data_dir, &spec, false)?;
+            println!("disabled {spec}");
+            Ok(())
+        }
+        PluginCmd::Uninstall { spec } => {
+            install::uninstall_plugin(&plugins_dir, &spec)?;
+            set_enabled_flag(&data_dir, &spec, false)?;
+            println!("uninstalled {spec}");
+            Ok(())
+        }
+        PluginCmd::Marketplace { cmd } => {
+            match cmd {
+                PluginMarketCmd::Add { source } => {
+                    let src = parse_market_source(&source)?;
+                    let before =
+                        harness_runtime::file_plugins::registry::load_marketplaces(&plugins_dir)?;
+                    marketplace::add_marketplace(&plugins_dir, src)?;
+                    let after =
+                        harness_runtime::file_plugins::registry::load_marketplaces(&plugins_dir)?;
+                    let added = after.keys().find(|k| !before.contains_key(*k)).cloned();
+                    match added {
+                        Some(name) => println!("marketplace {name} added"),
+                        None => println!("marketplace added"),
+                    }
+                    Ok(())
+                }
+                PluginMarketCmd::List => {
+                    let known =
+                        harness_runtime::file_plugins::registry::load_marketplaces(&plugins_dir)?;
+                    for (name, reg) in &known {
+                        let kind = match &reg.source {
+                        harness_runtime::file_plugins::registry::MarketplaceSource::Github { repo } => format!("github:{repo}"),
+                        harness_runtime::file_plugins::registry::MarketplaceSource::Git { url } => format!("git:{url}"),
+                        harness_runtime::file_plugins::registry::MarketplaceSource::Local { path } => format!("local:{}", path.display()),
+                    };
+                        println!("{name}\\t{kind}\\t{}", reg.install_location.display());
+                    }
+                    Ok(())
+                }
+                PluginMarketCmd::Update { name } => {
+                    let updated = marketplace::update_marketplace(&plugins_dir, name.as_deref())?;
+                    for u in updated {
+                        println!("updated {u}");
+                    }
+                    Ok(())
+                }
+                PluginMarketCmd::Remove { name } => {
+                    marketplace::remove_marketplace(&plugins_dir, &name)?;
+                    println!("removed {name}");
+                    Ok(())
+                }
+            }
+        }
     }
 }

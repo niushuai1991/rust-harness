@@ -423,6 +423,7 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<()> {
                         let scope = match skill.scope {
                             harness_contracts::SkillScope::Project => "项目",
                             harness_contracts::SkillScope::User => "用户",
+                            harness_contracts::SkillScope::Plugin => "插件",
                         };
                         eprintln!(
                             "  ${}<TAB>补全	{}	{}	{}{}",
