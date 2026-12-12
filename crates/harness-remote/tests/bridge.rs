@@ -1,0 +1,269 @@
+//! 桥接 ↔ 中转全链路集成测试：配对、命令回环、事件转发、ROOM_GONE 恢复。
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::{SinkExt, StreamExt};
+use harness_contracts::LiveEvent;
+use harness_relay::hub::{Hub, HubConfig};
+use harness_relay::{AppState, router};
+use harness_remote::{BridgeState, RemoteConfig, RemoteHost, spawn};
+use harness_remote_protocol::{Frame, Payload, Role, parse_frame, write_frame};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+struct MockHost {
+    config_tx: watch::Sender<RemoteConfig>,
+    config_rx: watch::Receiver<RemoteConfig>,
+    events_tx: broadcast::Sender<LiveEvent>,
+    token: Mutex<Option<String>>,
+    states: Mutex<Vec<BridgeState>>,
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+impl MockHost {
+    fn new(config: RemoteConfig) -> Arc<Self> {
+        let (config_tx, config_rx) = watch::channel(config);
+        let (events_tx, _) = broadcast::channel(256);
+        Arc::new(Self {
+            config_tx,
+            config_rx,
+            events_tx,
+            token: Mutex::new(None),
+            states: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    async fn wait_state(&self, want: impl Fn(&BridgeState) -> bool) -> BridgeState {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timeout waiting state; states={:?}",
+                self.states.lock().unwrap()
+            );
+            if let Some(state) = self.states.lock().unwrap().iter().rev().find(|s| want(s)) {
+                return state.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn token(&self) -> Option<String> {
+        self.token.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl RemoteHost for MockHost {
+    fn device_name(&self) -> String {
+        "test-pc".into()
+    }
+    fn config_watch(&self) -> watch::Receiver<RemoteConfig> {
+        self.config_rx.clone()
+    }
+    fn events(&self) -> broadcast::Receiver<LiveEvent> {
+        self.events_tx.subscribe()
+    }
+    async fn load_token(&self) -> Option<String> {
+        self.token.lock().unwrap().clone()
+    }
+    async fn store_token(&self, token: Option<&str>) {
+        *self.token.lock().unwrap() = token.map(str::to_string);
+    }
+    async fn execute_cmd(
+        &self,
+        name: String,
+        params: Value,
+    ) -> Result<Value, harness_remote_protocol::CmdError> {
+        self.calls.lock().unwrap().push((name, params));
+        Ok(json!([]))
+    }
+    fn report_state(&self, state: BridgeState) {
+        self.states.lock().unwrap().push(state);
+    }
+}
+
+async fn spawn_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = AppState {
+        hub: Arc::new(Hub::new(HubConfig::default())),
+        web_root: std::env::temp_dir(),
+    };
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, router(state)).await {
+            eprintln!("test relay exited: {err}");
+        }
+    });
+    port
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn connect_phone(port: u16, pair: &str) -> Ws {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .expect("phone connect");
+    let hello = Frame::Hello {
+        role: Role::Phone,
+        name: "phone".into(),
+        token: None,
+        pair: Some(pair.into()),
+        version: "test".into(),
+    };
+    ws.send(Message::Text(write_frame(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    ws
+}
+
+async fn recv_data(ws: &mut Ws) -> Payload {
+    let deadline = Duration::from_secs(10);
+    loop {
+        let message = timeout(deadline, ws.next())
+            .await
+            .expect("phone recv timeout")
+            .expect("phone closed")
+            .expect("phone error");
+        if let Message::Text(text) = message {
+            if let Ok(Frame::Data { payload }) = parse_frame(&text) {
+                return serde_json::from_value(payload).expect("valid payload");
+            }
+        }
+    }
+}
+
+async fn send_payload(ws: &mut Ws, payload: &Payload) {
+    let frame = harness_remote_protocol::data_frame(payload).unwrap();
+    ws.send(Message::Text(write_frame(&frame).unwrap().into()))
+        .await
+        .unwrap();
+}
+
+/// 取出 WaitingPair 状态里的配对码。
+fn pair_code_of(state: &BridgeState) -> String {
+    match state {
+        BridgeState::WaitingPair { pair_code, .. } => pair_code.clone(),
+        other => panic!("expected waiting pair, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn pair_cmd_roundtrip_and_event_forward() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+    });
+    spawn(host.clone());
+    let waiting = host
+        .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    let pair_code = pair_code_of(&waiting);
+    assert!(
+        !host.token().unwrap_or_default().is_empty(),
+        "hello-ok 后应持久化房间 token"
+    );
+
+    let mut phone = connect_phone(port, &pair_code).await;
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::Paired {
+                phone_online: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // 手机 → 桥接 → 执行器 → 回程结果
+    send_payload(
+        &mut phone,
+        &Payload::Cmd {
+            id: 5,
+            name: "session_list".into(),
+            params: json!({"workspaceId": "w1"}),
+        },
+    )
+    .await;
+    match recv_data(&mut phone).await {
+        Payload::CmdRes { id, ok, result, .. } => {
+            assert_eq!(id, 5);
+            assert!(ok);
+            assert_eq!(result, Some(json!([])));
+        }
+        other => panic!("expected cmd-res, got {other:?}"),
+    }
+    let calls = host.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        vec![("session_list".into(), json!({"workspaceId": "w1"}))]
+    );
+
+    // 桌面事件广播 → 手机
+    host.events_tx
+        .send(LiveEvent::Status {
+            session_id: "s1".into(),
+            status: "running".into(),
+        })
+        .unwrap();
+    match recv_data(&mut phone).await {
+        Payload::Event { live } => {
+            assert_eq!(live["type"], "status");
+            assert_eq!(live["sessionId"], "s1");
+        }
+        other => panic!("expected event, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn room_gone_clears_token_and_reissues_pair_code() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+    });
+    *host.token.lock().unwrap() = Some("stale-token".into());
+    spawn(host.clone());
+    let waiting = host
+        .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    assert!(
+        !pair_code_of(&waiting).is_empty(),
+        "ROOM_GONE 后应立即回到等待配对"
+    );
+    // 旧 token 被清除，重连后换成了新房间的新 token
+    assert_ne!(host.token().as_deref(), Some("stale-token"));
+    assert!(!host.token().unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn disable_stops_bridge() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+    });
+    spawn(host.clone());
+    host.wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    host.config_tx.send_modify(|config| config.enabled = false);
+    host.wait_state(|s| matches!(s, BridgeState::Disabled))
+        .await;
+    // 重新启用后回到连接流程
+    host.config_tx.send_modify(|config| config.enabled = true);
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::WaitingPair { .. } | BridgeState::Paired { .. }
+        )
+    })
+    .await;
+}
