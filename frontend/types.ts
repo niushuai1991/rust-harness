@@ -349,3 +349,33 @@ export interface HookStatusEntry {
   key: string;
   text: string;
 }
+
+// 文件插件管理（file_plugin_* 命令；harness-runtime file_plugins 的 JSON 行镜像）。
+// enabled 为三态：true/false 为用户层启用表声明，null 表示未声明（安装后未启用）。
+export interface FilePluginInfo {
+  id: string;
+  version: string;
+  enabled: boolean | null;
+  installPath: string;
+  description: string | null;
+}
+export interface FilePluginMarketplaceInfo {
+  name: string;
+  sourceLabel: string;
+  location: string;
+  lastUpdated: string;
+}
+export interface FilePluginMarketEntry {
+  name: string;
+  description: string | null;
+  sourceLabel: string;
+  strict: boolean;
+  installed: boolean;
+  installedVersion: string | null;
+}
+export interface FilePluginCommand {
+  plugin: string;
+  name: string;
+  fullName: string;
+  description: string | null;
+}

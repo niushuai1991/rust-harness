@@ -6,6 +6,7 @@ import {
   commandTokenUnderCursor,
   expandSlashPrompt,
   filterSlashCommands,
+  looksLikePluginCommand,
   parseSideSlashCommand,
 } from "./slashCommands";
 
@@ -51,6 +52,24 @@ describe("斜杠命令注册表", () => {
     expect(filterSlashCommands("/cl", { draft: true })).toEqual([SLASH_COMMANDS[0]]);
     expect(filterSlashCommands("/si", { draft: true })).toEqual([]);
     expect(filterSlashCommands("init")).toEqual([SLASH_COMMANDS[3]]);
+  });
+  it("extra 插件命令排在内置命令之后，exact 命中优先", () => {
+    const plugin = { name: "demo:greet", description: "问候" };
+    const list = filterSlashCommands("", { extra: [plugin] });
+    expect(list.slice(-1)).toEqual([plugin]);
+    expect(filterSlashCommands("demo:gr", { extra: [plugin] })).toEqual([plugin]);
+    // 与内置命令同名前缀时内置在前
+    const names = filterSlashCommands("c", { extra: [{ name: "c-x", description: "" }] }).map(
+      (spec) => spec.name,
+    );
+    expect(names[0]).toBe("clear");
+  });
+  it("looksLikePluginCommand 识别 /插件:命令 形态", () => {
+    expect(looksLikePluginCommand("/demo:greet 早上好")).toBe(true);
+    expect(looksLikePluginCommand("/demo:greet")).toBe(true);
+    expect(looksLikePluginCommand("/clear")).toBe(false);
+    expect(looksLikePluginCommand("普通消息")).toBe(false);
+    expect(looksLikePluginCommand("请看 /demo:greet")).toBe(false);
   });
   it("光标不在首命令 token 内时返回 null", () => {
     expect(commandTokenUnderCursor("/cl", 3)).toBe("/cl");

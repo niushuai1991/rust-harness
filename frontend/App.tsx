@@ -93,6 +93,7 @@ import {
   commandTokenUnderCursor,
   expandSlashPrompt,
   filterSlashCommands,
+  looksLikePluginCommand,
   parseSideSlashCommand,
   type SlashSpec,
 } from "./slashCommands";
@@ -129,6 +130,7 @@ import type {
   AskRequest,
   DefaultSelection,
   ExecutionMode,
+  FilePluginCommand,
   LiveEvent,
   ModelConfig,
   ProviderInfo,
@@ -252,6 +254,8 @@ export default function App() {
     [approvalOverrides, setApprovalOverrides] = useState<Record<string, ApprovalPolicy>>({});
   const [automationCount, setAutomationCount] = useState<number | null>(null);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
+  // 插件斜杠命令（`插件名:命令名`）：跟随工作区/草稿项目拉取，供 composer 菜单合并。
+  const [pluginCommands, setPluginCommands] = useState<SlashSpec[]>([]);
   const sideOpen = useSidePanel((s) => s.open),
     sideView = useSidePanel((s) => s.view),
     chatSessionId = useSidePanel((s) => s.chatSessionId);
@@ -650,6 +654,31 @@ export default function App() {
       alive = false;
     };
   }, [skillWorkspaceId]);
+  // 插件命令清单：与技能同源跟随工作区/草稿项目；读取失败退化为空（菜单只剩内置命令）。
+  useEffect(() => {
+    if (!desktop() || !skillWorkspaceId) {
+      setPluginCommands([]);
+      return;
+    }
+    let alive = true;
+    command<FilePluginCommand[]>("file_plugin_commands", { workspaceId: skillWorkspaceId })
+      .then((rows) => {
+        if (!alive) return;
+        const specs = Array.isArray(rows)
+          ? rows.map((row) => ({
+              name: row.fullName,
+              description: row.description ?? "插件命令",
+            }))
+          : [];
+        setPluginCommands(specs);
+      })
+      .catch(() => {
+        if (alive) setPluginCommands([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [skillWorkspaceId]);
   const events = useChat((s) => s.events[sessionId] ?? EMPTY_EVENTS),
     timeline = useChat((s) => s.timelines[sessionId]),
     stream = useChat((s) => s.streams[sessionId]);
@@ -823,7 +852,10 @@ export default function App() {
   const activeSlash =
     slashToken && slashToken !== dismissedToken && (sessionId || drafting) && !sessionCreating
       ? (() => {
-          const items = filterSlashCommands(slashToken, { draft: !sessionId });
+          const items = filterSlashCommands(slashToken, {
+            draft: !sessionId,
+            extra: pluginCommands,
+          });
           return items.length ? { token: slashToken, items } : null;
         })()
       : null;
@@ -1769,6 +1801,15 @@ export default function App() {
     }
     if (!modelId) return;
     const expanded = planMatch ? null : expandSlashPrompt(composerText);
+    // 插件命令展开：`/插件名:命令名 参数` 命中启用插件的命令表时以展开后的
+    // 提示词作为输入；后端未命中返回 null，输入原样放行。
+    const pluginExpanded =
+      !expanded && !planTask && looksLikePluginCommand(composerText) && (sessionId || drafting)
+        ? await command<string | null>("file_plugin_expand", {
+            workspaceId: sessionId ? workspaceId : draftWorkspaceId,
+            input: composerText.trim(),
+          }).catch(() => null)
+        : null;
     const goalText =
       goalPending && !expanded && !composerText.trim().startsWith("/")
         ? `${GOAL_PROMPT}\n\n目标：${composerText.trim()}`
@@ -1779,7 +1820,8 @@ export default function App() {
       setNotice("目标模式已开启：下一条发送的消息将作为本会话目标。");
       return;
     }
-    const input = planTask ?? (expanded ? expanded.text : goalText || composerText),
+    const input =
+        planTask ?? (expanded ? expanded.text : (pluginExpanded ?? (goalText || composerText))),
       hashes = attachments.map((a) => a.hash),
       attachmentNames = [...attachments, ...draftAttachments].map((item) => item.name);
     if (sessionId) {
@@ -2031,6 +2073,13 @@ export default function App() {
     }
   }
   async function executeSlash(spec: SlashSpec) {
+    // 插件命令（`插件名:命令名`）不立即执行：填回输入框让用户补参数，
+    // 发送时由 file_plugin_expand 展开为提示词。
+    if (spec.name.includes(":")) {
+      const token = commandTokenUnderCursor(composerText, cursor) ?? `/${spec.name}`;
+      applyCompletion(spec, token);
+      return;
+    }
     setComposerText("");
     setCursor(0);
     setDismissedToken("");
