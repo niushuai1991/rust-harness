@@ -13,7 +13,6 @@ import {
   Info,
   Layers,
   Plug,
-  Puzzle,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -32,9 +31,10 @@ import { McpPanel } from "./McpPanel";
 import { HookSettingsPanel } from "./HookSettingsPanel";
 import { LspPanel } from "./LspPanel";
 import { MemoryPanel } from "./MemoryPanel";
+import { WasmPluginsPanel } from "./WasmPluginsPanel";
 import { FilePluginsPanel } from "./FilePluginsPanel";
 
-export type SettingsPanelId = "presets" | "skills" | "plugins";
+export type SettingsPanelId = "presets" | "skills";
 type SettingsSectionId =
   | "overview"
   | SettingsPanelId
@@ -46,7 +46,7 @@ type SettingsSectionId =
   | "mcp"
   | "lsp"
   | "hooks"
-  | "file-plugins"
+  | "plugins"
   | "about";
 
 export type SettingsCategoryId = Exclude<SettingsSectionId, "overview">;
@@ -105,11 +105,10 @@ const ITEMS: SettingsItem[] = [
   {
     id: "plugins",
     title: "插件与权限",
-    description: "查看扩展、连接与权限策略，了解每项能力的授权范围。",
-    summary: "扩展与安全策略",
+    description: "导入 WASM 插件并授予能力，从市场安装文件插件并管理启停。",
+    summary: "WASM 插件 · 文件插件市场",
     group: "扩展与安全",
     icon: Plug,
-    legacyPanel: "plugins",
   },
   {
     id: "mcp",
@@ -118,14 +117,6 @@ const ITEMS: SettingsItem[] = [
     summary: "服务器与连接",
     group: "扩展与安全",
     icon: Plug,
-  },
-  {
-    id: "file-plugins",
-    title: "文件插件",
-    description: "从市场安装目录型插件，管理技能、命令与 MCP 服务器等声明式资产。",
-    summary: "市场浏览 · 启停 · 卸载",
-    group: "扩展与安全",
-    icon: Puzzle,
   },
   {
     id: "lsp",
@@ -175,10 +166,9 @@ const INTRO: Record<SettingsCategoryId, string> = {
   performance:
     "工具并发调度、上下文自动压缩与 HTTP 连接复用均可独立开关；调整立即生效，下一回合起生效。",
   memory: "开启自动记忆后，助手跨会话维护项目记忆（偏好、更正与背景），无需手写指令文件。",
-  plugins: "集中查看本地插件及其声明与授权的权限范围。",
+  plugins:
+    "管理两类插件：WASM 插件从本地导入并按清单授权；文件插件从市场安装，提供技能、斜杠命令与 MCP 服务器，与 CLI 共用同一份登记。",
   mcp: "管理全局和当前项目的 MCP 服务器及会话连接。",
-  "file-plugins":
-    "从市场安装目录型插件并管理启停；插件提供的技能、斜杠命令与 MCP 服务器与 CLI 共用同一份登记。",
   lsp: "启用代码语义导航和编辑后的自动诊断，管理语言服务器配置。",
   hooks: "查看用户和项目配置中的 Hook，并管理当前会话执行目录中的项目 Hook。",
   models: "管理模型供应商、凭据和模型目录；API 密钥只保存在系统凭据管理器中。",
@@ -201,6 +191,7 @@ export function SettingsPage({
   sessionId,
   sessionMode,
   workspaces,
+  onPluginChanged,
 }: {
   onClose: () => void;
   onOpenPanel: (panel: SettingsPanelId) => void;
@@ -214,6 +205,7 @@ export function SettingsPage({
   sessionId: string;
   sessionMode?: ExecutionMode;
   workspaces: WorkspaceInfo[];
+  onPluginChanged?: () => void;
 }) {
   const [active, setActive] = useState<SettingsSectionId>(initialSection ?? "overview");
   const dialogRef = useRef<HTMLDivElement>(null),
@@ -356,6 +348,7 @@ export function SettingsPage({
               onRestore={onRestore}
               models={models}
               onModelsSaved={onModelsSaved}
+              onPluginChanged={onPluginChanged}
             />
           ) : (
             <SettingsOverview onSelect={selectSection} />
@@ -423,6 +416,7 @@ function SettingsCategory({
   onRestore,
   models,
   onModelsSaved,
+  onPluginChanged,
 }: {
   item: SettingsItem;
   workspaceId: string;
@@ -435,6 +429,7 @@ function SettingsCategory({
   onRestore: (id: string) => void;
   models: ModelConfig[];
   onModelsSaved: () => Promise<void>;
+  onPluginChanged?: () => void;
 }) {
   const Icon = item.icon;
   return (
@@ -457,7 +452,7 @@ function SettingsCategory({
         item.id !== "mcp" &&
         item.id !== "lsp" &&
         item.id !== "hooks" &&
-        item.id !== "file-plugins" &&
+        item.id !== "plugins" &&
         item.id !== "about" && (
           <div className="settings-preview-notice">
             <Sparkles size={15} />
@@ -478,7 +473,6 @@ function SettingsCategory({
       {item.id === "network" && <NetworkPanel />}
       {item.id === "mcp" && <McpPanel workspaceId={workspaceId} sessionId={sessionId} />}
       {item.id === "lsp" && <LspPanel workspaceId={workspaceId} />}
-      {item.id === "file-plugins" && <FilePluginsPanel />}
       {item.id === "hooks" && (
         <HookSettingsPanel
           workspaces={workspaces}
@@ -488,7 +482,16 @@ function SettingsCategory({
       )}
       {item.id === "models" && <ModelPanel models={models} onSaved={onModelsSaved} />}
       {item.id === "about" && <AboutPanel />}
-      {item.id === "plugins" && <PluginsPreview />}
+      {item.id === "plugins" && (
+        <>
+          <WasmPluginsPanel
+            workspaceId={workspaceId}
+            sessionId={workspaceId ? sessionId : ""}
+            onChanged={onPluginChanged}
+          />
+          <FilePluginsPanel />
+        </>
+      )}
       {item.legacyPanel && (
         <div className="settings-existing-action">
           <div>
@@ -554,40 +557,6 @@ function SkillsPreview() {
         <span>项目技能目录</span>
       </div>
     </div>
-  );
-}
-function PluginsPreview() {
-  return (
-    <>
-      <div className="settings-permission-preview">
-        <div className="settings-preview-heading">
-          <span className="settings-card-icon">
-            <ShieldCheck size={17} />
-          </span>
-          <div>
-            <strong>默认权限模式</strong>
-            <small>示例：每次确认</small>
-          </div>
-          <span className="settings-secure-pill">安全边界保持开启</span>
-        </div>
-        <p>无论选择哪种模式，模型修改仍先进入工作副本；写回原项目前需要审阅确认。</p>
-        <div className="settings-mode-options">
-          {["只读", "每次确认", "自动编辑", "自主", "完全访问"].map((name, index) => (
-            <span key={name} className={index === 1 ? "selected" : ""}>
-              {name}
-            </span>
-          ))}
-        </div>
-      </div>
-      <div className="settings-example-list settings-plugin-examples">
-        <PreviewItem
-          icon={<Plug size={16} />}
-          title="本地插件"
-          description="声明权限与授权范围相交后才可使用"
-          badge="已启用"
-        />
-      </div>
-    </>
   );
 }
 function ArchivePreview({

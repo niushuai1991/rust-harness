@@ -65,7 +65,6 @@ import { Modal } from "./Modal";
 import { WorkspaceMemoryModal } from "./WorkspaceMemoryModal";
 import ModelSelect from "./ModelSelect";
 import { PluginThemeHost } from "./PluginContributionsPanel";
-import { PluginPanel } from "./PluginPanel";
 import { PresetsPanel } from "./PresetsPanel";
 import {
   NO_PROJECT_NAME,
@@ -145,7 +144,7 @@ import type {
   WorkspaceRevealSummary,
 } from "./types";
 
-type Panel = "presets" | "skills" | "plugins" | "tasks" | "automations" | null;
+type Panel = "presets" | "skills" | "tasks" | "automations" | null;
 type SessionContextMenu = { sessionId: string; x: number; y: number };
 type MessageContextMenu = { x: number; y: number; text: string };
 type SessionRenameDraft = { id: string; name: string; dialogId: number };
@@ -3593,15 +3592,6 @@ export default function App() {
         <SkillsPanel workspaceId={workspaceId} onClose={() => setPanel(null)} />
       )}
       <PluginThemeHost workspaceId={workspaceId} revision={pluginRevision} />
-      {panel === "plugins" && (
-        <PluginPanel
-          workspaceId={workspaceId}
-          sessionId={sessionId}
-          revision={pluginRevision}
-          onChanged={() => setPluginRevision((v) => v + 1)}
-          onClose={() => setPanel(null)}
-        />
-      )}
 
       {panel === "automations" && (
         <Modal title="自动化任务" onClose={() => setPanel(null)}>
@@ -3737,6 +3727,7 @@ export default function App() {
               setPanel(next);
               setSettingsOpen(false);
             }}
+            onPluginChanged={() => setPluginRevision((v) => v + 1)}
             models={models}
             onModelsSaved={refreshModels}
             archivedSessions={archivedSessions}

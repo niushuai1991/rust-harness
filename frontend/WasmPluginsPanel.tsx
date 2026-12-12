@@ -2,35 +2,36 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Unplug } from "lucide-react";
 import { command, desktop, errorText } from "./api";
-import { Modal } from "./Modal";
 import { PluginContributionsPanel } from "./PluginContributionsPanel";
 import type { PluginInfo } from "./types";
 
-export function PluginPanel({
+// WASM 插件管理面板内容（设置页「插件与权限」内嵌使用）：
+// 从本地导入插件、启停与移除，以及插件的界面贡献（命令、表单、预览）。
+// 插件仅获得声明、授权与工作区策略的交集权限。
+export function WasmPluginsPanel({
   workspaceId,
   sessionId,
-  revision,
   onChanged,
-  onClose,
 }: {
   workspaceId: string;
   sessionId: string;
-  revision: number;
-  onChanged: () => void;
-  onClose: () => void;
+  onChanged?: () => void;
 }) {
   const [plugins, setPlugins] = useState<PluginInfo[]>([]),
     [path, setPath] = useState(""),
     [permissions, setPermissions] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [removeId, setRemoveId] = useState("");
+    [removeId, setRemoveId] = useState(""),
+    [revision, setRevision] = useState(0);
   const load = async () => {
     setPlugins(await command<PluginInfo[]>("plugin_list"));
-    onChanged();
+    setRevision((value) => value + 1);
+    onChanged?.();
   };
   useEffect(() => {
     void load().catch((e) => setError(errorText(e)));
+    // 仅首次加载；后续刷新由面板内动作触发（onChanged 供宿主联动）。
   }, []);
   async function action(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -45,7 +46,7 @@ export function PluginPanel({
     }
   }
   return (
-    <Modal title="插件与权限" onClose={onClose}>
+    <section className="wasm-plugins-panel" aria-label="WASM 插件">
       <p className="muted">从本地导入 WASM 插件。插件仅获得声明、授权与工作区策略的交集权限。</p>
       <p className="muted">
         插件的命令 Hook 需要清单声明并显式授予 hooks.command；直接执行模式下命令以当前用户权限运行。
@@ -164,6 +165,6 @@ export function PluginPanel({
         sessionId={sessionId}
         revision={revision}
       />
-    </Modal>
+    </section>
   );
 }
