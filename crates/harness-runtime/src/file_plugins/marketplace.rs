@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(entries[0].source_label, "market:./plugins/local-one");
         assert!(!entries[0].installed);
         assert_eq!(entries[0].installed_version, None);
-        assert_eq!(entries[0].strict, false);
+        assert!(!entries[0].strict, "非 strict 条目缺省");
 
         let rooted_entries = marketplace_entries(pd.path(), "rooted-market").unwrap();
         assert_eq!(rooted_entries.len(), 1);

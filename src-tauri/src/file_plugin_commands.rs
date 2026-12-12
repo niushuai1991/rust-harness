@@ -12,7 +12,9 @@ fn plugins_dir(state: &Runtime) -> PathBuf {
 }
 
 fn workspace_source_path(state: &Runtime, workspace_id: &str) -> AppResult<PathBuf> {
-    Ok(PathBuf::from(state.workspaces.get(workspace_id)?.source_path))
+    Ok(PathBuf::from(
+        state.workspaces.get(workspace_id)?.source_path,
+    ))
 }
 
 /// 已安装插件行：enabled 三态（true/false/null=用户层启用表未声明）。
@@ -47,8 +49,9 @@ pub async fn file_plugin_list(state: Backend<'_>) -> AppResult<Vec<JsonPayload>>
             harness_runtime::file_plugins::registry::InstalledRegistry::load(&plugins_dir)?;
         // 管理页展示用户层声明（设置页是全局入口，不带项目上下文）；
         // 项目层 `.rh/.settings.json` 覆盖只影响会话内的有效启用集。
-        let layer =
-            harness_runtime::file_plugins::enabled::read_enabled_layer(&data_dir.join("settings.json"));
+        let layer = harness_runtime::file_plugins::enabled::read_enabled_layer(
+            &data_dir.join("settings.json"),
+        );
         let enabled = harness_runtime::file_plugins::enabled::merge_enabled_plugins(&[&layer]);
         Ok(registry
             .plugins
@@ -168,12 +171,11 @@ pub async fn file_plugin_market_add(state: Backend<'_>, source: String) -> AppRe
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let src = harness_runtime::file_plugins::marketplace::parse_market_source(&source)?;
-        let reg = harness_runtime::file_plugins::marketplace::add_marketplace(
-            &plugins_dir(&state),
-            src,
-        )?;
+        let reg =
+            harness_runtime::file_plugins::marketplace::add_marketplace(&plugins_dir(&state), src)?;
         // add_marketplace 拒绝同名市场，登记表里按 install_location 反查市场名。
-        let known = harness_runtime::file_plugins::registry::load_marketplaces(&plugins_dir(&state))?;
+        let known =
+            harness_runtime::file_plugins::registry::load_marketplaces(&plugins_dir(&state))?;
         Ok(known
             .iter()
             .find(|(_, entry)| entry.install_location == reg.install_location)
@@ -206,10 +208,7 @@ pub async fn file_plugin_market_update(
 pub async fn file_plugin_market_remove(state: Backend<'_>, name: String) -> AppResult<()> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        harness_runtime::file_plugins::marketplace::remove_marketplace(
-            &plugins_dir(&state),
-            &name,
-        )
+        harness_runtime::file_plugins::marketplace::remove_marketplace(&plugins_dir(&state), &name)
     })
     .await
     .map_err(|e| AppError::new("DESKTOP", e.to_string()))?
