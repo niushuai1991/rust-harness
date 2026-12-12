@@ -7,11 +7,11 @@ use futures::{SinkExt, StreamExt};
 use harness_contracts::LiveEvent;
 use harness_relay::hub::{Hub, HubConfig};
 use harness_relay::{AppState, router};
-use harness_remote::{BridgeState, RemoteConfig, RemoteHost, spawn};
+use harness_remote::{AuditEntry, AuditKind, BridgeState, RemoteConfig, RemoteHost, spawn};
 use harness_remote_protocol::{Frame, Payload, Role, parse_frame, write_frame};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -23,6 +23,7 @@ struct MockHost {
     token: Mutex<Option<String>>,
     states: Mutex<Vec<BridgeState>>,
     calls: Mutex<Vec<(String, Value)>>,
+    audits: Mutex<Vec<AuditEntry>>,
 }
 
 impl MockHost {
@@ -36,6 +37,7 @@ impl MockHost {
             token: Mutex::new(None),
             states: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            audits: Mutex::new(Vec::new()),
         })
     }
 
@@ -49,6 +51,21 @@ impl MockHost {
             );
             if let Some(state) = self.states.lock().unwrap().iter().rev().find(|s| want(s)) {
                 return state.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn wait_audit(&self, want: impl Fn(&[AuditEntry]) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let audits = self.audits.lock().unwrap().clone();
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timeout waiting audit; audits={audits:?}"
+            );
+            if want(&audits) {
+                return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -87,6 +104,9 @@ impl RemoteHost for MockHost {
     fn report_state(&self, state: BridgeState) {
         self.states.lock().unwrap().push(state);
     }
+    async fn audit(&self, entry: AuditEntry) {
+        self.audits.lock().unwrap().push(entry);
+    }
 }
 
 async fn spawn_server() -> u16 {
@@ -94,7 +114,7 @@ async fn spawn_server() -> u16 {
     let port = listener.local_addr().unwrap().port();
     let state = AppState {
         hub: Arc::new(Hub::new(HubConfig::default())),
-        web_root: std::env::temp_dir(),
+        web_root: Some(std::env::temp_dir()),
     };
     tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, router(state)).await {
@@ -160,6 +180,7 @@ async fn pair_cmd_roundtrip_and_event_forward() {
     let host = MockHost::new(RemoteConfig {
         server_url: format!("http://127.0.0.1:{port}"),
         enabled: true,
+        cmd_whitelist: Vec::new(),
     });
     spawn(host.clone());
     let waiting = host
@@ -224,11 +245,109 @@ async fn pair_cmd_roundtrip_and_event_forward() {
 }
 
 #[tokio::test]
+async fn whitelist_blocks_unlisted_cmds_and_audits() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+        cmd_whitelist: vec!["session_list".into()],
+    });
+    spawn(host.clone());
+    let waiting = host
+        .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    let pair_code = pair_code_of(&waiting);
+    let mut phone = connect_phone(port, &pair_code).await;
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::Paired {
+                phone_online: true,
+                ..
+            }
+        )
+    })
+    .await;
+
+    // 白名单外命令：不进执行器，直接回 CMD_FORBIDDEN。
+    send_payload(
+        &mut phone,
+        &Payload::Cmd {
+            id: 1,
+            name: "workspace_open".into(),
+            params: json!({}),
+        },
+    )
+    .await;
+    match recv_data(&mut phone).await {
+        Payload::CmdRes { id, ok, error, .. } => {
+            assert_eq!(id, 1);
+            assert!(!ok);
+            let error = error.expect("白名单外命令应携带错误");
+            assert_eq!(error.code, "CMD_FORBIDDEN");
+        }
+        other => panic!("expected cmd-res, got {other:?}"),
+    }
+    assert!(
+        host.calls.lock().unwrap().is_empty(),
+        "白名单外命令不应触达执行器"
+    );
+
+    // 白名单内命令正常执行。
+    send_payload(
+        &mut phone,
+        &Payload::Cmd {
+            id: 2,
+            name: "session_list".into(),
+            params: json!({}),
+        },
+    )
+    .await;
+    match recv_data(&mut phone).await {
+        Payload::CmdRes { id, ok, .. } => {
+            assert_eq!(id, 2);
+            assert!(ok);
+        }
+        other => panic!("expected cmd-res, got {other:?}"),
+    }
+    assert_eq!(host.calls.lock().unwrap().len(), 1);
+
+    // 审计覆盖：拒绝 + 成功 + 配对成功（等待扫码后的首次上线）。
+    host.wait_audit(|audits| {
+        audits.iter().any(|entry| {
+            entry.kind == AuditKind::Cmd
+                && entry.name.as_deref() == Some("workspace_open")
+                && entry.ok == Some(false)
+                && entry.code.as_deref() == Some("CMD_FORBIDDEN")
+        }) && audits
+            .iter()
+            .any(|entry| entry.kind == AuditKind::Cmd && entry.ok == Some(true))
+    })
+    .await;
+    host.wait_audit(|audits| {
+        audits
+            .iter()
+            .any(|entry| entry.kind == AuditKind::Pair && entry.detail == "配对成功")
+    })
+    .await;
+
+    // 手机断开后审计下线。
+    phone.close(None).await.unwrap();
+    host.wait_audit(|audits| {
+        audits
+            .iter()
+            .any(|entry| entry.kind == AuditKind::PhoneOffline)
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn room_gone_clears_token_and_reissues_pair_code() {
     let port = spawn_server().await;
     let host = MockHost::new(RemoteConfig {
         server_url: format!("http://127.0.0.1:{port}"),
         enabled: true,
+        cmd_whitelist: Vec::new(),
     });
     *host.token.lock().unwrap() = Some("stale-token".into());
     spawn(host.clone());
@@ -242,6 +361,9 @@ async fn room_gone_clears_token_and_reissues_pair_code() {
     // 旧 token 被清除，重连后换成了新房间的新 token
     assert_ne!(host.token().as_deref(), Some("stale-token"));
     assert!(!host.token().unwrap_or_default().is_empty());
+    // 房间回收记入审计。
+    host.wait_audit(|audits| audits.iter().any(|entry| entry.kind == AuditKind::RoomGone))
+        .await;
 }
 
 #[tokio::test]
@@ -250,6 +372,7 @@ async fn disable_stops_bridge() {
     let host = MockHost::new(RemoteConfig {
         server_url: format!("http://127.0.0.1:{port}"),
         enabled: true,
+        cmd_whitelist: Vec::new(),
     });
     spawn(host.clone());
     host.wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))

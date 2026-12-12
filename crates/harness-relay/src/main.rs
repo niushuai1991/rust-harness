@@ -1,4 +1,4 @@
-//! 中转服务入口：`harness-relay --port 8787 --web-root ./dist`
+//! 中转服务入口：`harness-relay --port 8787 [--web-root ./dist]`
 use clap::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -12,9 +12,10 @@ struct Args {
     /// 监听端口
     #[arg(long, default_value_t = 8787)]
     port: u16,
-    /// 前端构建产物目录（vite build 的 dist）
-    #[arg(long, default_value = "dist")]
-    web_root: PathBuf,
+    /// 前端构建产物目录（vite build 的 dist）；缺省时仅使用内嵌产物
+    /// （以 --features embed-dist 构建的单二进制）。
+    #[arg(long)]
+    web_root: Option<PathBuf>,
 }
 
 #[tokio::main]

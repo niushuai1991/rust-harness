@@ -16,7 +16,7 @@ async fn spawn_server() -> u16 {
     let port = listener.local_addr().unwrap().port();
     let state = AppState {
         hub: Arc::new(Hub::new(HubConfig::default())),
-        web_root: std::env::temp_dir(),
+        web_root: Some(std::env::temp_dir()),
     };
     tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, router(state)).await {

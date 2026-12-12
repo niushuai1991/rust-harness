@@ -3,12 +3,13 @@
 //! 命令回环：桥接收到手机 cmd → emit `remote-cmd-request` 给桌面 WebView →
 //! 前端执行真实 Tauri 命令 → invoke [`remote_cmd_result`] 回传结果 → 桥接回手机。
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use harness_contracts::{AppError, AppResult, LiveEvent};
-use harness_remote::{BridgeState, RemoteConfig, RemoteHost};
+use harness_remote::{AuditEntry, AuditKind, BridgeState, RemoteConfig, RemoteHost};
 use harness_remote_protocol::CmdError;
 use harness_runtime::Runtime;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,9 @@ type PendingCmds = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Val
 const KV_SERVER_URL: &str = "remote.server_url";
 const KV_ENABLED: &str = "remote.enabled";
 const KV_TOKEN: &str = "remote.room_token";
+const KV_WHITELIST: &str = "remote.cmd_whitelist";
+/// 远程审计日志（JSONL，追加写）。
+const AUDIT_FILE: &str = "remote-audit.jsonl";
 /// 命令回环超时：会话发送等长命令等到回合结束才返回，给足余量。
 const CMD_RESULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -94,6 +98,88 @@ impl From<CmdError> for CmdErrorPayload {
     }
 }
 
+/// 设置页消费的审计记录（`remote_audit_list` 返回）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    /// Unix 毫秒时间戳。
+    pub time: u64,
+    /// 条目类型：cmd / pair / phone-online / phone-offline / room-gone。
+    pub kind: String,
+    pub name: Option<String>,
+    pub ok: Option<bool>,
+    pub code: Option<String>,
+    pub detail: String,
+}
+
+impl From<AuditEntry> for AuditRecord {
+    fn from(entry: AuditEntry) -> Self {
+        let kind = match entry.kind {
+            AuditKind::Cmd => "cmd",
+            AuditKind::Pair => "pair",
+            AuditKind::PhoneOnline => "phone-online",
+            AuditKind::PhoneOffline => "phone-offline",
+            AuditKind::RoomGone => "room-gone",
+        };
+        Self {
+            time: entry.time,
+            kind: kind.into(),
+            name: entry.name,
+            ok: entry.ok,
+            code: entry.code,
+            detail: entry.detail,
+        }
+    }
+}
+
+/// 追加一条审计记录到 JSONL 日志。
+async fn append_audit(path: &Path, entry: &AuditEntry) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let line = serde_json::to_string(entry)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await?;
+    file.write_all(line.as_bytes()).await?;
+    file.write_all(b"\n").await?;
+    Ok(())
+}
+
+/// 读取日志尾部的 limit 条审计记录；文件缺失返回空，损坏行跳过。
+async fn read_audit_tail(path: &Path, limit: usize) -> std::io::Result<Vec<AuditEntry>> {
+    let text = match tokio::fs::read_to_string(path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_str::<AuditEntry>(line) {
+            entries.push(entry);
+        }
+    }
+    let start = entries.len().saturating_sub(limit);
+    Ok(entries.split_off(start))
+}
+
+/// 读 KV 里的命令白名单；缺失或损坏时按空清单（不限制）处理。
+async fn load_whitelist(runtime: &Runtime) -> Vec<String> {
+    runtime
+        .store
+        .get(KV_WHITELIST)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+        .unwrap_or_default()
+}
+
 fn status_from(state: BridgeState) -> RemoteStatus {
     let qr = |server: &str, pair_code: &str| {
         format!("{}/pair/{pair_code}", server.trim_end_matches('/'))
@@ -162,6 +248,27 @@ impl RemoteManager {
             .set(KV_TOKEN, &serde_json::Value::Null)
             .await?;
         self.config_tx.send_modify(|_| {});
+        Ok(())
+    }
+
+    /// 保存命令白名单（空 = 不限制）并下发桥接。
+    pub async fn save_whitelist(
+        &self,
+        runtime: &Arc<Runtime>,
+        whitelist: Vec<String>,
+    ) -> AppResult<()> {
+        let cleaned: Vec<String> = whitelist
+            .into_iter()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        runtime
+            .store
+            .set(KV_WHITELIST, &serde_json::json!(cleaned))
+            .await?;
+        self.config_tx.send_modify(|config| {
+            config.cmd_whitelist = cleaned;
+        });
         Ok(())
     }
 
@@ -284,6 +391,13 @@ impl RemoteHost for DesktopHost {
         let _ = self.status_tx.send(state.clone());
         let _ = self.app.emit_to("main", "remote-state", status_from(state));
     }
+
+    async fn audit(&self, entry: AuditEntry) {
+        let path = self.runtime.workspaces.data_dir().join(AUDIT_FILE);
+        if let Err(err) = append_audit(&path, &entry).await {
+            tracing::warn!("远程审计写入失败：{err}");
+        }
+    }
 }
 
 /// 装配：读 KV 配置、启动桥接任务并注册共享状态。
@@ -307,9 +421,11 @@ pub fn install(app: &AppHandle, runtime: Arc<Runtime>) -> tauri::Result<()> {
             .flatten()
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        let cmd_whitelist = load_whitelist(&runtime_for_config).await;
         watch::channel(RemoteConfig {
             server_url,
             enabled,
+            cmd_whitelist,
         })
     });
     let (status_tx, status_rx) = watch::channel(BridgeState::Disabled);
@@ -374,4 +490,107 @@ pub async fn remote_cmd_result(
     payload: CmdResultPayload,
 ) -> AppResult<()> {
     manager.complete_cmd(payload)
+}
+
+/// 当前命令白名单（空 = 不限制；设置页回填用）。
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_whitelist_get(runtime: BackendState<'_>) -> AppResult<Vec<String>> {
+    Ok(load_whitelist(runtime.inner()).await)
+}
+
+/// 保存命令白名单（空 = 不限制），立即生效。
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_whitelist_set(
+    runtime: BackendState<'_>,
+    manager: ManagerState<'_>,
+    whitelist: Vec<String>,
+) -> AppResult<()> {
+    manager.save_whitelist(runtime.inner(), whitelist).await
+}
+
+/// 读取最近的远程审计记录（尾部 `limit` 条）。
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_audit_list(
+    runtime: BackendState<'_>,
+    limit: u32,
+) -> AppResult<Vec<AuditRecord>> {
+    let path = runtime.workspaces.data_dir().join(AUDIT_FILE);
+    let entries = read_audit_tail(&path, limit.max(1) as usize)
+        .await
+        .map_err(|err| AppError::new("REMOTE_AUDIT_IO", err.to_string()))?;
+    Ok(entries.into_iter().map(AuditRecord::from).collect())
+}
+
+#[cfg(test)]
+mod remote_audit_tests {
+    use super::*;
+
+    fn audit_dir(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("remote-audit-{tag}-{}", std::process::id()))
+    }
+
+    fn entry(time: u64, name: &str) -> AuditEntry {
+        AuditEntry {
+            time,
+            kind: AuditKind::Cmd,
+            name: Some(name.into()),
+            ok: Some(true),
+            code: None,
+            detail: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn audit_appends_and_reads_tail() {
+        let dir = audit_dir("append");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join(AUDIT_FILE);
+        append_audit(&path, &entry(1, "a")).await.unwrap();
+        append_audit(&path, &entry(2, "b")).await.unwrap();
+        append_audit(&path, &entry(3, "c")).await.unwrap();
+        let tail = read_audit_tail(&path, 2).await.unwrap();
+        assert_eq!(tail.len(), 2);
+        assert_eq!(tail[0].name.as_deref(), Some("b"));
+        assert_eq!(tail[1].name.as_deref(), Some("c"));
+        let all = read_audit_tail(&path, 10).await.unwrap();
+        assert_eq!(all.len(), 3);
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_audit_file_reads_empty() {
+        let dir = audit_dir("missing");
+        let path = dir.join(AUDIT_FILE);
+        assert_eq!(read_audit_tail(&path, 5).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn corrupt_lines_are_skipped() {
+        let dir = audit_dir("corrupt");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join(AUDIT_FILE);
+        let mut text = serde_json::to_string(&entry(1, "a")).unwrap();
+        text.push_str("\nnot-json\n\n");
+        tokio::fs::write(&path, text).await.unwrap();
+        let tail = read_audit_tail(&path, 10).await.unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].name.as_deref(), Some("a"));
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn audit_record_maps_kind_labels() {
+        let record = AuditRecord::from(AuditEntry {
+            time: 1,
+            kind: AuditKind::PhoneOnline,
+            name: None,
+            ok: None,
+            code: None,
+            detail: String::new(),
+        });
+        assert_eq!(record.kind, "phone-online");
+    }
 }

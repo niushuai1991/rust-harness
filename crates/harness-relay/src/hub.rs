@@ -213,10 +213,8 @@ impl Hub {
         } else {
             room.phone.as_ref()
         };
-        if let Some(peer) = peer {
-            if let Ok(text) = write_frame(frame) {
-                let _ = peer.try_send(text);
-            }
+        if let (Some(peer), Ok(text)) = (peer, write_frame(frame)) {
+            let _ = peer.try_send(text);
         }
     }
 

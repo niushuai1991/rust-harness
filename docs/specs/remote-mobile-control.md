@@ -1,7 +1,7 @@
 # 手机远程控制（自有服务器中转）
 
 - 日期：2026-12-15
-- 状态：现行规范（一期实施中）
+- 状态：现行规范（一期已交付，二期为命令白名单、远程审计与 dist 内嵌）
 - 范围：手机浏览器远程操作桌面端——中转服务、桌面桥接、前端复用与响应式改造、配对与安全边界。
 
 背景：桌面端已承载完整运行时（runtime、SQLite 事件源、广播事件通道），本设计引入手机浏览器作为第二个客户端，经用户自有服务器中转接入同一运行时。连接形态参考 zcode 的 Web 远控（桌面宿主 + 外部中转纯透传 + 手机 replayable），此处只在背景交代一次参考来源，正文均为本项目的落地方案。
@@ -32,9 +32,9 @@
 | 端点 | 行为 |
 |---|---|
 | `GET /ws` 升级 | WebSocket 接入，首帧 `hello` 决定角色与鉴权 |
-| `GET /*` | 静态托管前端构建产物 `--web-root`（默认 `./dist`）；非文件路径一律回退 `index.html`（SPA 路由，含 `/pair/<code>`） |
+| `GET /*` | 静态托管前端页面：显式 `--web-root` 磁盘目录优先；未配置或目录缺 `index.html` 时回落编译期内嵌产物（`embed-dist` 特性）；非文件路径一律回退 `index.html`（SPA 路由，含 `/pair/<code>`） |
 
-`dist` 缺失时返回内建提示页；`/ws` 之外路径不做任何鉴权（静态资源公开）。
+磁盘目录与内嵌产物都没有时返回内建提示页；`/ws` 之外路径不做任何鉴权（静态资源公开）。
 
 ### WS 帧（`harness-remote-protocol` crate 定义，serde JSON）
 
@@ -52,7 +52,7 @@
 | 帧 | 方向 | 字段 |
 |---|---|---|
 | `cmd` | 手机 → 桌面 | `id`、`name`（Tauri 命令名）、`params` |
-| `cmd-res` | 桌面 → 手机 | `id`、`ok`、`result?`、`error?`（`{code, message}`） |
+| `cmd-res` | 桌面 → 手机 | `id`、`ok`、`result?`、`error?`（`{code, message}`；白名单拒绝时 `code` 为 `CMD_FORBIDDEN`） |
 | `event` | 桌面 → 手机 | `live`（LiveEvent：durable/delta/status） |
 
 ### 配对与房间
@@ -65,28 +65,44 @@
 
 ### 部署
 
-- 进程参数：`--port`（默认 8787）、`--web-root`。
+- 进程参数：`--port`（默认 8787）、`--web-root`（可选）。
+- 页面托管两种形态：`--features embed-dist` 构建的单二进制（编译期内嵌仓库根 `dist/`，构建顺序先 `npm run build` 后编译 crate；`--all-features` 时 `dist/` 缺失由 build.rs 生成占位首页兜底），或外置 `--web-root` 目录（调试/热更新用）。
 - HTTPS/WSS 由部署方反向代理提供（Caddy/Nginx 最小配置写入 crate README）；中转本身只监听 HTTP。
 - 进程重启即房间全失（内存态），两端自动进入重配对流程；不做持久化。
 
 ## 桌面桥接 harness-remote
 
-`crates/harness-remote`，不含 tauri 依赖（便于独立测试）；宿主注入三件事：KV 存储（`runtime.store`）、事件源（`runtime.subscribe()`）、命令执行回调。
+`crates/harness-remote`，不含 tauri 依赖（便于独立测试）；宿主注入：KV 存储（`runtime.store`）、事件源（`runtime.subscribe()`）、命令执行回调、审计落盘回调。
 
 ### 生命周期与状态机
 
 `disabled → connecting → waiting_pair（二维码有效）→ paired（透传中）→ reconnecting → …`
 
-- 配置存 KV：`remote.server_url`、`remote.enabled`、`remote.room_token`、`remote.device_name`。
+- 配置存 KV：`remote.server_url`、`remote.enabled`、`remote.room_token`、`remote.cmd_whitelist`（命令白名单，字符串数组）、`remote.device_name`。
 - `enabled` 时随应用启动自动连接；断线按 1s/2s/4s/…（上限 30s）指数退避重连；`ROOM_GONE` 清空本地 token 回到 `waiting_pair`。
 - 状态变化以 Tauri 事件 `remote-state` 推送前端（设置页徽标与二维码弹窗消费）。
 
 ### 命令回环（零逻辑复制）
 
-手机 `cmd` 的执行路径：桥接 emit Tauri 事件 `remote-cmd-request`（含 `reqId/name/params`）→ 桌面前端监听并调用真实 `command(name, params)`（会话发送/继续类命令补哑 Channel）→ 结果经新命令 `remote_cmd_result(reqId, ok, result|error)` 回到桥接 → `cmd-res` 发给手机。
+手机 `cmd` 的执行路径：桥接先按白名单过滤（空清单 = 不限制；非空清单逐条匹配命令名，拒绝时直接回 `cmd-res{ok:false, error:{code:"CMD_FORBIDDEN"}}`，不进前端回环）→ 桥接 emit Tauri 事件 `remote-cmd-request`（含 `reqId/name/params`）→ 桌面前端监听并调用真实 `command(name, params)`（会话发送/继续类命令补哑 Channel）→ 结果经命令 `remote_cmd_result(reqId, ok, result|error)` 回到桥接 → `cmd-res` 发给手机。
 
-- 优点：桌面能执行的命令手机全部可用，命令演化零维护成本；桌面前端未打开时命令报 `DESKTOP_FRONTEND_GONE`。
-- 边界：远程操作等同于桌面操作（含打开项目、读取会话内容）；授权锚点是用户主动扫码配对，命令级白名单留待二期。
+- 优点：桌面能执行的命令手机全部可用（白名单内的），命令演化零维护成本；桌面前端未打开时命令报 `DESKTOP_FRONTEND_GONE`。
+- 边界：远程操作等同于桌面操作（含打开项目、读取会话内容）；授权锚点是用户主动扫码配对，命令级白名单由用户在设置页显式开启。
+- 配置经 watch 通道下发桥接，`remote_whitelist_set` 保存后对后续命令立即生效（进行中的连接会因配置变更重连后取到新清单）。
+
+### 远程审计
+
+桥接产生的可追溯事件经 `RemoteHost::audit` 注入宿主落盘：
+
+| 事件 | 记录内容 |
+|---|---|
+| `cmd` | 命令名、成功/失败、错误码（含白名单拒绝） |
+| `pair` | 配对成功（等待扫码后的首次手机上线）与重连绑定 |
+| `phone-online` / `phone-offline` | 手机接入/断开房间 |
+| `room-gone` | 房间回收（需重新配对） |
+
+- 宿主以 JSONL 追加写数据目录 `remote-audit.jsonl`（每行一条，含 Unix 毫秒时间戳）；断线重连的退避噪声不记。
+- 设置页经 `remote_audit_list(limit)` 读取尾部条目（最近 20 条）；损坏行跳过，不做轮转。
 
 ### 事件转发
 
@@ -129,13 +145,16 @@
 
 - 服务器地址输入 + 启用开关 + 状态徽标（未启用/连接中/等待配对/已连接/重连中）。
 - 「生成配对二维码」：`waiting_pair` 态展示二维码（npm `qrcode` 生成 SVG）与链接文本、过期倒计时；重置按钮清空 KV token 重新配对。
+- 「限制手机可执行的命令」：开关 + 每行一个命令名的列表（`remote_whitelist_get` 回填、`remote_whitelist_set` 保存）+「填入常用命令」预设；开关关闭 = 不限制，开启时空列表不允许保存。开关关闭立即生效（下发空清单）。
+- 「最近远程活动」：尾部 20 条审计条目（时间、类型、命令结果），随 `remote-state` 状态变化与手动刷新按钮更新。
 
 ## 安全边界
 
 - 配对码：8 位、5 分钟、一次性；房间 token：32 字节随机十六进制，仅存两端本地（KV/localStorage）与中转内存。
 - 中转不解析、不落盘 `data.payload`；部署文档要求 HTTPS（反向代理终结 TLS）。
-- 手机端命令能力 = 桌面前端能力；Agent 副作用仍受权限模式约束，审批卡在两端同步出现，`approval_resolve` 先到先得（现有命令语义）。
-- 一期不做：命令白名单、端到端加密（中转只见密文）、多手机连接、操作审计。列入二期。
+- 手机端命令能力 = 桌面前端能力经白名单过滤后的子集（默认不限制，用户显式开启后逐条匹配）；Agent 副作用仍受权限模式约束，审批卡在两端同步出现，`approval_resolve` 先到先得（现有命令语义）。
+- 手机发起的命令、配对与手机上下线均记入桌面端本地审计日志（`remote-audit.jsonl`），设置页可查看。
+- 二期不做：端到端加密（中转只见密文）、多手机连接、手机推送通知。列入后续。
 
 ## 一期范围与验收
 
@@ -149,4 +168,14 @@
 | 测试 | 协议 serde 往返、中转配对/透传/回收、桥接状态机与 cmd 回环、api 双通道均有自动化测试 |
 | 验证 | `cargo fmt/clippy/test/build` 全绿（含桌面 crate），前端 `format:check`/`vitest` 通过 |
 
-二期预留：命令白名单与远程审计、端到端加密、多手机与设备管理面板、手机推送通知、`dist` 内嵌单二进制分发。
+## 二期范围与验收
+
+| 项 | 要求 |
+|---|---|
+| 白名单 | 默认不限制；开启后白名单外命令被拒（`CMD_FORBIDDEN`）且不进前端回环，保存立即生效 |
+| 审计 | 手机命令（含拒绝）、配对、手机上下线与房间回收全部落盘 JSONL，设置页可查最近 20 条；断连重试噪声不记 |
+| 内嵌 | `--features embed-dist` 构建的单二进制可直接托管手机页面；显式 `--web-root` 优先；`dist/` 缺失时 all-features 构建不失败（占位首页兜底） |
+| 测试 | 桥接白名单与审计集成测试、审计 JSONL 读写单元测试、内嵌回落（feature 双态）测试、面板白名单/审计 UI 测试 |
+| 验证 | `cargo fmt/clippy/test/build` 全绿（含桌面 crate 与 `embed-dist` 特性），前端 `format:check`/`vitest` 通过 |
+
+后续预留：端到端加密、多手机与设备管理面板、手机推送通知。

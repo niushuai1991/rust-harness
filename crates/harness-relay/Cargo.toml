@@ -16,6 +16,11 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 clap = { workspace = true }
+include_dir = { version = "0.7", optional = true }
+
+[features]
+# 编译期内嵌仓库根 dist/（先 npm run build 再构建本 crate），单二进制分发。
+embed-dist = ["dep:include_dir"]
 
 [dev-dependencies]
 tokio-tungstenite = { workspace = true }

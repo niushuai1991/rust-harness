@@ -1,0 +1,146 @@
+// 手机连接面板：命令白名单的保存校验与远程活动列表渲染。
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { RemotePanel } from "./RemotePanel";
+import type { AuditRecord, RemoteStatus } from "./types";
+
+const mocks = vi.hoisted(() => ({
+  command: vi.fn(),
+  listeners: new Map<string, Set<(event: { payload: any }) => void>>(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, handler: (event: { payload: any }) => void) => {
+    const set = mocks.listeners.get(name) ?? new Set();
+    set.add(handler);
+    mocks.listeners.set(name, set);
+    return () => {
+      set.delete(handler);
+      if (!set.size) mocks.listeners.delete(name);
+    };
+  },
+}));
+vi.mock("./api", () => ({
+  desktop: () => true,
+  command: mocks.command,
+  errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+
+beforeEach(() => {
+  mocks.listeners.clear();
+  mocks.command.mockReset();
+  mocks.command.mockImplementation(async (name: string) => {
+    if (name === "remote_status") return { state: "disabled" } satisfies RemoteStatus;
+    if (name === "remote_whitelist_get") return [];
+    if (name === "remote_audit_list") return [] as AuditRecord[];
+    return null;
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+async function toggleWhitelist() {
+  fireEvent.click(await screen.findByRole("switch", { name: "限制手机可执行的命令" }));
+}
+
+describe("手机连接面板：命令白名单", () => {
+  it("开启限制时空列表不允许保存", async () => {
+    render(<RemotePanel />);
+    await toggleWhitelist();
+    fireEvent.click(screen.getByRole("button", { name: "保存白名单" }));
+    await screen.findByText("限制开启时至少填写一条命令名");
+    expect(mocks.command.mock.calls.some(([name]) => name === "remote_whitelist_set")).toBe(false);
+  });
+
+  it("保存时把每行命令名去空格后发往 remote_whitelist_set", async () => {
+    render(<RemotePanel />);
+    await toggleWhitelist();
+    fireEvent.change(screen.getByLabelText("白名单命令列表"), {
+      target: { value: "session_list\n  approval_resolve \n\n,session_send," },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存白名单" }));
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("remote_whitelist_set", {
+        whitelist: ["session_list", "approval_resolve", "session_send"],
+      }),
+    );
+    await screen.findByText("白名单已保存并生效。");
+  });
+
+  it("关闭开关立即下发空清单解除限制", async () => {
+    // 初始已有白名单（开关为开），点击开关关闭后应立即保存空清单。
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status") return { state: "paired", phoneOnline: false } as RemoteStatus;
+      if (name === "remote_whitelist_get") return ["session_list"];
+      if (name === "remote_audit_list") return [];
+      return null;
+    });
+    render(<RemotePanel />);
+    const toggle = await screen.findByRole("switch", { name: "限制手机可执行的命令" });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(mocks.command).toHaveBeenCalledWith("remote_whitelist_set", { whitelist: [] }),
+    );
+    await screen.findByText("白名单已关闭，手机可执行全部命令。");
+  });
+
+  it("已有白名单时回填开关与命令列表", async () => {
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status") return { state: "paired", phoneOnline: false } as RemoteStatus;
+      if (name === "remote_whitelist_get") return ["session_list", "session_send"];
+      if (name === "remote_audit_list") return [];
+      return null;
+    });
+    render(<RemotePanel />);
+    const toggle = await screen.findByRole("switch", { name: "限制手机可执行的命令" });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    await waitFor(() =>
+      expect((screen.getByLabelText("白名单命令列表") as HTMLTextAreaElement).value).toBe(
+        "session_list\nsession_send",
+      ),
+    );
+  });
+});
+
+describe("手机连接面板：最近远程活动", () => {
+  it("渲染审计条目的类型标签与命令结果", async () => {
+    const rows: AuditRecord[] = [
+      {
+        time: Date.UTC(2026, 11, 16, 2, 30, 0),
+        kind: "cmd",
+        name: "workspace_open",
+        ok: false,
+        code: "CMD_FORBIDDEN",
+        detail: "",
+      },
+      { time: Date.UTC(2026, 11, 16, 2, 0, 0), kind: "pair", detail: "配对成功" },
+    ];
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status") return { state: "disabled" } satisfies RemoteStatus;
+      if (name === "remote_whitelist_get") return [];
+      if (name === "remote_audit_list") return rows;
+      return null;
+    });
+    render(<RemotePanel />);
+    await screen.findByText("workspace_open · 失败（CMD_FORBIDDEN）");
+    expect(screen.getByText("配对")).toBeInTheDocument();
+    expect(screen.getByText("配对成功")).toBeInTheDocument();
+    // 刷新按钮重新拉取审计。
+    const before = mocks.command.mock.calls.filter(([name]) => name === "remote_audit_list").length;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() =>
+      expect(mocks.command.mock.calls.filter(([name]) => name === "remote_audit_list").length).toBe(
+        before + 1,
+      ),
+    );
+    expect(mocks.command).toHaveBeenCalledWith("remote_audit_list", { limit: 20 });
+  });
+
+  it("没有记录时显示空态文案", async () => {
+    render(<RemotePanel />);
+    await screen.findByText("暂无记录；手机发起的操作会记入本地审计日志。");
+  });
+});

@@ -6618,6 +6618,7 @@ body,
   width: 15px;
   height: 15px;
   accent-color: var(--accent);
+}
 /* ---- 手机远程（自有服务器中转）---- */
 .menu-btn {
   display: none;
@@ -6807,6 +6808,55 @@ body,
 .remote-actions {
   display: flex;
   gap: 10px;
+}
+.remote-whitelist-textarea {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  min-height: 96px;
+}
+.remote-audit-box {
+  margin-top: 4px;
+}
+.remote-audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.remote-audit-head span {
+  font-size: 13px;
+  font-weight: 600;
+}
+.remote-audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.remote-audit-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.remote-audit-time {
+  color: var(--muted);
+  flex: none;
+  min-width: 132px;
+}
+.remote-audit-kind {
+  flex: none;
+  color: var(--accent);
+}
+.remote-audit-meta {
+  color: var(--muted);
+  word-break: break-all;
 }
 
 @media (max-width: 700px) {

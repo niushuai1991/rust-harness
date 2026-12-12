@@ -387,3 +387,14 @@ export type RemoteStatus =
   | { state: "paired"; server: string; phoneOnline: boolean; qr: string }
   | { state: "reconnecting"; server: string; attempt: number }
   | { state: "error"; server: string; message: string };
+
+// 远程审计记录（remote_audit_list 命令，桌面端 remote-audit.jsonl 的尾部条目）。
+export type AuditRecord = {
+  // Unix 毫秒时间戳。
+  time: number;
+  kind: "cmd" | "pair" | "phone-online" | "phone-offline" | "room-gone";
+  name?: string | null;
+  ok?: boolean | null;
+  code?: string | null;
+  detail: string;
+};

@@ -21,6 +21,46 @@ pub struct RemoteConfig {
     /// 中转服务地址：`https://host`（自动映射 wss）或 `ws(s)://host[:port]`。
     pub server_url: String,
     pub enabled: bool,
+    /// 命令白名单：空 = 允许全部（默认，与历史行为一致）；非空 = 仅允许列表内命令。
+    #[serde(default)]
+    pub cmd_whitelist: Vec<String>,
+}
+
+/// 远程审计条目：桥接产生的可追溯事件，由宿主决定落盘方式。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    /// Unix 毫秒时间戳（桥接生成时填充）。
+    pub time: u64,
+    pub kind: AuditKind,
+    /// 命令类条目的命令名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 命令类条目的执行结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    /// 命令类条目的错误码（成功时缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// 人类可读补充说明。
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// 审计条目类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuditKind {
+    /// 手机发起的命令（含白名单拒绝）。
+    Cmd,
+    /// 配对绑定成功（含重连）。
+    Pair,
+    /// 手机上线。
+    PhoneOnline,
+    /// 手机下线。
+    PhoneOffline,
+    /// 房间被回收，需要重新配对。
+    RoomGone,
 }
 
 /// 桥接状态（设置页徽标与配对二维码消费）。
@@ -75,6 +115,8 @@ pub trait RemoteHost: Send + Sync + 'static {
         name: String,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, CmdError>;
+    /// 审计上报（宿主落盘或转发）；桥接不消费结果。
+    async fn audit(&self, entry: AuditEntry);
     /// 状态上报。
     fn report_state(&self, state: BridgeState);
 }
@@ -145,6 +187,15 @@ async fn run(host: Arc<dyn RemoteHost>) {
                 attempt = 0;
             }
             Exit::RoomGone => {
+                host.audit(AuditEntry {
+                    time: unix_ms(),
+                    kind: AuditKind::RoomGone,
+                    name: None,
+                    ok: None,
+                    code: None,
+                    detail: "房间已回收，需要重新配对".into(),
+                })
+                .await;
                 host.store_token(None).await;
                 attempt = 0;
             }
@@ -209,6 +260,7 @@ async fn serve_once(
             }
         }
     });
+    let prior_token = token.clone();
     let hello = Frame::Hello {
         role: Role::Device,
         name: host.device_name(),
@@ -226,6 +278,8 @@ async fn serve_once(
     }
     // 握手应答：等待 hello-ok 或 error。
     let handshake = tokio::time::timeout(CONNECT_TIMEOUT, read_handshake(&mut stream)).await;
+    // 握手时仍在等待扫码时，随后的首个手机上线即「配对成功」。
+    let mut pair_pending = false;
     let room_token = match handshake {
         Ok(Handshake::Bound {
             token,
@@ -242,7 +296,21 @@ async fn serve_once(
                     server: server.to_string(),
                     phone_online: false,
                 });
+                host.audit(AuditEntry {
+                    time: unix_ms(),
+                    kind: AuditKind::Pair,
+                    name: None,
+                    ok: None,
+                    code: None,
+                    detail: if prior_token.is_none() {
+                        "首次配对".into()
+                    } else {
+                        "重新连接".into()
+                    },
+                })
+                .await;
             } else if let Some(pair_code) = pair_code {
+                pair_pending = true;
                 host.report_state(BridgeState::WaitingPair {
                     server: server.to_string(),
                     pair_code,
@@ -270,6 +338,7 @@ async fn serve_once(
     };
     // 透传泵。
     let _ = room_token;
+    let whitelist = config_rx.borrow().cmd_whitelist.clone();
     let mut last_inbound = tokio::time::Instant::now();
     let mut ping_tick = tokio::time::interval(PING_INTERVAL);
     ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -278,7 +347,9 @@ async fn serve_once(
             inbound = stream.next() => match inbound {
                 Some(Ok(Message::Text(text))) => {
                     last_inbound = tokio::time::Instant::now();
-                    if !handle_frame(host, server, &tx, &text).await {
+                    if !handle_frame(host, server, &tx, &whitelist, &mut pair_pending, &text)
+                        .await
+                    {
                         break Exit::Disconnected;
                     }
                 }
@@ -356,6 +427,8 @@ async fn handle_frame(
     host: &Arc<dyn RemoteHost>,
     server: &str,
     tx: &mpsc::Sender<String>,
+    whitelist: &[String],
+    pair_pending: &mut bool,
     text: &str,
 ) -> bool {
     let frame = match parse_frame(text) {
@@ -365,13 +438,46 @@ async fn handle_frame(
     match frame {
         Frame::Data { payload } => match serde_json::from_value::<Payload>(payload) {
             Ok(Payload::Cmd { id, name, params }) => {
+                if !cmd_allowed(&name, whitelist) {
+                    let error =
+                        CmdError::new("CMD_FORBIDDEN", format!("命令 {name} 不在远程命令白名单内"));
+                    host.audit(AuditEntry {
+                        time: unix_ms(),
+                        kind: AuditKind::Cmd,
+                        name: Some(name),
+                        ok: Some(false),
+                        code: Some(error.code.clone()),
+                        detail: String::new(),
+                    })
+                    .await;
+                    let res = Payload::CmdRes {
+                        id,
+                        ok: false,
+                        result: None,
+                        error: Some(error),
+                    };
+                    if let Ok(text) = data_frame(&res).and_then(|frame| write_frame(&frame)) {
+                        let _ = tx.send(text).await;
+                    }
+                    return true;
+                }
                 let host = host.clone();
                 let tx = tx.clone();
+                let cmd_name = name.clone();
                 tokio::spawn(async move {
                     let (ok, result, error) = match host.execute_cmd(name, params).await {
                         Ok(value) => (true, Some(value), None),
                         Err(err) => (false, None, Some(err)),
                     };
+                    host.audit(AuditEntry {
+                        time: unix_ms(),
+                        kind: AuditKind::Cmd,
+                        name: Some(cmd_name),
+                        ok: Some(ok),
+                        code: error.as_ref().map(|err| err.code.clone()),
+                        detail: String::new(),
+                    })
+                    .await;
                     let res = Payload::CmdRes {
                         id,
                         ok,
@@ -394,6 +500,24 @@ async fn handle_frame(
                 server: server.to_string(),
                 phone_online: online,
             });
+            // 等待扫码期间的首次上线即配对成功；之后的上线/下线记手机连接状态。
+            let (kind, detail) = if online && *pair_pending {
+                *pair_pending = false;
+                (AuditKind::Pair, "配对成功".to_string())
+            } else if online {
+                (AuditKind::PhoneOnline, String::new())
+            } else {
+                (AuditKind::PhoneOffline, String::new())
+            };
+            host.audit(AuditEntry {
+                time: unix_ms(),
+                kind,
+                name: None,
+                ok: None,
+                code: None,
+                detail,
+            })
+            .await;
         }
         Frame::Ping => {
             let pong = write_frame(&Frame::Pong).unwrap_or_default();
@@ -411,6 +535,19 @@ fn event_frame(event: LiveEvent) -> Result<Frame, serde_json::Error> {
     data_frame(&Payload::Event {
         live: serde_json::to_value(event)?,
     })
+}
+
+/// 命令是否允许执行：白名单为空表示不限制。
+fn cmd_allowed(name: &str, whitelist: &[String]) -> bool {
+    whitelist.is_empty() || whitelist.iter().any(|entry| entry == name)
+}
+
+/// 当前 Unix 毫秒时间戳（时钟倒退时退化为 0）。
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// 服务器地址 → 中转 WS 端点（`/ws`）。
@@ -455,5 +592,51 @@ mod tests {
         );
         assert_eq!(ws_url("relay.example.com"), None);
         assert_eq!(ws_url(""), None);
+    }
+
+    #[test]
+    fn empty_whitelist_allows_everything() {
+        assert!(cmd_allowed("workspace_open", &[]));
+        assert!(cmd_allowed("session_send", &[]));
+    }
+
+    #[test]
+    fn non_empty_whitelist_is_exact_match() {
+        let whitelist = vec!["session_list".to_string(), "session_send".to_string()];
+        assert!(cmd_allowed("session_list", &whitelist));
+        assert!(!cmd_allowed("session_lists", &whitelist));
+        assert!(!cmd_allowed("workspace_open", &whitelist));
+    }
+
+    #[test]
+    fn audit_entry_serializes_camel_case_without_nulls() {
+        let entry = AuditEntry {
+            time: 1_700_000_000_000,
+            kind: AuditKind::Cmd,
+            name: Some("session_list".into()),
+            ok: Some(false),
+            code: Some("CMD_FORBIDDEN".into()),
+            detail: String::new(),
+        };
+        let text = serde_json::to_string(&entry).unwrap();
+        assert!(text.contains("\"kind\":\"cmd\""));
+        assert!(
+            text.contains("\"time\":1700000000000"),
+            "time 应保持原字段名 camelCase：{text}"
+        );
+        assert!(!text.contains("null"), "None 字段不应出现在线格式：{text}");
+        assert!(text.contains("\"name\""));
+    }
+
+    #[test]
+    fn audit_kinds_use_kebab_case() {
+        assert_eq!(
+            serde_json::to_value(AuditKind::PhoneOnline).unwrap(),
+            serde_json::json!("phone-online")
+        );
+        assert_eq!(
+            serde_json::to_value(AuditKind::RoomGone).unwrap(),
+            serde_json::json!("room-gone")
+        );
     }
 }
