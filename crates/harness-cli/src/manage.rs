@@ -748,82 +748,21 @@ pub enum PluginMarketCmd {
 fn parse_market_source(
     source: &str,
 ) -> AppResult<harness_runtime::file_plugins::registry::MarketplaceSource> {
-    use harness_runtime::file_plugins::registry::MarketplaceSource;
-    let path = std::path::Path::new(source);
-    if path.is_dir() {
-        return Ok(MarketplaceSource::Local {
-            path: path.to_path_buf(),
-        });
-    }
-    if source.ends_with(".git")
-        || source.starts_with("http://")
-        || source.starts_with("https://")
-        || source.starts_with("git@")
-    {
-        return Ok(MarketplaceSource::Git {
-            url: source.to_string(),
-        });
-    }
-    if !source.contains(':') && source.split('/').count() == 2 {
-        return Ok(MarketplaceSource::Github {
-            repo: source.to_string(),
-        });
-    }
-    Err(AppError::new(
-        "FILE_PLUGIN_MARKETPLACE",
-        "Unrecognized marketplace source: expected a local directory, git URL, or owner/repo",
-    ))
-}
-
-fn enabled_table(data_dir: &std::path::Path) -> serde_json::Value {
-    let path = data_dir.join("settings.json");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("enabledPlugins").cloned())
-            .unwrap_or(serde_json::json!({})),
-        Err(_) => serde_json::json!({}),
-    }
-}
-
-fn set_enabled_flag(data_dir: &std::path::Path, id: &str, enabled: bool) -> AppResult<()> {
-    let path = data_dir.join("settings.json");
-    let mut settings: serde_json::Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
-            AppError::new(
-                "FILE_PLUGIN_ENABLED",
-                format!("settings.json is not valid JSON: {e}"),
-            )
-        })?,
-        Err(_) => serde_json::json!({}),
-    };
-    let object = settings
-        .as_object_mut()
-        .ok_or_else(|| AppError::new("FILE_PLUGIN_ENABLED", "settings.json must be an object"))?;
-    let table = object
-        .entry("enabledPlugins")
-        .or_insert_with(|| serde_json::json!({}));
-    table
-        .as_object_mut()
-        .ok_or_else(|| AppError::new("FILE_PLUGIN_ENABLED", "enabledPlugins must be an object"))?
-        .insert(id.to_string(), serde_json::json!(enabled));
-    let bytes = serde_json::to_vec_pretty(&settings)
-        .map_err(|e| AppError::new("FILE_PLUGIN_ENABLED", e.to_string()))?;
-    std::fs::write(&path, bytes)
-        .map_err(|e| AppError::new("FILE_PLUGIN_ENABLED", format!("write settings.json: {e}")))?;
-    Ok(())
+    harness_runtime::file_plugins::marketplace::parse_market_source(source)
 }
 
 pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {
     let data_dir = runtime.workspaces.data_dir().to_path_buf();
     let plugins_dir = data_dir.join("plugins");
     use harness_runtime::file_plugins::{
-        enabled::merge_enabled_plugins, install, marketplace, registry::InstalledRegistry,
+        enabled::{merge_enabled_plugins, read_enabled_layer, set_user_enabled_flag},
+        install, marketplace,
+        registry::InstalledRegistry,
     };
     match args.cmd.unwrap_or(PluginCmd::List) {
         PluginCmd::List => {
             let (registry, _) = InstalledRegistry::load(&plugins_dir)?;
-            let table = enabled_table(&data_dir);
+            let table = read_enabled_layer(&data_dir.join("settings.json"));
             let enabled = merge_enabled_plugins(&[&table]);
             println!("id\\tversion\\tstate\\tinstallPath");
             for (id, entries) in &registry.plugins {
@@ -845,7 +784,7 @@ pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {
         }
         PluginCmd::Install { spec } => {
             let entry = install::install_plugin(&plugins_dir, &spec)?;
-            set_enabled_flag(&data_dir, &spec, true)?;
+            set_user_enabled_flag(&data_dir, &spec, true)?;
             println!("installed {spec} {} (enabled)", entry.version);
             Ok(())
         }
@@ -857,18 +796,18 @@ pub async fn plugin(runtime: Arc<Runtime>, args: PluginArgs) -> AppResult<()> {
                     format!("plugin {spec} is not installed"),
                 ));
             }
-            set_enabled_flag(&data_dir, &spec, true)?;
+            set_user_enabled_flag(&data_dir, &spec, true)?;
             println!("enabled {spec}");
             Ok(())
         }
         PluginCmd::Disable { spec } => {
-            set_enabled_flag(&data_dir, &spec, false)?;
+            set_user_enabled_flag(&data_dir, &spec, false)?;
             println!("disabled {spec}");
             Ok(())
         }
         PluginCmd::Uninstall { spec } => {
             install::uninstall_plugin(&plugins_dir, &spec)?;
-            set_enabled_flag(&data_dir, &spec, false)?;
+            set_user_enabled_flag(&data_dir, &spec, false)?;
             println!("uninstalled {spec}");
             Ok(())
         }

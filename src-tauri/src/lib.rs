@@ -3,6 +3,7 @@ mod artifact_commands;
 mod browser_backend;
 mod commands;
 mod desktop;
+mod file_plugin_commands;
 mod plugin_commands;
 pub mod uninstall;
 mod web_panel;

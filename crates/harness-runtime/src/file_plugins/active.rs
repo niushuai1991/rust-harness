@@ -191,6 +191,35 @@ pub fn active_commands(
     Ok(out)
 }
 
+/// `/插件名:命令名 参数` 展开为提示词正文；形状不符或未命中返回 `None`，
+/// 由调用方按普通消息处理。CLI REPL 与桌面发送共用此展开语义。
+pub fn expand_active_command(
+    data_dir: &Path,
+    workspace_root: Option<&Path>,
+    input: &str,
+) -> AppResult<Option<String>> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return Ok(None);
+    }
+    let mut parts = trimmed[1..].splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or_default().trim_end();
+    if !name.contains(':') {
+        return Ok(None);
+    }
+    let args = parts.next().unwrap_or("");
+    let command = active_commands(data_dir, workspace_root)?
+        .into_iter()
+        .find(|c| c.full_name == name);
+    let Some(command) = command else {
+        return Ok(None);
+    };
+    Ok(Some(super::components::expand_command(
+        &command.content,
+        args,
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,5 +411,28 @@ mod tests {
         assert_eq!(active[0].manifest.name, None);
         let roots = active_skill_roots(data.path(), None).unwrap();
         assert_eq!(roots.len(), 1);
+    }
+
+    #[test]
+    fn expand_active_command_matches_full_name_and_args() {
+        let data = tempfile::tempdir().unwrap();
+        build_cache(data.path(), "m1", "demo", "1.0.0");
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        enable(data.path(), "demo@m1");
+        let expand = |input: &str| expand_active_command(data.path(), None, input).unwrap();
+        assert_eq!(expand("/demo:greet 世界").as_deref(), Some("你好 世界"));
+        assert_eq!(expand("/demo:greet").unwrap().trim_end(), "你好");
+        assert_eq!(expand("/demo:missing x"), None, "未命中命令返回 None");
+        assert_eq!(expand("/other"), None, "无冒号不是插件命令");
+        assert_eq!(expand("普通消息"), None, "非斜杠输入返回 None");
+        // 禁用插件后命令不再展开
+        std::fs::write(
+            data.path().join("settings.json"),
+            r#"{"enabledPlugins": {"demo@m1": false}}"#,
+        )
+        .unwrap();
+        assert_eq!(expand("/demo:greet x"), None);
     }
 }

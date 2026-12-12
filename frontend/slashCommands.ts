@@ -43,16 +43,28 @@ export function expandSlashPrompt(input: string): SlashPromptExpansion {
 
 // 过滤候选：exact 命中优先于 prefix 命中，各自保持注册顺序；容忍前导 '/'；空查询返回全量。
 // 草稿态（尚未创建会话）跳过依赖会话的命令，与 CLI/TUI 参考实现的命令级可用性过滤一致。
-export function filterSlashCommands(query: string, options: { draft?: boolean } = {}): SlashSpec[] {
+// extra 为插件提供的命令（`插件名:命令名`），排在内置命令之后，不参与 requiresSession 过滤。
+export function filterSlashCommands(
+  query: string,
+  options: { draft?: boolean; extra?: SlashSpec[] } = {},
+): SlashSpec[] {
   const q = query.replace(/^\//, "").toLowerCase();
   const exact: SlashSpec[] = [],
     prefix: SlashSpec[] = [];
-  for (const spec of SLASH_COMMANDS) {
+  const all = options.extra?.length ? [...SLASH_COMMANDS, ...options.extra] : SLASH_COMMANDS;
+  for (const spec of all) {
     if (options.draft && spec.requiresSession) continue;
     if (spec.name === q) exact.push(spec);
     else if (spec.name.startsWith(q)) prefix.push(spec);
   }
   return [...exact, ...prefix];
+}
+
+// 输入是否可能命中插件命令（`/插件名:命令名 …`）：以 '/' 开头且首段含 ':'。
+// 发送前用它决定是否调用后端展开；真正的匹配由后端按启用插件命令表完成。
+export function looksLikePluginCommand(input: string): boolean {
+  const token = input.trimStart().split(/\s/, 1)[0] ?? "";
+  return token.startsWith("/") && token.includes(":");
 }
 
 // 光标仍在首命令 token 内时返回该 token（以 '/' 开头），否则 null。

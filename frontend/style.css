@@ -6598,3 +6598,24 @@ body,
   background: var(--surface);
   color: var(--text);
 }
+
+/* 文件插件面板：安装行的启用开关与行内动作保持紧凑排布。 */
+.file-plugins-panel h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 22px 0 10px;
+}
+.file-plugin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.file-plugin-toggle input {
+  padding: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
