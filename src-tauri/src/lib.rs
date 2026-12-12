@@ -5,6 +5,7 @@ mod commands;
 mod desktop;
 mod file_plugin_commands;
 mod plugin_commands;
+mod remote;
 pub mod uninstall;
 mod web_panel;
 use tauri::Manager;
@@ -78,6 +79,7 @@ pub fn run() {
         }
         // 后台运行的会话没有 session_send 的通道。常驻转发持久事件，保证切入会话后
         // 可见插话及随后工具结果；自动化新建会话另发事件更新侧栏。
+        // delta/status 走独立流事件：远程发起的回合在桌面也能看到流式增量。
         let automations_handle = app.handle().clone();
         let mut automation_events = runtime.subscribe();
         tauri::async_runtime::spawn(async move {
@@ -99,13 +101,25 @@ pub fn run() {
                             );
                         }
                     }
-                    Ok(_) => {}
+                    Ok(
+                        event @ (harness_contracts::LiveEvent::Delta { .. }
+                        | harness_contracts::LiveEvent::Status { .. }),
+                    ) => {
+                        let _ = tauri::Emitter::emit_to(
+                            &automations_handle,
+                            "main",
+                            "session-stream-event",
+                            event,
+                        );
+                    }
                     // 常驻监听不因积压退出；丢几条事件只影响该次侧栏刷新。
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
             }
         });
+        // 手机远程控制桥接：配置存 KV，状态与命令回环由 remote 模块管理。
+        remote::install(app.handle(), runtime.clone())?;
         app.manage(runtime);
         // @ 文件引用候选的文件列表缓存：TTL 内按键查询免重扫（见 harness-platform mentions）。
         app.manage(std::sync::Arc::new(

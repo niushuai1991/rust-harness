@@ -7,7 +7,7 @@ import {
   type PlanTab,
   type SideTabId,
 } from "./sidePanelStore";
-import { command } from "./api";
+import { command, desktop } from "./api";
 import { ChangesView } from "./ChangesView";
 import { PreviewView } from "./PreviewView";
 import { WebPanel } from "./WebPanel";
@@ -171,7 +171,11 @@ export function SidePanel({
           />
         );
       case "web":
-        return <WebPanel url={webUrl} />;
+        return desktop() ? (
+          <WebPanel url={webUrl} />
+        ) : (
+          <div className="side-empty">网页面板需要在桌面端使用</div>
+        );
       // 侧聊内容由下方常驻挂载渲染。
       case "chat":
         return null;
@@ -186,6 +190,8 @@ export function SidePanel({
       <header className="side-panel-head">
         <div className="side-panel-tabs" role="tablist" aria-label="面板视图">
           {tabs.map((tab) => {
+            // 「网页」标签依赖桌面 WebView2，浏览器（手机）模式隐藏入口。
+            if (tab === "web" && !desktop()) return null;
             const label = tabLabel(tab, planTabs);
             return (
               <div key={tab} className={`side-tab${activeTab === tab ? " is-active" : ""}`}>

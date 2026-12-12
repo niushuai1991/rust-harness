@@ -1,0 +1,23 @@
+[package]
+name = "harness-remote"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "桌面端手机远程控制桥接：出站连接、配对状态机、命令回环与事件转发"
+
+[dependencies]
+async-trait = { workspace = true }
+futures = { workspace = true }
+harness-contracts = { workspace = true }
+harness-remote-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+harness-relay = { workspace = true }
+axum = { workspace = true }
+rand = { workspace = true }

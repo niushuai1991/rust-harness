@@ -379,3 +379,11 @@ export interface FilePluginCommand {
   fullName: string;
   description: string | null;
 }
+// 桌面端「手机连接」桥接状态（remote_status 命令与 remote-state 事件的负载）。
+export type RemoteStatus =
+  | { state: "disabled" }
+  | { state: "connecting"; server: string }
+  | { state: "waitingPair"; server: string; pairCode: string; qr: string }
+  | { state: "paired"; server: string; phoneOnline: boolean; qr: string }
+  | { state: "reconnecting"; server: string; attempt: number }
+  | { state: "error"; server: string; message: string };

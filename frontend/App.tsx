@@ -1,5 +1,5 @@
 import { fileTokenUnderCursor, completeFile } from "./fileMentions";
-import { isTauri } from "@tauri-apps/api/core";
+import { Channel, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -17,6 +17,7 @@ import {
   GitCompareArrows,
   Goal,
   ListTodo,
+  Menu,
   MessageSquare,
   Paperclip,
   PanelRight,
@@ -143,6 +144,7 @@ import type {
   WorkspaceRemovalSummary,
   WorkspaceRevealSummary,
 } from "./types";
+import { isDesktopOnline, subscribeDesktopOnline, subscribeRemoteEvent } from "./remoteTransport";
 
 type Panel = "presets" | "skills" | "tasks" | "automations" | null;
 type SessionContextMenu = { sessionId: string; x: number; y: number };
@@ -335,6 +337,9 @@ export default function App() {
     }
   });
   const [query, setQuery] = useState("");
+  // 手机远程（浏览器模式）：电脑在线徽标；≤700px 侧栏抽屉开关。
+  const [desktopOnline, setDesktopOnline] = useState(isDesktopOnline());
+  const [mobileNav, setMobileNav] = useState(false);
   const [sessionContextMenu, setSessionContextMenu] = useState<SessionContextMenu | null>(null),
     [sessionRename, setSessionRename] = useState<SessionRenameDraft | null>(null),
     [sessionRenameError, setSessionRenameError] = useState("");
@@ -707,6 +712,85 @@ export default function App() {
     return () => {
       disposed = true;
       stop?.();
+    };
+  }, []);
+  // 桌面：流式增量与运行状态经广播补发——远程（手机）发起的回合在桌面也有流式显示。
+  // receive 对 delta 按 seen 键去重、事件按 id 去重，与 Channel 的重复投递安全。
+  useEffect(() => {
+    if (!desktop()) return;
+    let disposed = false,
+      stop: (() => void) | undefined;
+    listen<LiveEvent>("session-stream-event", (event) => {
+      useChat.getState().receive(event.payload);
+    })
+      .then((un) => {
+        if (disposed) un();
+        else stop = un;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
+  // 手机浏览器模式：远程事件流统一路由——时间线、回合结束重载与自动化侧栏刷新。
+  useEffect(() => {
+    if (desktop()) return;
+    const offEvents = subscribeRemoteEvent((event) => {
+      useChat.getState().receive(event);
+      if (event.type !== "durable") return;
+      if (event.event.kind === "turn.end" && activeSessionId.current === event.event.sessionId)
+        void loadLatestTimeline(event.event.sessionId);
+      if (event.event.kind === "automation.triggered")
+        void command<SessionInfo>("session_get", { sessionId: event.event.sessionId })
+          .then((s) => {
+            setAllSessions((old) => upsertSession(old, s));
+            setSessions((old) =>
+              old.some((item) => item.id === s.id)
+                ? old
+                : s.workspaceId === activeWorkspaceId.current
+                  ? [s, ...old]
+                  : old,
+            );
+          })
+          .catch(() => {});
+    });
+    const offOnline = subscribeDesktopOnline(setDesktopOnline);
+    return () => {
+      offEvents();
+      offOnline();
+    };
+  }, []);
+  // 桌面：手机远程的命令回环执行器——桥接转来手机请求，这里调用真实命令并回传结果。
+  useEffect(() => {
+    if (!desktop()) return;
+    let disposed = false;
+    const stops: Array<() => void> = [];
+    listen<{ reqId: number; name: string; params?: Record<string, unknown> }>(
+      "remote-cmd-request",
+      async (event) => {
+        const { reqId, name, params } = event.payload;
+        try {
+          const body: Record<string, unknown> = { ...(params ?? {}) };
+          // 回环执行不回放 Channel 事件：桌面靠广播流事件、手机靠远程事件流。
+          if (name === "session_send" || name === "session_resume") body.onEvent = new Channel();
+          const result = await command<unknown>(name, body);
+          await command("remote_cmd_result", { payload: { reqId, ok: true, result } });
+        } catch (e) {
+          await command("remote_cmd_result", {
+            payload: { reqId, ok: false, error: { code: "DESKTOP", message: errorText(e) } },
+          }).catch(() => {});
+        }
+      },
+    )
+      .then((un) => {
+        if (disposed) un();
+        else stops.push(un);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stops.forEach((stop) => stop());
     };
   }, []);
   const latestBoundary = [...events]
@@ -1193,6 +1277,7 @@ export default function App() {
   async function openWorkspace() {
     setBusy(true);
     await attempt(async () => {
+      if (!desktop()) throw new Error("选择项目目录需要在桌面端进行");
       const path = await open({ directory: true, multiple: false, title: "选择原项目目录" });
       if (path) setWsDialog({ mode: "create", path, name: basename(path), execMode: "direct" });
     });
@@ -1417,6 +1502,7 @@ export default function App() {
         activeWorkspaceId.current === workspace;
       setImporting(true);
       try {
+        if (!desktop()) throw new Error("添加附件需要在桌面端进行");
         const path = await open({
           multiple: false,
           directory: false,
@@ -1442,6 +1528,7 @@ export default function App() {
       activeSessionId.current === id &&
       activeWorkspaceId.current === workspace;
     try {
+      if (!desktop()) throw new Error("添加附件需要在桌面端进行");
       const path = await open({
         multiple: false,
         directory: false,
@@ -2181,6 +2268,7 @@ export default function App() {
   }
   // 侧栏跨工作区点击：同工作区直接打开，跨工作区先切工作区再经 pendingJump 跳转。
   function openFromSidebar(s: SessionInfo) {
+    setMobileNav(false);
     if (s.workspaceId === workspaceId) {
       void openSession(s.id);
       setText("");
@@ -2453,6 +2541,7 @@ export default function App() {
   }
   async function exportSession(targetSessionId: string) {
     await attempt(async () => {
+      if (!desktop()) throw new Error("导出会话需要在桌面端进行");
       const path = await save({
         defaultPath: "rust-harness-session.json",
         filters: [{ name: "JSON", extensions: ["json"] }],
@@ -2468,7 +2557,10 @@ export default function App() {
     });
   }
   return (
-    <div className="app" aria-hidden={settingsOpen || undefined}>
+    <div
+      className={`app${mobileNav ? " mobile-nav-open" : ""}`}
+      aria-hidden={settingsOpen || undefined}
+    >
       <SessionSidebar
         {...{
           sidebarWidth,
@@ -2512,6 +2604,10 @@ export default function App() {
         }}
         {...{ openSettings, startSidebarDrag }}
       />
+      {mobileNav && <div className="mobile-backdrop" onClick={() => setMobileNav(false)} />}
+      {!desktop() && !desktopOnline && (
+        <div className="remote-offline-banner">电脑不在线，操作暂不可用；连接恢复后自动继续。</div>
+      )}
       {sessionPop &&
         createPortal(
           <SessionPopCard title={sessionPop.title} time={sessionPop.time} rect={sessionPop.rect} />,
@@ -2519,6 +2615,14 @@ export default function App() {
         )}
       <main className="main">
         <header className="topbar">
+          <button
+            type="button"
+            className="menu-btn"
+            aria-label="打开项目导航"
+            onClick={() => setMobileNav(true)}
+          >
+            <Menu size={18} />
+          </button>
           <div className="breadcrumb">
             <strong className="topbar-session-title">
               {session?.title ?? (drafting ? "新会话" : "新的可能，从这里开始")}

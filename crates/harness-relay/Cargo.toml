@@ -1,0 +1,21 @@
+[package]
+name = "harness-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "手机远程控制的中转服务：配对鉴权、心跳与 data 帧透传，静态托管手机页面"
+
+[dependencies]
+axum = { workspace = true }
+futures = { workspace = true }
+harness-remote-protocol = { workspace = true }
+rand = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true }
