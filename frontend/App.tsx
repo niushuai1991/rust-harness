@@ -622,11 +622,9 @@ export default function App() {
     };
   }, []);
   // 侧栏「自动化」徽标：跟随工作区拉取任务数，面板增删后经 onChanged 刷新。
+  // 侧栏「自动化」徽标：跟随工作区拉取任务数，面板增删后经 onChanged 刷新。
+  // 手机端同样经远程回环拉取。
   useEffect(() => {
-    if (!desktop()) {
-      setAutomationCount(null);
-      return;
-    }
     let alive = true;
     command<unknown[]>("automation_list", { workspaceId })
       .then((list) => {
@@ -642,10 +640,6 @@ export default function App() {
   // 技能名单：跟随工作区拉取（composer $ 补全候选）；草稿态跟随草稿目标项目，读取失败退化为空（无补全）。
   const skillWorkspaceId = drafting ? (draftWorkspaceId ?? workspaceId) : workspaceId;
   useEffect(() => {
-    if (!desktop()) {
-      setSkills([]);
-      return;
-    }
     let alive = true;
     command<SkillInfo[]>("skill_list", { workspaceId: skillWorkspaceId })
       .then((list) => {
@@ -660,7 +654,7 @@ export default function App() {
   }, [skillWorkspaceId]);
   // 插件命令清单：与技能同源跟随工作区/草稿项目；读取失败退化为空（菜单只剩内置命令）。
   useEffect(() => {
-    if (!desktop() || !skillWorkspaceId) {
+    if (!skillWorkspaceId) {
       setPluginCommands([]);
       return;
     }
@@ -958,7 +952,7 @@ export default function App() {
   );
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
   useEffect(() => {
-    if (!fileToken || !desktop() || (!sessionId && !draftWorkspaceId)) {
+    if (!fileToken || (!sessionId && !draftWorkspaceId)) {
       setMentionFiles([]);
       return;
     }
@@ -1087,7 +1081,7 @@ export default function App() {
   // 打开/切换项目即视为使用：跨重启保留，下次启动恢复该项目；启动装载本身不写回（值来自 KV）。
   const lastSavedWorkspace = useRef<string | null>(null);
   useEffect(() => {
-    if (!desktop() || !workspaceId) return;
+    if (!workspaceId) return;
     if (lastSavedWorkspace.current === null) {
       lastSavedWorkspace.current = workspaceId;
       return;
@@ -2680,12 +2674,6 @@ export default function App() {
             )}
           </div>
         </header>
-        {!desktop() && (
-          <div className="host-banner">
-            <Terminal size={16} />
-            当前为界面预览，需要桌面宿主才能访问工作区和模型。
-          </div>
-        )}
         {error && (
           <div role="alert" className="alert">
             <span>{error}</span>

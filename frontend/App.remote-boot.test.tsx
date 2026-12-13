@@ -1,7 +1,7 @@
 // 手机浏览器模式（远程回环）的启动加载：项目、模型与审批轮询命令不再被
 // desktop() 守卫挡住——回环执行器已在桌面端就绪，手机端挂载后应立即拉取数据。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
 import { assertNoAppGlobalStyle } from "./test-style-guard";
 import { useChat } from "./store";
@@ -86,6 +86,22 @@ const provider = {
   disabledModels: [],
 };
 
+const timelineSnapshot = {
+  sessionId: "s1",
+  throughSeq: "2",
+  turns: [{ startSeq: "1", endSeq: null, status: null, finalMessageId: null }],
+  events: [
+    {
+      id: "e1",
+      sessionId: "s1",
+      seq: "1",
+      kind: "user.message",
+      data: { content: "帮我看下登录状态" },
+      createdAt: "",
+    },
+  ],
+};
+
 beforeEach(() => {
   mocks.listeners.clear();
   mocks.remoteEventSubs.clear();
@@ -99,13 +115,14 @@ beforeEach(() => {
   });
   useSidePanel.getState().reset();
   mocks.command.mockReset();
-  mocks.command.mockImplementation(async (name: string) => {
+  mocks.command.mockImplementation(async (name: string, args: any) => {
     if (name === "workspace_list") return [workspace];
     if (name === "model_list") return [model];
     if (name === "provider_list") return [provider];
     if (name === "default_selection_get") return null;
     if (name === "approval_mode_get") return "ask";
-    if (name === "session_list") return [];
+    if (name === "session_list") return [{ id: "s1", workspaceId: "w1", title: "会话 甲" }];
+    if (name === "session_timeline") return timelineSnapshot;
     if (name === "approval_list") return [];
     if (name === "question_list") return [];
     if (name === "session_active_list") return [];
@@ -148,5 +165,14 @@ describe("手机远程：启动数据加载", () => {
         allWorkspaces: true,
       }),
     );
+  });
+
+  it("打开会话后回合导航条在手机端渲染（目录派生不被 desktop() 守卫挡住）", async () => {
+    const { fireEvent } = await import("@testing-library/react");
+    render(<App />);
+    // 初始装载进入草稿态，点开侧栏会话后加载时间线
+    fireEvent.click(await screen.findByRole("button", { name: /会话 甲/ }));
+    await screen.findByText("帮我看下登录状态");
+    expect(screen.getByLabelText("会话回合导航")).toBeInTheDocument();
   });
 });
