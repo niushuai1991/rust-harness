@@ -124,6 +124,24 @@ export function RemotePanel() {
   };
   useEffect(refreshAudit, [status]);
 
+  // 复制配对链接到剪贴板；按钮短暂显示「已复制」后还原。
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+    },
+    [],
+  );
+  function copyPairLink() {
+    const link = status?.state === "waitingPair" ? status.qr : "";
+    if (!link) return;
+    navigator.clipboard?.writeText(link).catch(() => {});
+    setCopied(true);
+    if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500);
+  }
+
   async function save(enabledNext: boolean) {
     setSaving(true);
     setError("");
@@ -250,7 +268,12 @@ export function RemotePanel() {
           )}
           <div className="remote-pair-text">
             <p>手机浏览器扫码打开配对页，即可使用与桌面一致的界面。</p>
-            <code className="remote-link">{status?.qr}</code>
+            <div className="remote-link-row">
+              <code className="remote-link">{status?.qr}</code>
+              <button type="button" className="soft" onClick={copyPairLink}>
+                {copied ? "已复制" : "复制"}
+              </button>
+            </div>
           </div>
         </div>
       )}
