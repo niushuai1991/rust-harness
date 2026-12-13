@@ -2315,6 +2315,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::remote::remote_whitelist_get,
         crate::remote::remote_whitelist_set,
         crate::remote::remote_audit_list,
+        crate::remote::remote_pair_link_get,
         crate::artifact_commands::artifact_import_data,
         crate::artifact_commands::artifact_read,
         crate::artifact_commands::artifact_save,

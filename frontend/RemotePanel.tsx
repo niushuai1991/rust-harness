@@ -50,6 +50,35 @@ function parseWhitelist(text: string): string[] {
     .filter(Boolean);
 }
 
+// 可复制链接行：点击写入剪贴板，按钮短暂显示「已复制」后还原。
+function CopyableRow({ text, ariaLabel }: { text: string; ariaLabel: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+  return (
+    <div className="remote-link-row" title={ariaLabel}>
+      <code className="remote-link">{text}</code>
+      <button
+        type="button"
+        className="soft"
+        onClick={() => {
+          navigator.clipboard?.writeText(text).catch(() => {});
+          setCopied(true);
+          if (timer.current !== null) clearTimeout(timer.current);
+          timer.current = setTimeout(() => setCopied(false), 1500);
+        }}
+      >
+        {copied ? "已复制" : "复制"}
+      </button>
+    </div>
+  );
+}
+
 export function RemotePanel() {
   const [status, setStatus] = useState<RemoteStatus | null>(null);
   const [serverUrl, setServerUrl] = useState("");
@@ -63,6 +92,8 @@ export function RemotePanel() {
   const [whitelistOn, setWhitelistOn] = useState(false);
   const [whitelistText, setWhitelistText] = useState("");
   const [audit, setAudit] = useState<AuditRecord[] | null>(null);
+  // 手机常驻连接地址（<server>/connect/<token>）：配对完成后仍可复制，手机打开即连。
+  const [pairLink, setPairLink] = useState("");
 
   useEffect(() => {
     if (!desktop()) return;
@@ -124,23 +155,23 @@ export function RemotePanel() {
   };
   useEffect(refreshAudit, [status]);
 
-  // 复制配对链接到剪贴板；按钮短暂显示「已复制」后还原。
-  const [copied, setCopied] = useState(false);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
-    },
-    [],
-  );
-  function copyPairLink() {
-    const link = status?.state === "waitingPair" ? status.qr : "";
-    if (!link) return;
-    navigator.clipboard?.writeText(link).catch(() => {});
-    setCopied(true);
-    if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
-    copiedTimer.current = setTimeout(() => setCopied(false), 1500);
-  }
+  // 常驻连接地址：仅在非禁用且非等待扫码（二维码卡片已含一次性链接）时展示。
+  useEffect(() => {
+    if (!desktop()) return;
+    if (!status || status.state === "disabled" || status.state === "waitingPair") {
+      setPairLink("");
+      return;
+    }
+    let disposed = false;
+    command<string>("remote_pair_link_get")
+      .then((link) => {
+        if (!disposed) setPairLink(link);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, [status]);
 
   async function save(enabledNext: boolean) {
     setSaving(true);
@@ -268,12 +299,17 @@ export function RemotePanel() {
           )}
           <div className="remote-pair-text">
             <p>手机浏览器扫码打开配对页，即可使用与桌面一致的界面。</p>
-            <div className="remote-link-row">
-              <code className="remote-link">{status?.qr}</code>
-              <button type="button" className="soft" onClick={copyPairLink}>
-                {copied ? "已复制" : "复制"}
-              </button>
-            </div>
+            <CopyableRow text={status?.qr ?? ""} ariaLabel="复制配对链接" />
+          </div>
+        </div>
+      )}
+      {pairLink && (
+        <div className="settings-field remote-pair-box">
+          <div className="remote-pair-text">
+            <p className="remote-link-title">手机连接地址（长期有效）</p>
+            <p>手机浏览器打开此地址即可连接本机，无需扫码；连接一次后手机会记住，之后自动重连。</p>
+            <CopyableRow text={pairLink} ariaLabel="复制手机连接地址" />
+            <p className="field-note">该地址包含连接凭据，等同电脑完全控制权限，请勿发给他人。</p>
           </div>
         </div>
       )}

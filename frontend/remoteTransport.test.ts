@@ -116,14 +116,63 @@ it("事件帧分发给订阅者", async () => {
   expect(seen).toEqual([{ type: "status", sessionId: "s1", status: "running" }]);
 });
 
-it("ROOM_GONE 清 token 并停在配对页等待重新扫码", async () => {
-  localStorage.setItem("remote.room_token", "stale");
-  startRemote(null);
-  const socket = currentSocket();
-  socket.open();
-  socket.frame({ type: "error", code: "ROOM_GONE", message: "房间已回收" });
-  expect(getBoot().phase).toBe("pairing");
-  expect(localStorage.getItem("remote.room_token")).toBeNull();
+it("token 重连遇 ROOM_GONE 先等待电脑上线，不清 token 不停止重试", async () => {
+  vi.useFakeTimers();
+  try {
+    localStorage.setItem("remote.room_token", "room-token");
+    startRemote(null);
+    const socket = currentSocket();
+    socket.open();
+    socket.frame({ type: "error", code: "ROOM_GONE", message: "房间已回收" });
+    // 电脑端尚未上线（房间待重建）：不清 token，提示等待并保持自动重试。
+    expect(getBoot()).toMatchObject({
+      phase: "offline",
+      message: expect.stringContaining("电脑暂未上线"),
+    });
+    expect(localStorage.getItem("remote.room_token")).toBe("room-token");
+    // 服务端回 error 后关闭连接，退避重连照常进行。
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    const retried = currentSocket();
+    expect(retried).not.toBe(socket);
+    retried.open();
+    retried.frame({ type: "error", code: "ROOM_GONE", message: "房间已回收" });
+    expect(getBoot().phase).toBe("offline");
+    expect(localStorage.getItem("remote.room_token")).toBe("room-token");
+    // 电脑上线后 hello-ok 即恢复就绪。
+    retried.frame({ type: "hello-ok", token: "room-token", paired: true });
+    expect(getBoot().phase).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("ROOM_GONE 持续超过宽限期后清 token 并停在重新扫码页", async () => {
+  vi.useFakeTimers();
+  try {
+    localStorage.setItem("remote.room_token", "stale");
+    startRemote(null);
+    let socket = currentSocket();
+    socket.open();
+    socket.frame({ type: "error", code: "ROOM_GONE", message: "房间已回收" });
+    socket.close();
+    // 退避重试循环内持续 ROOM_GONE：1+2+4+8+16+30=61s 超过 60s 宽限。
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 30000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+      socket = currentSocket();
+      socket.open();
+      socket.frame({ type: "error", code: "ROOM_GONE", message: "房间已回收" });
+      socket.close();
+    }
+    expect(getBoot().phase).toBe("pairing");
+    expect(localStorage.getItem("remote.room_token")).toBeNull();
+    // 判定失效后不再自动重连。
+    const count = MockWebSocket.instances.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(MockWebSocket.instances.length).toBe(count);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("peer-state 反映电脑在线状态", async () => {

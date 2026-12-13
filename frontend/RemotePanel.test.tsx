@@ -33,6 +33,7 @@ beforeEach(() => {
     if (name === "remote_status") return { state: "disabled" } satisfies RemoteStatus;
     if (name === "remote_whitelist_get") return [];
     if (name === "remote_audit_list") return [] as AuditRecord[];
+    if (name === "remote_pair_link_get") return "";
     return null;
   });
 });
@@ -156,9 +157,9 @@ describe("手机连接面板：配对链接复制", () => {
       if (name === "remote_status")
         return {
           state: "waitingPair",
-          server: "http://60.205.247.227:8787",
+          server: "http://localhost:8787",
           pairCode: "40039743",
-          qr: "http://60.205.247.227:8787/pair/40039743",
+          qr: "http://localhost:8787/pair/40039743",
         } satisfies RemoteStatus;
       if (name === "remote_whitelist_get") return [];
       if (name === "remote_audit_list") return [];
@@ -167,10 +168,73 @@ describe("手机连接面板：配对链接复制", () => {
     render(<RemotePanel />);
     fireEvent.click(await screen.findByRole("button", { name: "复制" }));
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("http://60.205.247.227:8787/pair/40039743"),
+      expect(writeText).toHaveBeenCalledWith("http://localhost:8787/pair/40039743"),
     );
     expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("button", { name: "已复制" })).toBeNull());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  });
+});
+
+describe("手机连接面板：常驻手机连接地址", () => {
+  const LINK = "http://localhost:8787/connect/abc123";
+
+  function mockPaired(link: string) {
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status") return { state: "paired", phoneOnline: false } as RemoteStatus;
+      if (name === "remote_whitelist_get") return [];
+      if (name === "remote_audit_list") return [];
+      if (name === "remote_pair_link_get") return link;
+      return null;
+    });
+  }
+
+  function mockClipboard() {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    return writeText;
+  }
+
+  it("已配对时常驻显示手机连接地址并可复制", async () => {
+    const writeText = mockClipboard();
+    mockPaired(LINK);
+    render(<RemotePanel />);
+    await screen.findByText(LINK);
+    expect(screen.getByText(/手机浏览器打开此地址即可连接本机/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "复制" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(LINK));
+    expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  });
+
+  it("未配对（地址为空）时不显示常驻地址卡片", async () => {
+    mockPaired("");
+    render(<RemotePanel />);
+    await screen.findByText("手机未连接");
+    expect(screen.queryByText(/手机浏览器打开此地址即可连接本机/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
+  });
+
+  it("等待扫码时不显示常驻地址卡片（二维码卡片已含一次性链接）", async () => {
+    mockClipboard();
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status")
+        return {
+          state: "waitingPair",
+          server: "http://localhost:8787",
+          pairCode: "40039743",
+          qr: "http://localhost:8787/pair/40039743",
+        } satisfies RemoteStatus;
+      if (name === "remote_whitelist_get") return [];
+      if (name === "remote_audit_list") return [];
+      if (name === "remote_pair_link_get") return LINK;
+      return null;
+    });
+    render(<RemotePanel />);
+    await screen.findByRole("button", { name: "复制" });
+    expect(screen.queryByText(/手机浏览器打开此地址即可连接本机/)).toBeNull();
   });
 });

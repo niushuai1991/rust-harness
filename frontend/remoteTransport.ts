@@ -3,9 +3,13 @@
 // 线格式与 crates/harness-remote-protocol 一致：Frame 变体名 kebab-case，字段保持原样。
 import type { LiveEvent } from "./types";
 
-const TOKEN_KEY = "remote.room_token";
+/// 手机本地存储的房间令牌键；长期直连地址（/connect/<token>）也写入此键。
+export const TOKEN_KEY = "remote.room_token";
 const CMD_TIMEOUT_MS = 30_000;
 const RECONNECT_MAX_MS = 30_000;
+/// token 重连遇 ROOM_GONE 的等待宽限：电脑端重启/未联网时房间由桌面重连自动重建，
+/// 期间持续重试；超时仍被拒说明电脑端已重置配对，旧凭据永久失效才要求重新扫码。
+const ROOM_GONE_GRACE_MS = 60_000;
 
 export type RemoteBoot =
   | { phase: "connecting"; attempt: number }
@@ -29,6 +33,10 @@ let pairCode: string | null = null;
 let pairConsumed = false;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
+/// 首次收到 ROOM_GONE 的时刻（token 重连宽限计时）；恢复连接后清零。
+let roomGoneSince: number | null = null;
+/// 下一次退避重连在启动门上展示的提示语；展示一次后清空。
+let reconnectNotice: string | null = null;
 const pending = new Map<number, PendingRequest>();
 const queued: Array<{ id: number; name: string; params: unknown }> = [];
 const bootSubs = new Set<(boot: RemoteBoot) => void>();
@@ -80,6 +88,8 @@ export function startRemote(pair: string | null): void {
     pairConsumed = pair === null;
   }
   stopped = false;
+  roomGoneSince = null;
+  reconnectNotice = null;
   document.addEventListener("visibilitychange", onVisibility);
   openSocket();
 }
@@ -153,7 +163,8 @@ function openSocket(): void {
 function scheduleReconnect(): void {
   if (stopped || boot.phase === "pairing") return;
   attempt += 1;
-  setBoot({ phase: "offline", message: "连接断开，自动重试中…" });
+  setBoot({ phase: "offline", message: reconnectNotice ?? "连接断开，自动重试中…" });
+  reconnectNotice = null;
   const delay = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), RECONNECT_MAX_MS);
   reconnectTimer = setTimeout(openSocket, delay);
 }
@@ -174,6 +185,7 @@ function handleFrame(frame: RelayFrame): void {
   switch (frame.type) {
     case "hello-ok": {
       attempt = 0;
+      roomGoneSince = null;
       if (frame.token) localStorage.setItem(TOKEN_KEY, frame.token);
       pairCode = null;
       pairConsumed = true;
@@ -183,6 +195,18 @@ function handleFrame(frame: RelayFrame): void {
       break;
     }
     case "error": {
+      if (frame.code === "ROOM_GONE" && pairConsumed) {
+        // token 重连被拒：电脑端可能尚未上线（房间待重建）。宽限期内保持 token
+        // 继续退避重试，电脑端上线重建房间后自动恢复；超时才判定凭据失效。
+        const now = Date.now();
+        if (roomGoneSince === null) roomGoneSince = now;
+        if (now - roomGoneSince < ROOM_GONE_GRACE_MS) {
+          reconnectNotice = "电脑暂未上线，电脑端打开应用并联网后自动恢复连接";
+          setBoot({ phase: "offline", message: reconnectNotice });
+          break;
+        }
+      }
+      roomGoneSince = null;
       const fatalPairing =
         frame.code === "ROOM_GONE" ||
         frame.code === "PAIR_INVALID" ||
@@ -197,7 +221,8 @@ function handleFrame(frame: RelayFrame): void {
         socket = null;
         setBoot({ phase: "pairing", message: frame.message ?? "配对已失效" });
       } else {
-        setBoot({ phase: "offline", message: frame.message ?? "连接被拒绝" });
+        reconnectNotice = frame.message ?? "连接被拒绝";
+        setBoot({ phase: "offline", message: reconnectNotice });
         scheduleReconnect();
       }
       break;

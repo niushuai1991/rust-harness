@@ -60,7 +60,7 @@
 1. 桌面连接：`hello{role:"device"}` 无 `token` 时，中转创建房间并生成 8 位配对码（5 分钟过期、一次性），回 `hello-ok{paired:false, pair_code, token}`——`token` 是房间令牌，桌面持久化到 KV；配对码由桌面渲染为二维码，内容为 `<server>/pair/<code>`。
 2. 手机扫码打开页面（浏览器模式）→ 连接 `hello{role:"phone", pair:<code>}` → 中转校验配对码、确认桌面在线后绑定，向双方回 `hello-ok{paired:true, token}`（手机收到新 token，覆盖 localStorage）；此后房间进入透传。
 3. 重连：任一端断开后携带 `token` 重新 `hello`，校验通过即回到房间继续透传；房间内手机连接存在时，第二个 `phone` 拒绝（`PHONE_BUSY`）。
-4. 回收：双方均离线超过 10 分钟房间删除；此后旧 `token` 报 `ROOM_GONE`，桌面自动回到等待配对态并刷新二维码，手机端提示重新扫码。
+4. 回收与重建：双方均离线超过 10 分钟房间删除（释放内存；中转进程重启等效于房间全失）。此后桌面带 `token` 重连时按原 token 重建房间——token 即房间主键，仅设备侧可触发重建，手机侧只能加入已存在的房间——桌面保持已配对态，手机旧 token 继续有效、自动重连，两端无需重新扫码；仅桌面端主动重置配对（清空本地 token 重新生成）后旧 token 才永久失效，此时手机端在 60 秒重试宽限后提示重新扫码。
 5. 桌面在线期间手机可以反复断连重连（蜂窝网络切换、锁屏）；桌面断连时手机显示「电脑离线」并自动重试。
 
 ### 部署
@@ -68,7 +68,7 @@
 - 进程参数：`--port`（默认 8787）、`--web-root`（可选）。
 - 页面托管两种形态：`--features embed-dist` 构建的单二进制（编译期内嵌仓库根 `dist/`，构建顺序先 `npm run build` 后编译 crate；`--all-features` 时 `dist/` 缺失由 build.rs 生成占位首页兜底），或外置 `--web-root` 目录（调试/热更新用）。
 - HTTPS/WSS 由部署方反向代理提供（Caddy/Nginx 最小配置写入 crate README）；中转本身只监听 HTTP。
-- 进程重启即房间全失（内存态），两端自动进入重配对流程；不做持久化。
+- 进程重启即房间全失（内存态），两端凭各自保存的 token 重连自动恢复（桌面重连时按原 token 重建房间，见「配对与房间」）；不做持久化。
 
 ## 桌面桥接 harness-remote
 
@@ -79,7 +79,8 @@
 `disabled → connecting → waiting_pair（二维码有效）→ paired（透传中）→ reconnecting → …`
 
 - 配置存 KV：`remote.server_url`、`remote.enabled`、`remote.room_token`、`remote.cmd_whitelist`（命令白名单，字符串数组）、`remote.device_name`。
-- `enabled` 时随应用启动自动连接；断线按 1s/2s/4s/…（上限 30s）指数退避重连；`ROOM_GONE` 清空本地 token 回到 `waiting_pair`。
+- `enabled` 时随应用启动自动连接；断线按 1s/2s/4s/…（上限 30s）指数退避重连；带 token 重连且房间不在（回收/中转重启）时由中转按原 token 重建房间，桌面直接回到 `paired` 态，不清 token、不重新出配对码；`ROOM_GONE` 清空本地 token 回到 `waiting_pair` 仅作为协议兜底（当前中转对设备侧不再返回该错误）。
+- 重连绑定后若手机不在线（`paired:false` 且无 `pair_code`），同样上报 `paired` 态（`phone_online:false`），徽标不阻塞在「重连中」。
 - 状态变化以 Tauri 事件 `remote-state` 推送前端（设置页徽标与二维码弹窗消费）。
 
 ### 命令回环（零逻辑复制）
@@ -99,7 +100,7 @@
 | `cmd` | 命令名、成功/失败、错误码（含白名单拒绝） |
 | `pair` | 配对成功（等待扫码后的首次手机上线）与重连绑定 |
 | `phone-online` / `phone-offline` | 手机接入/断开房间 |
-| `room-gone` | 房间回收（需重新配对） |
+| `room-gone` | 中转拒绝 token 重连（协议兜底；正常情况下房间按需重建，不触发） |
 
 - 宿主以 JSONL 追加写数据目录 `remote-audit.jsonl`（每行一条，含 Unix 毫秒时间戳）；断线重连的退避噪声不记。
 - 设置页经 `remote_audit_list(limit)` 读取尾部条目（最近 20 条）；损坏行跳过，不做轮转。
@@ -121,8 +122,8 @@
 
 ### 配对页与启动门
 
-- `main.tsx` 浏览器模式下先经启动门：路径匹配 `/pair/<code>` 用配对码连接；否则用 localStorage token 重连；`hello-ok` 后挂载 `<App/>`。
-- 未配对/`ROOM_GONE`/电脑离线时显示启动门页面（提示扫码与重试状态），不挂载 App。
+- `main.tsx` 浏览器模式下先经启动门：路径匹配 `/pair/<code>` 用配对码连接；路径匹配 `/connect/<token>` 时把房间令牌写入 localStorage 并清掉 URL（长期直连地址）；否则用 localStorage token 重连；`hello-ok` 后挂载 `<App/>`。
+- 未配对/电脑离线时显示启动门页面（提示扫码与重试状态），不挂载 App；token 重连遇 `ROOM_GONE` 先进入等待重试（电脑端上线重建房间后自动恢复，宽限 60 秒），超时才判定凭据失效并提示重新扫码。
 - 桌面模式跳过启动门，行为不变。
 
 ### 桌面能力降级（浏览器模式）
@@ -145,12 +146,13 @@
 
 - 服务器地址输入 + 启用开关 + 状态徽标（未启用/连接中/等待配对/已连接/重连中）。
 - 「生成配对二维码」：`waiting_pair` 态展示二维码（npm `qrcode` 生成 SVG）与链接文本、过期倒计时；重置按钮清空 KV token 重新配对。
+- 「手机连接地址」：已配对（`paired`/`reconnecting` 等）时常驻展示 `<server>/connect/<token>`（房间令牌直连，长期有效），一键复制；手机浏览器打开即连接并记住令牌，无需扫码。命令 `remote_pair_link_get` 返回，未配对或未配置服务器时为空（面板隐藏）。
 - 「限制手机可执行的命令」：开关 + 每行一个命令名的列表（`remote_whitelist_get` 回填、`remote_whitelist_set` 保存）+「填入常用命令」预设；开关关闭 = 不限制，开启时空列表不允许保存。开关关闭立即生效（下发空清单）。
 - 「最近远程活动」：尾部 20 条审计条目（时间、类型、命令结果），随 `remote-state` 状态变化与手动刷新按钮更新。
 
 ## 安全边界
 
-- 配对码：8 位、5 分钟、一次性；房间 token：32 字节随机十六进制，仅存两端本地（KV/localStorage）与中转内存。
+- 配对码：8 位、5 分钟、一次性；房间 token：32 字节随机十六进制，仅存两端本地（KV/localStorage）与中转内存。持有 token 即为房间成员：设备侧重连可按 token 重建房间，手机侧只能加入已存在的房间；token 泄露等同于房间控制权泄露，与连接凭据本身的暴露面一致。桌面「手机连接地址」（`<server>/connect/<token>`）内含 token，等同房间控制权，仅自用，UI 明示请勿外发。
 - 中转不解析、不落盘 `data.payload`；部署文档要求 HTTPS（反向代理终结 TLS）。
 - 手机端命令能力 = 桌面前端能力经白名单过滤后的子集（默认不限制，用户显式开启后逐条匹配）；Agent 副作用仍受权限模式约束，审批卡在两端同步出现，`approval_resolve` 先到先得（现有命令语义）。
 - 手机发起的命令、配对与手机上下线均记入桌面端本地审计日志（`remote-audit.jsonl`），设置页可查看。
