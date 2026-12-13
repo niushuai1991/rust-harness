@@ -3,7 +3,8 @@
 // 线格式与 crates/harness-remote-protocol 一致：Frame 变体名 kebab-case，字段保持原样。
 import type { LiveEvent } from "./types";
 
-const TOKEN_KEY = "remote.room_token";
+/// 手机本地存储的房间令牌键；长期直连地址（/connect/<token>）也写入此键。
+export const TOKEN_KEY = "remote.room_token";
 const CMD_TIMEOUT_MS = 30_000;
 const RECONNECT_MAX_MS = 30_000;
 /// token 重连遇 ROOM_GONE 的等待宽限：电脑端重启/未联网时房间由桌面重连自动重建，

@@ -498,6 +498,38 @@ pub async fn remote_cmd_result(
     manager.complete_cmd(payload)
 }
 
+/// 手机常驻连接地址（`<server>/connect/<token>`）；未配对或未配置服务器时为空。
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_pair_link_get(runtime: BackendState<'_>) -> AppResult<String> {
+    let token = runtime
+        .store
+        .get(KV_TOKEN)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let server = runtime
+        .store
+        .get(KV_SERVER_URL)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default();
+    Ok(pair_link(&server, &token))
+}
+
+/// 拼「手机连接地址」；服务器或令牌缺失时为空（前端隐藏入口）。
+fn pair_link(server: &str, token: &str) -> String {
+    let server = server.trim().trim_end_matches('/');
+    if server.is_empty() || token.is_empty() {
+        return String::new();
+    }
+    format!("{server}/connect/{token}")
+}
+
 /// 当前命令白名单（空 = 不限制；设置页回填用）。
 #[tauri::command]
 #[specta::specta]
@@ -598,5 +630,24 @@ mod remote_audit_tests {
             detail: String::new(),
         });
         assert_eq!(record.kind, "phone-online");
+    }
+
+    #[test]
+    fn pair_link_joins_server_and_token() {
+        assert_eq!(
+            pair_link("http://60.205.247.227:8787/", "abc123"),
+            "http://60.205.247.227:8787/connect/abc123"
+        );
+        assert_eq!(
+            pair_link(" http://s.example.com ", "t1"),
+            "http://s.example.com/connect/t1"
+        );
+    }
+
+    #[test]
+    fn pair_link_empty_without_token_or_server() {
+        assert_eq!(pair_link("http://s:1", ""), "");
+        assert_eq!(pair_link("", "tok"), "");
+        assert_eq!(pair_link("   ", "tok"), "");
     }
 }
