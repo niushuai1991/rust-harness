@@ -193,27 +193,38 @@ impl ShellService {
     /// `capability_id` 派生受限令牌的 capability SID：副本模式为工作区 id，
     /// worktree 模式为会话 id（与 `shell::prepare` 打授权时一致）。
     /// `sandboxed=false` 为提权重跑或直接模式：宿主令牌直接执行。
+    /// `extra_path` 中的目录在执行脚本内追加到子进程 PATH（位于系统 PATH 之后），
+    /// 供插件 bin/ 可执行文件解析；非 Windows 或空切片忽略。
     pub async fn run_in(
         root: &Path,
         capability_id: &str,
         command: &str,
         cancel: CancellationToken,
         sandboxed: bool,
+        extra_path: &[std::path::PathBuf],
     ) -> AppResult<ProcessOutput> {
         let root = root.to_path_buf();
         let capability_id = capability_id.to_owned();
         let command = command.to_owned();
+        let extra_path = extra_path.to_vec();
         #[cfg(windows)]
         {
             tokio::task::spawn_blocking(move || {
-                windows::run_in(&root, &capability_id, &command, cancel, sandboxed)
+                windows::run_in(
+                    &root,
+                    &capability_id,
+                    &command,
+                    cancel,
+                    sandboxed,
+                    &extra_path,
+                )
             })
             .await
             .map_err(crate::io)?
         }
         #[cfg(not(windows))]
         {
-            let _ = (root, capability_id, command, cancel, sandboxed);
+            let _ = (root, capability_id, command, cancel, sandboxed, extra_path);
             Err(AppError::new(
                 "UNSUPPORTED",
                 "System shell isolation is Windows only",
@@ -291,6 +302,23 @@ pub(crate) fn prepare(root: &Path, id: &str) -> AppResult<()> {
     #[cfg(not(windows))]
     {
         let _ = (root, id);
+        Ok(())
+    }
+}
+
+/// 幂等授予 World（Everyone）对目录的只读+执行访问（含子对象继承），非 Windows 空操作。
+///
+/// 沙箱受限令牌的 restricting SID 不含用户 SID：数据目录下的插件 bin 目录默认 ACL
+/// 不放行沙箱进程，执行其中可执行文件前需要这条授权。已存在满足条件的允许 ACE 时
+/// 不修改 DACL（幂等，避免重复追加）。
+pub fn ensure_world_read_execute(path: &Path) -> AppResult<()> {
+    #[cfg(windows)]
+    {
+        windows::ensure_world_read_execute(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
         Ok(())
     }
 }

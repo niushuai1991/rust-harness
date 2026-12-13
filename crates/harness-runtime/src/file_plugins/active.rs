@@ -7,8 +7,8 @@ use super::enabled::effective_enabled_plugins;
 use super::manifest::PluginManifest;
 use super::registry::{InstalledRegistry, InstalledScope};
 use super::sweep::mark_in_use;
-use harness_contracts::{AppError, AppResult};
-use std::collections::BTreeMap;
+use harness_contracts::{AppError, AppResult, LspServerConfig};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const ACTIVE_ERROR: &str = "FILE_PLUGIN_ACTIVE";
@@ -170,6 +170,123 @@ pub fn active_mcp_configs(
                 enabled_tools: None,
                 disabled_tools: Vec::new(),
             });
+        }
+    }
+    Ok(out)
+}
+
+/// 启用插件的 LSP 服务器声明（清单 `lspServers`）。
+///
+/// 服务器 id 为 `plugin_<插件>_<服务器名>`，服务器名从命令可执行文件名派生
+/// （末段路径、去 `.exe`/`.cmd`/`.bat` 扩展名）；`${RH_PLUGIN_ROOT}` 在命令与参数中
+/// 替换为版本目录。空命令、空扩展名或派生名空的服务器跳过；id 跨插件去重，
+/// 后声明同名 id 的插件服务器跳过（active_plugins 已按插件 id 排序，先到先得）。
+pub fn active_lsp_configs(
+    data_dir: &Path,
+    workspace_root: Option<&Path>,
+) -> AppResult<Vec<LspServerConfig>> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for plugin in active_plugins(data_dir, workspace_root)? {
+        let Some(declarations) = &plugin.manifest.lsp_servers else {
+            continue;
+        };
+        let root_text = plugin.version_dir.to_string_lossy().replace('\\', "/");
+        let subst = |s: &str| s.replace("${RH_PLUGIN_ROOT}", &root_text);
+        for declaration in declarations {
+            if declaration.command.trim().is_empty() || declaration.extensions.is_empty() {
+                continue;
+            }
+            let Some(stem) = lsp_server_name(&declaration.command) else {
+                continue;
+            };
+            let id = format!("plugin_{}_{}", plugin.name, stem);
+            if !seen.insert(id.clone()) {
+                tracing::warn!(plugin = %plugin.id, server = %id, "LSP 服务器 id 冲突，跳过");
+                continue;
+            }
+            out.push(LspServerConfig {
+                id,
+                command: subst(&declaration.command),
+                args: declaration.args.iter().map(|a| subst(a)).collect(),
+                extensions: declaration.extensions.clone(),
+                initialization_options: serde_json::Value::Null,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 从命令派生 LSP 服务器名：取路径末段，去常见可执行扩展名，非法字符替换为 `-`。
+fn lsp_server_name(command: &str) -> Option<String> {
+    let last = command.split(['/', '\\']).next_back()?;
+    let stem = last
+        .strip_suffix(".exe")
+        .or_else(|| last.strip_suffix(".cmd"))
+        .or_else(|| last.strip_suffix(".bat"))
+        .unwrap_or(last);
+    let sanitized: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches('-').to_string();
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
+/// 合并用户配置与插件 LSP 服务器：用户（内置）配置按扩展名优先，插件服务器只增不覆盖——
+/// 与既有扩展名冲突的插件扩展名被逐个过滤，过滤后无扩展名的插件服务器丢弃；
+/// 插件服务器之间按传入顺序先到先得。
+pub fn merge_lsp_servers(
+    mut servers: Vec<LspServerConfig>,
+    plugin_servers: Vec<LspServerConfig>,
+) -> Vec<LspServerConfig> {
+    let mut covered: BTreeSet<String> = servers
+        .iter()
+        .flat_map(|s| s.extensions.iter().map(|e| e.to_ascii_lowercase()))
+        .collect();
+    for mut server in plugin_servers {
+        server
+            .extensions
+            .retain(|e| !covered.contains(&e.to_ascii_lowercase()));
+        if server.extensions.is_empty() {
+            continue;
+        }
+        covered.extend(server.extensions.iter().cloned());
+        servers.push(server);
+    }
+    servers
+}
+
+/// 启用插件版本目录下的 `bin/` 目录合集（按插件 id 排序）。
+///
+/// 返回前对每个 bin 目录幂等授予 World 只读+执行：沙箱受限令牌不含用户 SID，
+/// 数据目录默认 ACL 不放行沙箱进程；不授权时沙箱会话无法执行插件可执行文件。
+/// 授权失败记录告警并跳过该目录。
+pub fn active_plugin_bin_dirs(
+    data_dir: &Path,
+    workspace_root: Option<&Path>,
+) -> AppResult<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for plugin in active_plugins(data_dir, workspace_root)? {
+        let bin = plugin.version_dir.join("bin");
+        if !bin.is_dir() {
+            continue;
+        }
+        match harness_platform::ensure_world_read_execute(&bin) {
+            Ok(()) => out.push(bin),
+            Err(error) => {
+                tracing::warn!(plugin = %plugin.id, error = %error, "插件 bin 目录授权失败，跳过");
+            }
         }
     }
     Ok(out)
@@ -383,6 +500,151 @@ mod tests {
         enable(data.path(), "demo@m1");
         let servers = active_mcp_configs(data.path(), None).unwrap();
         assert!(servers.is_empty(), "invalid ids skipped");
+    }
+
+    #[test]
+    fn active_lsp_configs_substitutes_root_and_derives_ids() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = build_cache(data.path(), "m1", "demo", "1.0.0");
+        std::fs::write(
+            dir.join(".plugin").join("plugin.json"),
+            r#"{"name":"demo","lspServers":[
+                {"command":"${RH_PLUGIN_ROOT}/bin/ra.exe","args":["--log"],"extensions":["rs"]},
+                {"command":"srv","extensions":["go"]},
+                {"command":"  ","extensions":["py"]},
+                {"command":"x","extensions":[]}
+            ]}"#,
+        )
+        .unwrap();
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        enable(data.path(), "demo@m1");
+        let servers = active_lsp_configs(data.path(), None).unwrap();
+        assert_eq!(servers.len(), 2, "空命令与空扩展名跳过");
+        assert_eq!(servers[0].id, "plugin_demo_ra");
+        assert!(
+            servers[0].command.ends_with("/bin/ra.exe"),
+            "{}",
+            servers[0].command
+        );
+        assert_eq!(servers[0].args, vec!["--log".to_string()]);
+        assert_eq!(servers[0].extensions, vec!["rs".to_string()]);
+        assert_eq!(servers[1].id, "plugin_demo_srv");
+        assert_eq!(servers[1].command, "srv");
+    }
+
+    #[test]
+    fn active_lsp_configs_dedupes_ids_across_plugins() {
+        let data = tempfile::tempdir().unwrap();
+        let first = build_cache(data.path(), "m1", "demo", "1.0.0");
+        let second = build_cache(data.path(), "m2", "demo", "2.0.0");
+        for dir in [&first, &second] {
+            std::fs::write(
+                dir.join(".plugin").join("plugin.json"),
+                r#"{"name":"demo","lspServers":[{"command":"srv","extensions":["go"]}]}"#,
+            )
+            .unwrap();
+        }
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.record("demo@m2", entry("cache/m2/demo/2.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        std::fs::write(
+            data.path().join("settings.json"),
+            r#"{"enabledPlugins": {"demo@m1": true, "demo@m2": true}}"#,
+        )
+        .unwrap();
+        let servers = active_lsp_configs(data.path(), None).unwrap();
+        assert_eq!(servers.len(), 1, "同名插件声明同一服务器时后到者跳过");
+        assert_eq!(servers[0].id, "plugin_demo_srv");
+    }
+
+    #[test]
+    fn merge_lsp_servers_builtin_priority_and_additive() {
+        let user = vec![LspServerConfig {
+            id: "rust-analyzer".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            extensions: vec!["rs".into()],
+            initialization_options: serde_json::Value::Null,
+        }];
+        let plugin = vec![
+            LspServerConfig {
+                id: "plugin_demo_a".into(),
+                command: "a".into(),
+                args: vec![],
+                extensions: vec!["rs".into(), "go".into()],
+                initialization_options: serde_json::Value::Null,
+            },
+            LspServerConfig {
+                id: "plugin_demo_b".into(),
+                command: "b".into(),
+                args: vec![],
+                extensions: vec!["rs".into()],
+                initialization_options: serde_json::Value::Null,
+            },
+        ];
+        let merged = merge_lsp_servers(user, plugin);
+        assert_eq!(merged.len(), 2, "全冲突的插件服务器被丢弃");
+        assert_eq!(merged[0].id, "rust-analyzer");
+        assert_eq!(merged[1].id, "plugin_demo_a");
+        assert_eq!(
+            merged[1].extensions,
+            vec!["go".to_string()],
+            "冲突扩展名逐个过滤"
+        );
+    }
+
+    #[test]
+    fn plugin_lsp_servers_fill_gaps_in_declaration_order() {
+        let user = vec![];
+        let plugin = vec![
+            LspServerConfig {
+                id: "plugin_a_s".into(),
+                command: "a".into(),
+                args: vec![],
+                extensions: vec!["go".into()],
+                initialization_options: serde_json::Value::Null,
+            },
+            LspServerConfig {
+                id: "plugin_b_s".into(),
+                command: "b".into(),
+                args: vec![],
+                extensions: vec!["go".into()],
+                initialization_options: serde_json::Value::Null,
+            },
+        ];
+        let merged = merge_lsp_servers(user, plugin);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].id, "plugin_a_s", "插件之间先到先得");
+    }
+
+    #[test]
+    fn active_plugin_bin_dirs_collects_and_grants() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = build_cache(data.path(), "m1", "demo", "1.0.0");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("tool.cmd"), "@echo off").unwrap();
+        let mut registry = InstalledRegistry::default();
+        registry.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry.save(&data.path().join("plugins")).unwrap();
+        enable(data.path(), "demo@m1");
+        let dirs = active_plugin_bin_dirs(data.path(), None).unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert!(dirs[0].ends_with("bin"));
+        // 无 bin 目录的插件不产出条目
+        let data2 = tempfile::tempdir().unwrap();
+        build_cache(data2.path(), "m1", "demo", "1.0.0");
+        let mut registry2 = InstalledRegistry::default();
+        registry2.record("demo@m1", entry("cache/m1/demo/1.0.0"));
+        registry2.save(&data2.path().join("plugins")).unwrap();
+        enable(data2.path(), "demo@m1");
+        assert!(
+            active_plugin_bin_dirs(data2.path(), None)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

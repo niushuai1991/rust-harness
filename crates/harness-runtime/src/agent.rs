@@ -1928,8 +1928,23 @@ impl Runtime {
     pub async fn lsp_enabled(&self) -> AppResult<bool> {
         Ok(self.lsp_settings_get().await?.enabled)
     }
-    async fn lsp_servers(&self) -> AppResult<Vec<LspServerConfig>> {
-        Ok(self.lsp_settings_get().await?.servers)
+    /// 会话有效 LSP 服务器：用户配置在前，启用插件的清单 `lspServers` 追加在后
+    /// （同一扩展名用户配置优先，插件服务器只增不覆盖）。
+    async fn lsp_servers(&self, root: &Path) -> AppResult<Vec<LspServerConfig>> {
+        let mut servers = self.lsp_settings_get().await?.servers;
+        if let Ok(plugin_servers) =
+            crate::file_plugins::active::active_lsp_configs(self.workspaces.data_dir(), Some(root))
+        {
+            servers = crate::file_plugins::active::merge_lsp_servers(servers, plugin_servers);
+        }
+        Ok(servers)
+    }
+
+    /// 启用插件版本目录下的 bin 目录（附带沙箱执行所需的 World 授权），
+    /// 供 shell 子进程 PATH 追加。
+    pub fn plugin_bin_dirs(&self, root: &Path) -> Vec<PathBuf> {
+        crate::file_plugins::active::active_plugin_bin_dirs(self.workspaces.data_dir(), Some(root))
+            .unwrap_or_default()
     }
     async fn ensure_running(
         &self,
@@ -2094,7 +2109,7 @@ impl Runtime {
         if !self.lsp_enabled().await? {
             return Err(AppError::new("LSP_DISABLED", "LSP 已关闭，可在设置中启用"));
         }
-        let servers = self.lsp_servers().await?;
+        let servers = self.lsp_servers(&exec.root).await?;
         match name {
             "lsp_diagnostics" => {
                 let Some(path) = a["path"].as_str() else {
@@ -4695,14 +4710,23 @@ impl Runtime {
                 let command = arg(a, "command")?;
                 let plan_mode = self.session_plan_get(&session).await?;
                 let mut escalated = false;
+                let plugin_bins = self.plugin_bin_dirs(root);
                 let output = if exec.mode == ExecutionMode::Direct {
                     // 直接模式：不对源项目目录打沙箱授权，宿主令牌直接执行；
                     // 命令审批已由本调用前的审批策略决定，无需再走提权兜底。
-                    ShellService::run_in(root, "", command, cancel.clone(), false).await?
+                    ShellService::run_in(root, "", command, cancel.clone(), false, &plugin_bins)
+                        .await?
                 } else if plan_mode {
                     // 计划模式只读命令：单次沙箱内执行，失败按普通失败呈现，不申请提权重跑。
-                    ShellService::run_in(root, &exec.capability_id, command, cancel.clone(), true)
-                        .await?
+                    ShellService::run_in(
+                        root,
+                        &exec.capability_id,
+                        command,
+                        cancel.clone(),
+                        true,
+                        &plugin_bins,
+                    )
+                    .await?
                 } else if a["escalate"].as_bool().unwrap_or(false) {
                     // 主动提权：首次即审批，批准后无沙箱执行。
                     self.approve(
@@ -4717,8 +4741,15 @@ impl Runtime {
                     )
                     .await?;
                     escalated = true;
-                    ShellService::run_in(root, &exec.capability_id, command, cancel.clone(), false)
-                        .await?
+                    ShellService::run_in(
+                        root,
+                        &exec.capability_id,
+                        command,
+                        cancel.clone(),
+                        false,
+                        &plugin_bins,
+                    )
+                    .await?
                 } else {
                     let first = ShellService::run_in(
                         root,
@@ -4726,6 +4757,7 @@ impl Runtime {
                         command,
                         cancel.clone(),
                         true,
+                        &plugin_bins,
                     )
                     .await?;
                     // 沙箱拒绝归类：命中关键词则申请提权重跑一次，裁决走统一审批通道。
@@ -4750,6 +4782,7 @@ impl Runtime {
                             command,
                             cancel.clone(),
                             false,
+                            &plugin_bins,
                         )
                         .await?
                     } else {
@@ -5382,7 +5415,7 @@ impl Runtime {
             && let Some(path) = call.arguments["path"].as_str()
         {
             let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            let servers = self.lsp_servers().await.unwrap_or_default();
+            let servers = self.lsp_servers(&exec.root).await.unwrap_or_default();
             let server_id = servers
                 .iter()
                 .find(|server| {
@@ -5425,7 +5458,7 @@ impl Runtime {
                                 LspEditUpdate::Complete(_, _) => return,
                             };
                             let attempt: Option<LspDiagnosticResult> = async {
-                                let servers = match runtime.lsp_servers().await { Ok(value) => value, Err(error) => return Some(Err(error)) };
+                                let servers = match runtime.lsp_servers(&exec.root).await { Ok(value) => value, Err(error) => return Some(Err(error)) };
                                 let since = std::time::Instant::now();
                                 let (connection, uri) = match runtime.ensure_lsp(&workspace, &exec, &servers, &path, &cancellation).await { Ok(value) => value, Err(error) => return Some(Err(error)) };
                                 let waiting = connection.diagnostics_since(&uri, since, std::time::Duration::from_secs(120), &cancellation);
