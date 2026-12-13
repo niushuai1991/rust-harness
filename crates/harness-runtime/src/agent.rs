@@ -1975,7 +1975,8 @@ impl Runtime {
             if !current.enabled {
                 return Err(AppError::new("LSP_DISABLED", "LSP 已关闭"));
             }
-            if !current.servers.contains(server) {
+            // 一致性校验必须用与服务器解析相同的合并列表：插件服务器不在用户原始配置里。
+            if !self.lsp_servers(&exec.root).await?.contains(server) {
                 return Err(AppError::new("LSP_CONFIG", "语言服务器配置已更改，请重试"));
             }
             if let Some(existing) = self.lsp.connection(&scope, &server.id).await {
