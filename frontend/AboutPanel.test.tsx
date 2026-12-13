@@ -1,20 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { AboutPanel, formatBuildTime } from "./AboutPanel";
 
-const mocks = vi.hoisted(() => ({ getVersion: vi.fn() }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: mocks.getVersion }));
-
-afterEach(() => {
-  cleanup();
-  mocks.getVersion.mockReset();
-});
+afterEach(cleanup);
 
 describe("关于面板", () => {
-  it("展示版本号、构建时间与提交信息", async () => {
-    mocks.getVersion.mockResolvedValue("0.1.6");
+  it("展示构建期注入的版本号、构建时间与提交信息", () => {
+    // 手机浏览器等非 Tauri 环境拿不到运行时版本，版本号必须来自构建期注入。
     render(<AboutPanel />);
-    expect(await screen.findByText("0.1.6")).toBeInTheDocument();
+    expect(screen.getByText(__APP_VERSION__)).toBeInTheDocument();
     expect(screen.getByText("桌面端版本号")).toBeInTheDocument();
     expect(screen.getByText("当前版本")).toBeInTheDocument();
     // 测试环境属于开发构建，构建时间显示为「开发构建」而非真实时间。

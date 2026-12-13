@@ -1,6 +1,4 @@
-import { useEffect, useState } from "react";
 import { Clock, GitCommit, Tag } from "lucide-react";
-import { getVersion } from "@tauri-apps/api/app";
 
 // 开发服务器与测试环境没有真实发布构建：构建时间显示为「开发构建」。
 const DEV = import.meta.env.DEV;
@@ -14,18 +12,8 @@ export function formatBuildTime(iso: string) {
 }
 
 export function AboutPanel() {
-  const [version, setVersion] = useState("");
-  useEffect(() => {
-    let alive = true;
-    getVersion()
-      .then((value) => {
-        if (alive) setVersion(value);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
+  // 版本号来自构建期注入（tauri.conf.json），手机浏览器等非 Tauri 环境也能显示。
+  const version = __APP_VERSION__;
   const buildTime = DEV ? "开发构建" : formatBuildTime(__BUILD_TIME__);
   const commit = __BUILD_COMMIT__ || "未知";
   return (

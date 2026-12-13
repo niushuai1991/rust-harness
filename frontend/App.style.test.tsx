@@ -15,7 +15,6 @@ vi.mock("./api", () => ({
   errorText: (error: unknown) => String(error),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "0.1.6") }));
 
 beforeEach(() => {
   useChat.setState({ events: {}, streams: {}, statuses: {}, timelines: {}, timelineLru: [] });
