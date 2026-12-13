@@ -35,7 +35,6 @@ vi.mock("./api", () => ({
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "0.1.6") }));
 const event = (id: string, sessionId: string, seq: string, content: string): SessionEvent => ({
   id,
   sessionId,
@@ -954,7 +953,7 @@ describe("设置入口", () => {
     expect(within(navigation).getByRole("button", { name: "关于" })).toBeInTheDocument();
     fireEvent.click(within(navigation).getByRole("button", { name: "关于" }));
     expect(within(page).getByRole("heading", { name: "关于" })).toBeInTheDocument();
-    expect(await within(page).findByText("0.1.6")).toBeInTheDocument();
+    expect(await within(page).findByText(__APP_VERSION__)).toBeInTheDocument();
     expect(within(page).getByText("开发构建")).toBeInTheDocument();
   });
 });

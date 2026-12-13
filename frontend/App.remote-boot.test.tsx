@@ -42,7 +42,6 @@ vi.mock("./remoteTransport", () => ({
   rpcCommand: vi.fn(async () => null),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
-vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn(async () => "0.5.0") }));
 
 const workspace = {
   id: "w1",
