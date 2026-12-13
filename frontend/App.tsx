@@ -156,6 +156,15 @@ const TERMINAL_STATUS: { [status: string]: string } = {
   terminated: "已终止",
   interrupted: "已中断",
 };
+// 手机命令回环里结果为会话信息、需要同步桌面侧栏的命令（App 内 syncRemoteSessionResult 消费）。
+const REMOTE_SESSION_UPSERT_CMDS = new Set([
+  "session_create",
+  "session_rename",
+  "session_title_generate",
+  "session_restore",
+]);
+const REMOTE_SESSION_ARCHIVE_CMDS = new Set(["session_archive"]);
+const REMOTE_SESSION_DELETE_CMDS = new Set(["session_delete"]);
 // 桌面权限模式（与 contracts 五档一一对应）；改动仍只落隔离工作副本，进原项目仍需 apply 确认。
 const APPROVAL_MODES: { value: ApprovalPolicy; label: string; description: string }[] = [
   { value: "ask", label: "每次确认", description: "每个工具调用前逐一确认" },
@@ -769,6 +778,8 @@ export default function App() {
           // 回环执行不回放 Channel 事件：桌面靠广播流事件、手机靠远程事件流。
           if (name === "session_send" || name === "session_resume") body.onEvent = new Channel();
           const result = await command<unknown>(name, body);
+          // 结果改动会话表的命令同步桌面侧栏：手机新建/改名/存档等与桌面即时一致。
+          syncRemoteSessionResult(name, result);
           await command("remote_cmd_result", { payload: { reqId, ok: true, result } });
         } catch (e) {
           await command("remote_cmd_result", {
@@ -787,6 +798,56 @@ export default function App() {
       stops.forEach((stop) => stop());
     };
   }, []);
+
+  // 手机命令结果同步桌面侧栏：命令回环执行器执行成功后调用。返回会话信息的命令
+  // （创建/改名/生成标题/恢复）合入列表，存档与删除移除行——手机改动与桌面即时一致。
+  // 同自动化事件的增量模式：只更新列表，不自动打开、不抢桌面焦点（手机操作不改变
+  // 桌面选中态）。全部经 ref 与函数式 setState，闭包长期有效（listener 只注册一次）。
+  function syncRemoteSessionResult(name: string, result: unknown) {
+    if (REMOTE_SESSION_UPSERT_CMDS.has(name)) {
+      const info = result as SessionInfo | null;
+      if (!info || typeof info !== "object" || typeof info.id !== "string" || !info.id) return;
+      if (deletedSessionIds.current.has(info.id)) return;
+      const manual = name === "session_rename";
+      const title = manualSessionTitles.current.has(info.id)
+        ? (sessionTitleOverrides.current.get(info.id) ?? info.title)
+        : info.title;
+      sessionTitleOverrides.current.set(info.id, title);
+      const next = { ...info, title, parentId: info.parentId ?? null };
+      // parentId 沿用列表内已有值兜底：结果缺父子关系时不把子代理行混进主列表。
+      const mergeInfo = (old: SessionInfo[]) => {
+        const existing = old.find((item) => item.id === next.id);
+        return upsertSession(old, {
+          ...next,
+          parentId: next.parentId ?? existing?.parentId ?? null,
+        });
+      };
+      setAllSessions(mergeInfo);
+      setSessions((old) =>
+        old.some((item) => item.id === next.id) || next.workspaceId === activeWorkspaceId.current
+          ? mergeInfo(old)
+          : old,
+      );
+      setArchivedSessions((old) => old.filter((s) => s.id !== next.id));
+      return;
+    }
+    if (REMOTE_SESSION_ARCHIVE_CMDS.has(name)) {
+      const info = result as SessionInfo | null;
+      if (!info || typeof info !== "object" || typeof info.id !== "string" || !info.id) return;
+      setAllSessions((old) => old.filter((s) => s.id !== info.id));
+      setSessions((old) => old.filter((s) => s.id !== info.id));
+      setArchivedSessions((old) => [info, ...old.filter((s) => s.id !== info.id)]);
+      return;
+    }
+    if (REMOTE_SESSION_DELETE_CMDS.has(name) && Array.isArray(result)) {
+      const deleted = new Set(result.filter((id): id is string => typeof id === "string" && !!id));
+      if (!deleted.size) return;
+      for (const id of deleted) deletedSessionIds.current.add(id);
+      setAllSessions((old) => old.filter((s) => !deleted.has(s.id)));
+      setSessions((old) => old.filter((s) => !deleted.has(s.id)));
+      setArchivedSessions((old) => old.filter((s) => !deleted.has(s.id)));
+    }
+  }
   const latestBoundary = [...events]
     .reverse()
     .find((event) => event.kind === "turn.start" || event.kind === "turn.end");
