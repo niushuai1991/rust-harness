@@ -2651,6 +2651,9 @@ h1 {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.side-panel-close {
+  display: none;
+}
 .side-panel-tabs {
   display: flex;
   gap: 3px;
@@ -6954,6 +6957,14 @@ body,
     width: 100vw !important;
     z-index: 45;
     border-left: none;
+  }
+  .side-panel-close {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: auto;
+    width: 36px;
+    height: 36px;
+    padding: 8px;
   }
   .side-panel-resizer {
     display: none;

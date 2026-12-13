@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { PanelRight, Plus, X } from "lucide-react";
 import {
   isPlanSideTab,
   planSideTabSession,
@@ -228,6 +228,15 @@ export function SidePanel({
           onClick={openHome}
         >
           <Plus size={14} />
+        </button>
+        <button
+          type="button"
+          className="side-panel-close"
+          aria-label="关闭面板"
+          title="关闭面板"
+          onClick={close}
+        >
+          <PanelRight size={18} />
         </button>
       </header>
       <div className={`side-panel-body${chatActive ? " is-chat" : ""}`}>
