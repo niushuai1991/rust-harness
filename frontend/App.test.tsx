@@ -8170,3 +8170,96 @@ it("@ 过滤词变化时携带新查询重新请求候选", async () => {
   await screen.findByRole("option", { name: "src/mains.rs" });
   expect(queries).toEqual(["ma", "main.rs"]);
 });
+
+describe("手机命令回环与会话列表同步", () => {
+  // 手机命令经桌面回环执行；返回会话信息的命令结果须合入桌面侧栏——此前只回传手机，
+  // 桌面侧栏不刷新，直到重启或切换工作区才出现。
+  const now = new Date().toISOString();
+  const sessionInfo = (id: string, title: string, archivedAt: string | null = null) => ({
+    id,
+    workspaceId: "w",
+    title,
+    createdAt: now,
+    updatedAt: now,
+    parentId: null,
+    archivedAt,
+  });
+  beforeEach(() => {
+    const base = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "remote_cmd_result") return null;
+      if (name === "session_create") return sessionInfo("remote-1", "手机新会话");
+      if (name === "session_title_generate") return sessionInfo("a", "生成标题");
+      if (name === "session_restore") return sessionInfo("c", "恢复会话");
+      if (name === "session_rename") return sessionInfo("a", "手机改名");
+      if (name === "session_archive") return sessionInfo("a", "会话 A", now);
+      if (name === "session_delete") return ["a", "a-sub-1"];
+      return base(name, args);
+    });
+  });
+  it("手机新建会话后桌面侧栏同步出现该会话", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 7,
+      name: "session_create",
+      params: { workspaceId: "w", title: "手机新会话" },
+    });
+    expect(mocks.command).toHaveBeenCalledWith("remote_cmd_result", {
+      payload: { reqId: 7, ok: true, result: expect.anything() },
+    });
+    expect(await screen.findByRole("button", { name: /手机新会话/ })).toBeInTheDocument();
+  });
+  it("手机端生成标题后桌面侧栏行更新", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 8,
+      name: "session_title_generate",
+      params: { sessionId: "a" },
+    });
+    expect(await screen.findByRole("button", { name: /生成标题/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /会话 A/ })).toBeNull();
+  });
+  it("手机端恢复归档会话后桌面侧栏出现该行", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 9,
+      name: "session_restore",
+      params: { sessionId: "c" },
+    });
+    expect(await screen.findByRole("button", { name: /恢复会话/ })).toBeInTheDocument();
+  });
+  it("手机端改名后桌面侧栏行标题更新", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 10,
+      name: "session_rename",
+      params: { sessionId: "a", title: "手机改名" },
+    });
+    expect(await screen.findByRole("button", { name: /手机改名/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /会话 A/ })).toBeNull();
+  });
+  it("手机端存档会话后桌面侧栏移除该行", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 11,
+      name: "session_archive",
+      params: { sessionId: "a" },
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /会话 A/ })).toBeNull());
+  });
+  it("手机端删除会话后桌面侧栏移除该行", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: /会话 A/ });
+    await emitTauriEvent("remote-cmd-request", {
+      reqId: 12,
+      name: "session_delete",
+      params: { sessionId: "a" },
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /会话 A/ })).toBeNull());
+  });
+});
