@@ -2651,6 +2651,9 @@ h1 {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
+.side-panel-close {
+  display: none;
+}
 .side-panel-tabs {
   display: flex;
   gap: 3px;
@@ -6875,6 +6878,10 @@ body,
 
 @media (max-width: 700px) {
   /* 侧栏改为覆盖式抽屉；内联宽度用 !important 覆盖。 */
+  .app {
+    height: 100vh;
+    height: 100dvh;
+  }
   .menu-btn {
     display: inline-flex;
   }
@@ -6903,8 +6910,46 @@ body,
     padding: 0 12px;
     gap: 8px;
   }
+  .topbar .toolbar {
+    gap: 6px;
+    margin-left: 0;
+  }
+  .topbar .toolbar > button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 8px;
+  }
+  .toolbar-label {
+    display: none;
+  }
   .conversation {
     padding: 12px 14px;
+  }
+  .welcome h1 {
+    overflow-wrap: anywhere;
+  }
+  .suggestions button {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .composer-area {
+    padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  }
+  .chip-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    min-width: 0;
+  }
+  .composer textarea,
+  .mode-select select,
+  .pj-search input {
+    font-size: 16px;
+  }
+  .mode-select,
+  .mode-select select {
+    max-width: 100%;
   }
   .side-panel {
     position: fixed;
@@ -6912,6 +6957,14 @@ body,
     width: 100vw !important;
     z-index: 45;
     border-left: none;
+  }
+  .side-panel-close {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: auto;
+    width: 36px;
+    height: 36px;
+    padding: 8px;
   }
   .side-panel-resizer {
     display: none;

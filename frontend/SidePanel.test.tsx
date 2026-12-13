@@ -138,10 +138,17 @@ describe("面板标签页生命周期", () => {
     expect(screen.getByText("更改视图 w")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "预览" })).toBeInTheDocument();
   });
-  it("没有关闭面板按钮：面板收起只经顶栏开关或 Escape", () => {
+  it("面板内关闭按钮收起面板并保留所有标签", () => {
     render(<SidePanel workspaceId="w" />);
+    act(() => {
+      useSidePanel.getState().openChanges();
+      useSidePanel.getState().openPreview("a.ts");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    expect(screen.queryByRole("complementary", { name: "文件面板" })).not.toBeInTheDocument();
     act(() => useSidePanel.getState().openHome());
-    expect(screen.queryByRole("button", { name: "关闭面板" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "更改" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "预览" })).toBeInTheDocument();
   });
   it("关闭网页标签销毁面板 webview 并调用 web_panel_close", async () => {
     render(<SidePanel workspaceId="w" />);
