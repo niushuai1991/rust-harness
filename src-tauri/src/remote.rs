@@ -441,7 +441,13 @@ pub fn install(app: &AppHandle, runtime: Arc<Runtime>) -> tauri::Result<()> {
         config_rx,
         status_tx,
     });
-    harness_remote::spawn(host);
+    // setup 回调在主线程同步上下文执行，桥接任务须经 tauri 运行时启动，
+    // 否则 spawn 因无 tokio 运行时上下文失败（曾致启动即闪退）。
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = harness_remote::spawn(host) {
+            tracing::error!("远程桥接任务启动失败：{error}");
+        }
+    });
     app.manage(manager);
     Ok(())
 }

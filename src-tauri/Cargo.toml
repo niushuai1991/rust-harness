@@ -8,7 +8,9 @@ name = "rust_harness_desktop"
 crate-type = ["rlib"]
 
 [features]
-signed-updates = []
+# 更新检查：仅当 tauri.conf.json 配置了 plugins.updater（真实密钥与端点）后，
+# 构建时启用本特性才会注册 updater 插件；配置缺失时跳过注册以免启动 panic。
+signed-updates = ["dep:tauri-plugin-updater"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -19,7 +21,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
-tauri-plugin-updater = "2"
+tauri-plugin-updater = { version = "2", optional = true }
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 serde = { version = "1", features = ["derive"] }

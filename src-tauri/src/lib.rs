@@ -24,6 +24,12 @@ pub fn run() {
         .with_env_filter("harness_runtime=info,rust_harness_desktop=info")
         .try_init();
     let commands = commands::builder();
+    let mut context = tauri::generate_context!();
+    if let Some(arguments) = p1_guest_browser_args() {
+        for window in &mut context.config_mut().app.windows {
+            window.additional_browser_args = Some(arguments.clone());
+        }
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -36,14 +42,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(commands.invoke_handler());
     // Public releases opt in only after configuring a real verification key and endpoint.
+    // 配置缺失时跳过注册：updater 插件初始化遇到 null 配置会直接 panic（启动即闪退）。
     #[cfg(feature = "signed-updates")]
-    let app = app.plugin(tauri_plugin_updater::Builder::new().build());
-    let mut context = tauri::generate_context!();
-    if let Some(arguments) = p1_guest_browser_args() {
-        for window in &mut context.config_mut().app.windows {
-            window.additional_browser_args = Some(arguments.clone());
-        }
-    }
+    let app = if updater_configured(context.config()) {
+        app.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        app
+    };
     app.setup(|app| {
         let root = harness_platform::resolve_data_dir(None)?;
         let runtime = tauri::async_runtime::block_on(harness_runtime::Runtime::open(root))?;
@@ -201,6 +206,13 @@ fn disable_webview2_browser_chrome(app: &tauri::AppHandle) {
     }
 }
 
+/// updater 插件是否已配置：`plugins.updater` 段存在才注册。插件初始化遇到
+/// null 配置会反序列化失败并 panic，所以空配置时必须跳过注册。
+#[cfg(any(test, feature = "signed-updates"))]
+fn updater_configured(config: &tauri::Config) -> bool {
+    config.plugins.0.contains_key("updater")
+}
+
 fn p1_guest_browser_args() -> Option<String> {
     p1_guest_browser_args_from(
         std::env::var("P1_SANDBOX_GUEST").ok().as_deref(),
@@ -225,6 +237,21 @@ fn p1_guest_browser_args_from(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn updater_plugin_is_skipped_when_config_missing() {
+        assert!(!super::updater_configured(&tauri::Config::default()));
+    }
+
+    #[test]
+    fn updater_plugin_is_registered_when_config_present() {
+        let mut config = tauri::Config::default();
+        config
+            .plugins
+            .0
+            .insert("updater".into(), serde_json::json!({"pubkey": "k"}));
+        assert!(super::updater_configured(&config));
+    }
+
     #[test]
     fn accepts_debug_port_only_for_the_disposable_p1_guest() {
         assert_eq!(
