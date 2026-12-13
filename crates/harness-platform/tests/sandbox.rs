@@ -26,6 +26,7 @@ async fn restricted_process_writes_inside_and_cannot_write_outside() {
         &command,
         CancellationToken::new(),
         true,
+        &[],
     )
     .await
     .unwrap();
@@ -79,6 +80,7 @@ async fn cancellation_returns_and_releases_runtime_lease() {
             &command,
             cancel,
             true,
+            &[],
         ),
     )
     .await
@@ -181,6 +183,7 @@ async fn run_in_unsandboxed_writes_outside_replica() {
         &command,
         CancellationToken::new(),
         false,
+        &[],
     )
     .await
     .unwrap();

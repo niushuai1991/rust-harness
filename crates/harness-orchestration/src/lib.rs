@@ -965,6 +965,7 @@ impl ExternalTool for Tool {
                 let root = context.root.to_string_lossy().into_owned();
                 let mode = context.mode;
                 let capability_id = context.capability_id.clone();
+                let plugin_bins = r.plugin_bin_dirs(context.root.as_path());
                 let id = new_id();
                 let token = self.state.stop.child_token();
                 r.append(
@@ -987,6 +988,7 @@ impl ExternalTool for Tool {
                         &command,
                         token.clone(),
                         sandboxed,
+                        &plugin_bins,
                     )
                     .await;
                     // ShellService joins process-tree teardown before returning. Never drop the lease on cancellation early.

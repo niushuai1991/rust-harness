@@ -942,6 +942,157 @@ pub(super) fn spawn_stdio_in(
         })
     }
 }
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+/// 生成 shell 执行脚本：强制 UTF-8 输出（中文系统错误流默认按系统 ACP 编码，沙箱
+/// 拒绝归类将无法匹配关键词）、切换到执行根、按需把插件 bin 目录追加进子进程 PATH。
+fn build_command_script(root: &Path, command: &str, extra_path: &[PathBuf]) -> String {
+    format!(
+        "\u{feff}$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Set-Location -LiteralPath '{}';{}\n{}",
+        root.to_string_lossy().replace('\'', "''"),
+        plugin_path_preamble(extra_path),
+        command
+    )
+}
+
+/// PATH 追加片段：插件 bin 目录接在系统 PATH 之后（空列表返回空串）。含分号的目录
+/// 无法用 PATH 分隔符安全表达，跳过；PowerShell 单引号字面量中的单引号按两个单引号转义。
+fn plugin_path_preamble(extra_path: &[PathBuf]) -> String {
+    let dirs: Vec<String> = extra_path
+        .iter()
+        .map(|dir| dir.to_string_lossy().replace('\'', "''"))
+        .filter(|dir| !dir.contains(';'))
+        .collect();
+    if dirs.is_empty() {
+        return String::new();
+    }
+    format!(" $env:PATH = $env:PATH + ';{}';", dirs.join(";"))
+}
+
+/// 幂等授予 World（S-1-1-0）对目录的只读+执行访问（含子对象继承）。
+///
+/// 沙箱受限令牌的 restricting SID 不含用户 SID：数据目录下的插件 bin 目录默认 ACL
+/// 不放行沙箱进程。受限令牌保留 SeChangeNotifyPrivilege（旁路遍历检查），祖先目录
+/// 不阻碍访问，只需在 bin 目录补 World 授权。已有满足条件的允许 ACE 时不修改 DACL。
+pub(super) fn ensure_world_read_execute(path: &Path) -> AppResult<()> {
+    if world_grant_present(path)? {
+        return Ok(());
+    }
+    unsafe {
+        let world = sid("S-1-1-0")?;
+        let name = wide(path);
+        let mut old: *mut ACL = null_mut();
+        let mut descriptor = null_mut();
+        let result = GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            null_mut(),
+            &mut descriptor,
+        );
+        if result != 0 {
+            return Err(AppError::new(
+                "SANDBOX",
+                format!("GetNamedSecurityInfoW: {result}"),
+            ));
+        }
+        let _descriptor = Local(descriptor);
+        let grant_entry = entry(
+            world.0,
+            GRANT_ACCESS,
+            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        );
+        let mut updated: *mut ACL = null_mut();
+        let result = SetEntriesInAclW(1, &grant_entry, old, &mut updated);
+        if result != 0 {
+            return Err(AppError::new(
+                "SANDBOX",
+                format!("SetEntriesInAclW: {result}"),
+            ));
+        }
+        let _updated = Local(updated.cast());
+        let result = SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            updated,
+            null_mut(),
+        );
+        if result != 0 {
+            return Err(AppError::new(
+                "SANDBOX",
+                format!("SetNamedSecurityInfoW: {result}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 目录 DACL 中是否已存在授予 World（S-1-1-0）只读+执行的允许 ACE。
+pub(super) fn world_grant_present(path: &Path) -> AppResult<bool> {
+    unsafe {
+        let world = sid("S-1-1-0")?;
+        let name = wide(path);
+        let mut old: *mut ACL = null_mut();
+        let mut descriptor = null_mut();
+        let result = GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut old,
+            null_mut(),
+            &mut descriptor,
+        );
+        if result != 0 {
+            return Err(AppError::new(
+                "SANDBOX",
+                format!("GetNamedSecurityInfoW: {result}"),
+            ));
+        }
+        let _descriptor = Local(descriptor);
+        if old.is_null() {
+            return Ok(false);
+        }
+        let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
+        if GetAclInformation(
+            old,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        ) == 0
+        {
+            return Err(error("GetAclInformation"));
+        }
+        for index in 0..info.AceCount {
+            let mut ace: *mut core::ffi::c_void = null_mut();
+            if GetAce(old, index, &mut ace) == 0 {
+                continue;
+            }
+            let allowed = ace as *mut ACCESS_ALLOWED_ACE;
+            let header = (*allowed).Header;
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                continue;
+            }
+            let sid_ptr = core::ptr::addr_of_mut!((*allowed).SidStart) as PSID;
+            if ((*allowed).Mask & FILE_GENERIC_READ) != 0
+                && ((*allowed).Mask & FILE_GENERIC_EXECUTE) != 0
+                && EqualSid(sid_ptr, world.0) != 0
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// 调用方持有工作区运行租约的执行入口（副本/会话 worktree 通用）。
 /// `sandboxed=false` 为提权重跑或直接模式：宿主令牌执行，绕过受限令牌边界。
 pub(super) fn run_in(
@@ -950,13 +1101,22 @@ pub(super) fn run_in(
     command: &str,
     cancel: CancellationToken,
     sandboxed: bool,
+    extra_path: &[PathBuf],
 ) -> AppResult<ProcessOutput> {
     if cancel.is_cancelled() {
         return Err(AppError::new("CANCELLED", "Shell cancelled"));
     }
     crate::paths::check(root)?;
     let temp = tempfile::tempdir().map_err(io)?;
-    run_with(root, capability_id, command, cancel, sandboxed, temp)
+    run_with(
+        root,
+        capability_id,
+        command,
+        cancel,
+        sandboxed,
+        extra_path,
+        temp,
+    )
 }
 
 fn run_with(
@@ -965,6 +1125,7 @@ fn run_with(
     command: &str,
     cancel: CancellationToken,
     sandboxed: bool,
+    extra_path: &[PathBuf],
     temp: tempfile::TempDir,
 ) -> AppResult<ProcessOutput> {
     let temp_capability = self::capability(&uuid::Uuid::new_v4().to_string())?;
@@ -1010,13 +1171,7 @@ fn run_with(
         let script_path = temp.path().join("command.ps1");
         fs::write(
             &script_path,
-            // 先强制 UTF-8 输出：中文系统 Windows PowerShell 的错误流默认按系统 ACP
-            // 编码，沙箱拒绝归类将无法匹配关键词。
-            format!(
-                "\u{feff}$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Set-Location -LiteralPath '{}';\n{}",
-                root.to_string_lossy().replace('\'', "''"),
-                command
-            ),
+            build_command_script(root, command, extra_path),
         )
         .map_err(io)?;
         let mut command_line = wide(format!(
@@ -1130,5 +1285,51 @@ fn run_with(
             stderr,
             exit_code: exit_code as i32,
         })
+    }
+}
+
+#[cfg(test)]
+mod path_grant_tests {
+    use super::*;
+
+    #[test]
+    fn command_script_appends_plugin_paths_with_escaping() {
+        let script = build_command_script(
+            Path::new("D:/work"),
+            "Get-Date",
+            &[PathBuf::from("C:/a b/bin"), PathBuf::from("C:/x'y/bin")],
+        );
+        assert!(
+            script.contains(
+                "Set-Location -LiteralPath 'D:/work'; $env:PATH = $env:PATH + ';C:/a b/bin;C:/x''y/bin';",
+            ),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn command_script_without_extra_path_has_no_path_assignment() {
+        let script = build_command_script(Path::new("D:/work"), "Get-Date", &[]);
+        assert!(!script.contains("$env:PATH"), "{script}");
+    }
+
+    #[test]
+    fn command_script_skips_semicolon_dirs() {
+        let script = build_command_script(
+            Path::new("D:/work"),
+            "Get-Date",
+            &[PathBuf::from("C:/a;bin"), PathBuf::from("C:/ok/bin")],
+        );
+        assert!(!script.contains("C:/a;bin"), "{script}");
+        assert!(script.contains("C:/ok/bin"), "{script}");
+    }
+
+    #[test]
+    fn world_read_execute_grant_is_idempotent_and_detectable() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!world_grant_present(temp.path()).unwrap());
+        ensure_world_read_execute(temp.path()).unwrap();
+        assert!(world_grant_present(temp.path()).unwrap());
+        ensure_world_read_execute(temp.path()).unwrap();
     }
 }

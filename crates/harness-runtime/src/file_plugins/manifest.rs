@@ -30,6 +30,17 @@ impl OneOrMany {
     }
 }
 
+/// 清单 `lspServers` 条目：形状同 `LspServerConfig`（不含 id，id 由注入层派生）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LspServerDeclaration {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
 /// 插件清单（`.plugin/plugin.json`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +67,8 @@ pub struct PluginManifest {
     pub agents: Option<OneOrMany>,
     #[serde(default)]
     pub skills: Option<OneOrMany>,
+    #[serde(default)]
+    pub lsp_servers: Option<Vec<LspServerDeclaration>>,
 }
 
 /// 市场清单（`.plugin/marketplace.json`）。
@@ -309,6 +322,26 @@ mod tests {
             m.skills,
             Some(OneOrMany::Many(vec!["skills-a".into(), "skills-b".into()]))
         );
+    }
+
+    #[test]
+    fn plugin_manifest_parses_lsp_servers() {
+        let text = r#"{
+            "name": "lsp-plugin",
+            "lspServers": [
+                {"command": "${RH_PLUGIN_ROOT}/bin/ra.exe", "args": ["--log"], "extensions": ["rs"]},
+                {"command": "pyright-langserver", "extensions": ["py", "pyi"]}
+            ]
+        }"#;
+        let m = PluginManifest::parse(text).expect("应解析成功");
+        let servers = m.lsp_servers.expect("lspServers 应有值");
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0].command, "${RH_PLUGIN_ROOT}/bin/ra.exe");
+        assert_eq!(servers[0].args, vec!["--log"]);
+        assert_eq!(servers[0].extensions, vec!["rs"]);
+        assert_eq!(servers[1].command, "pyright-langserver");
+        assert!(servers[1].args.is_empty());
+        assert_eq!(servers[1].extensions, vec!["py", "pyi"]);
     }
 
     #[test]
