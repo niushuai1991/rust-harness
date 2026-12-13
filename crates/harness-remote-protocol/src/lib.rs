@@ -1,11 +1,15 @@
-//! 手机远程控制链路的线协议帧：中转与两端共用，单帧 JSON、上限 1 MiB。
+//! 手机远程控制链路的线协议帧：中转与两端共用，单帧 JSON、上限 16 MiB。
 //!
 //! 分两层：`Frame` 是端与中转之间的链路帧（hello 配对、data 透传、心跳）；
 //! `Payload` 是房间内两端之间的业务帧（命令回环与事件推送），中转不解析。
 use serde::{Deserialize, Serialize};
 
 /// 单帧序列化后的字节上限；超限帧直接拒绝，不做分片。
-pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+///
+/// 大会话的时间线快照经单帧 `cmd-res` 回传（实测数千条事件可达数 MB），
+/// 上限须覆盖全量快照场景；再大的会话仍会发送失败并表现为命令超时，
+/// 属已知边界（见 spec「单帧上限」）。
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// 端角色：桌面设备与手机浏览器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,9 +130,10 @@ pub enum Payload {
 /// 反序列化链路帧；超出 [`MAX_FRAME_BYTES`] 的输入拒绝。
 pub fn parse_frame(raw: &str) -> Result<Frame, serde_json::Error> {
     if raw.len() > MAX_FRAME_BYTES {
-        return Err(<serde_json::Error as serde::de::Error>::custom(
-            "frame exceeds 1 MiB limit",
-        ));
+        return Err(<serde_json::Error as serde::de::Error>::custom(format!(
+            "frame exceeds {} MiB limit",
+            MAX_FRAME_BYTES / (1024 * 1024)
+        )));
     }
     serde_json::from_str(raw)
 }
@@ -137,9 +142,10 @@ pub fn parse_frame(raw: &str) -> Result<Frame, serde_json::Error> {
 pub fn write_frame(frame: &Frame) -> Result<String, serde_json::Error> {
     let text = serde_json::to_string(frame)?;
     if text.len() > MAX_FRAME_BYTES {
-        return Err(<serde_json::Error as serde::de::Error>::custom(
-            "frame exceeds 1 MiB limit",
-        ));
+        return Err(<serde_json::Error as serde::de::Error>::custom(format!(
+            "frame exceeds {} MiB limit",
+            MAX_FRAME_BYTES / (1024 * 1024)
+        )));
     }
     Ok(text)
 }
@@ -204,6 +210,26 @@ mod tests {
             message: big,
         };
         assert!(write_frame(&frame).is_err());
+    }
+
+    // 大会话全量快照经单帧 cmd-res 回传：数 MB 的负载必须能完整往返。
+    #[test]
+    fn multi_megabyte_payload_roundtrips() {
+        let big = "x".repeat(3 * 1024 * 1024);
+        let payload = Payload::CmdRes {
+            id: 9,
+            ok: true,
+            result: Some(serde_json::Value::String(big)),
+            error: None,
+        };
+        let frame = data_frame(&payload).unwrap();
+        match parse_frame(&write_frame(&frame).unwrap()).unwrap() {
+            Frame::Data { payload: decoded } => {
+                let back = serde_json::from_value::<Payload>(decoded).unwrap();
+                assert_eq!(back, payload);
+            }
+            other => panic!("expected data frame, got {other:?}"),
+        }
     }
 
     #[test]

@@ -151,10 +151,10 @@ async fn recv_data(ws: &mut Ws) -> Payload {
             .expect("phone recv timeout")
             .expect("phone closed")
             .expect("phone error");
-        if let Message::Text(text) = message {
-            if let Ok(Frame::Data { payload }) = parse_frame(&text) {
-                return serde_json::from_value(payload).expect("valid payload");
-            }
+        if let Message::Text(text) = message
+            && let Ok(Frame::Data { payload }) = parse_frame(&text)
+        {
+            return serde_json::from_value(payload).expect("valid payload");
         }
     }
 }
