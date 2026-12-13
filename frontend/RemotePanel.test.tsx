@@ -157,9 +157,9 @@ describe("手机连接面板：配对链接复制", () => {
       if (name === "remote_status")
         return {
           state: "waitingPair",
-          server: "http://60.205.247.227:8787",
+          server: "http://localhost:8787",
           pairCode: "40039743",
-          qr: "http://60.205.247.227:8787/pair/40039743",
+          qr: "http://localhost:8787/pair/40039743",
         } satisfies RemoteStatus;
       if (name === "remote_whitelist_get") return [];
       if (name === "remote_audit_list") return [];
@@ -168,7 +168,7 @@ describe("手机连接面板：配对链接复制", () => {
     render(<RemotePanel />);
     fireEvent.click(await screen.findByRole("button", { name: "复制" }));
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("http://60.205.247.227:8787/pair/40039743"),
+      expect(writeText).toHaveBeenCalledWith("http://localhost:8787/pair/40039743"),
     );
     expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("button", { name: "已复制" })).toBeNull());
@@ -177,7 +177,7 @@ describe("手机连接面板：配对链接复制", () => {
 });
 
 describe("手机连接面板：常驻手机连接地址", () => {
-  const LINK = "http://60.205.247.227:8787/connect/abc123";
+  const LINK = "http://localhost:8787/connect/abc123";
 
   function mockPaired(link: string) {
     mocks.command.mockImplementation(async (name: string) => {
@@ -224,9 +224,9 @@ describe("手机连接面板：常驻手机连接地址", () => {
       if (name === "remote_status")
         return {
           state: "waitingPair",
-          server: "http://60.205.247.227:8787",
+          server: "http://localhost:8787",
           pairCode: "40039743",
-          qr: "http://60.205.247.227:8787/pair/40039743",
+          qr: "http://localhost:8787/pair/40039743",
         } satisfies RemoteStatus;
       if (name === "remote_whitelist_get") return [];
       if (name === "remote_audit_list") return [];
