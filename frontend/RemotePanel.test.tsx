@@ -144,3 +144,33 @@ describe("手机连接面板：最近远程活动", () => {
     await screen.findByText("暂无记录；手机发起的操作会记入本地审计日志。");
   });
 });
+
+describe("手机连接面板：配对链接复制", () => {
+  it("等待扫码时点击复制按钮把配对链接写入剪贴板并短暂反馈", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    mocks.command.mockImplementation(async (name: string) => {
+      if (name === "remote_status")
+        return {
+          state: "waitingPair",
+          server: "http://60.205.247.227:8787",
+          pairCode: "40039743",
+          qr: "http://60.205.247.227:8787/pair/40039743",
+        } satisfies RemoteStatus;
+      if (name === "remote_whitelist_get") return [];
+      if (name === "remote_audit_list") return [];
+      return null;
+    });
+    render(<RemotePanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "复制" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("http://60.205.247.227:8787/pair/40039743"),
+    );
+    expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "已复制" })).toBeNull());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+  });
+});

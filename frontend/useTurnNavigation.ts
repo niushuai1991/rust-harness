@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { desktop } from "./api";
 import { waitForMessage } from "./turnNavigatorText";
 import { useChat } from "./store";
 import type { SessionEvent, TurnNavigatorEntry } from "./types";
@@ -35,7 +34,7 @@ export function useTurnNavigation({
     setNavState({ id: sessionId, entries: [] });
   }, [sessionId]);
   useEffect(() => {
-    if (!sessionId || !desktop()) return;
+    if (!sessionId) return;
     const entries = events.filter((e) => e.kind === "user.message").map(navFromEvent);
     if (entries.length)
       setNavState((old) =>

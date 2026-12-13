@@ -6795,6 +6795,15 @@ body,
   font-size: 12px;
   color: var(--muted);
 }
+.remote-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.remote-link-row .remote-link {
+  flex: 1;
+  min-width: 0;
+}
 .remote-error {
   color: var(--danger, #e08070);
   font-size: 12.5px;
