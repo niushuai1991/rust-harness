@@ -1,4 +1,4 @@
-//! 桥接 ↔ 中转全链路集成测试：配对、命令回环、事件转发、ROOM_GONE 恢复。
+//! 桥接 ↔ 中转全链路集成测试：配对、命令回环、事件转发、token 重连与房间重建。
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -135,6 +135,24 @@ async fn connect_phone(port: u16, pair: &str) -> Ws {
         name: "phone".into(),
         token: None,
         pair: Some(pair.into()),
+        version: "test".into(),
+    };
+    ws.send(Message::Text(write_frame(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    ws
+}
+
+/// 手机以房间 token 重连（页面刷新、断网恢复）。
+async fn connect_phone_token(port: u16, token: &str) -> Ws {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .expect("phone connect");
+    let hello = Frame::Hello {
+        role: Role::Phone,
+        name: "phone".into(),
+        token: Some(token.into()),
+        pair: None,
         version: "test".into(),
     };
     ws.send(Message::Text(write_frame(&hello).unwrap().into()))
@@ -342,7 +360,10 @@ async fn whitelist_blocks_unlisted_cmds_and_audits() {
 }
 
 #[tokio::test]
-async fn room_gone_clears_token_and_reissues_pair_code() {
+async fn stale_token_rebuilds_room_and_phone_token_still_binds() {
+    // 桌面持中转不认识的 token（房间回收 / 中转重启 / 桌面重启后）：
+    // 桥接按原 token 重建房间并回到已配对态，不清 token、不重新出配对码；
+    // 手机持同一 token 重连直接进入房间，命令回环可用。
     let port = spawn_server().await;
     let host = MockHost::new(RemoteConfig {
         server_url: format!("http://127.0.0.1:{port}"),
@@ -351,19 +372,57 @@ async fn room_gone_clears_token_and_reissues_pair_code() {
     });
     *host.token.lock().unwrap() = Some("stale-token".into());
     spawn(host.clone()).expect("桥接任务应启动");
-    let waiting = host
-        .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
-        .await;
-    assert!(
-        !pair_code_of(&waiting).is_empty(),
-        "ROOM_GONE 后应立即回到等待配对"
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::Paired {
+                phone_online: false,
+                ..
+            }
+        )
+    })
+    .await;
+    assert_eq!(
+        host.token().as_deref(),
+        Some("stale-token"),
+        "房间重建后 token 保持不变"
     );
-    // 旧 token 被清除，重连后换成了新房间的新 token
-    assert_ne!(host.token().as_deref(), Some("stale-token"));
-    assert!(!host.token().unwrap_or_default().is_empty());
-    // 房间回收记入审计。
-    host.wait_audit(|audits| audits.iter().any(|entry| entry.kind == AuditKind::RoomGone))
-        .await;
+    host.wait_audit(|audits| {
+        audits
+            .iter()
+            .any(|entry| entry.kind == AuditKind::Pair && entry.detail == "重新连接")
+    })
+    .await;
+
+    // 手机持旧 token 重连：进入重建后的房间。
+    let mut phone = connect_phone_token(port, "stale-token").await;
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::Paired {
+                phone_online: true,
+                ..
+            }
+        )
+    })
+    .await;
+    // 命令回环在重建的房间内正常工作。
+    send_payload(
+        &mut phone,
+        &Payload::Cmd {
+            id: 7,
+            name: "session_list".into(),
+            params: json!({}),
+        },
+    )
+    .await;
+    match recv_data(&mut phone).await {
+        Payload::CmdRes { id, ok, .. } => {
+            assert_eq!(id, 7);
+            assert!(ok);
+        }
+        other => panic!("expected cmd-res, got {other:?}"),
+    }
 }
 
 #[tokio::test]

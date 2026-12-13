@@ -59,7 +59,7 @@ pub enum AuditKind {
     PhoneOnline,
     /// 手机下线。
     PhoneOffline,
-    /// 房间被回收，需要重新配对。
+    /// 中转侧房间拒绝（协议兜底；设备 token 重连已由房间按需重建覆盖）。
     RoomGone,
 }
 
@@ -296,7 +296,15 @@ async fn serve_once(
             } else {
                 host.store_token(Some(&token)).await;
             }
-            if paired {
+            if !paired && let Some(pair_code) = pair_code {
+                pair_pending = true;
+                host.report_state(BridgeState::WaitingPair {
+                    server: server.to_string(),
+                    pair_code,
+                });
+            } else {
+                // 已回到房间（首次配对绑定、带 token 重连或房间按需重建成功）；
+                // `paired:false` 表示手机尚未接入，不阻塞在等待配对态。
                 host.report_state(BridgeState::Paired {
                     server: server.to_string(),
                     phone_online: false,
@@ -314,12 +322,6 @@ async fn serve_once(
                     },
                 })
                 .await;
-            } else if let Some(pair_code) = pair_code {
-                pair_pending = true;
-                host.report_state(BridgeState::WaitingPair {
-                    server: server.to_string(),
-                    pair_code,
-                });
             }
             token
         }

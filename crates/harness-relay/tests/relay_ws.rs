@@ -175,10 +175,11 @@ async fn device_token_rejoin_notifies_phone() {
 }
 
 #[tokio::test]
-async fn unknown_token_and_pair_are_rejected() {
+async fn unknown_phone_token_and_pair_are_rejected() {
     let port = spawn_server().await;
+    // 手机侧未知 token 仍拒绝（房间只能由设备侧按 token 重建，防止占位劫持）。
     let mut ws = connect(port).await;
-    send(&mut ws, &hello(Role::Device, Some("stale".into()), None)).await;
+    send(&mut ws, &hello(Role::Phone, Some("stale".into()), None)).await;
     let err = recv(&mut ws, |f| matches!(f, Frame::Error { .. })).await;
     let Frame::Error { code, .. } = err else {
         panic!("expected error");
@@ -192,6 +193,49 @@ async fn unknown_token_and_pair_are_rejected() {
         panic!("expected error");
     };
     assert_eq!(code, ErrorCode::PairInvalid);
+}
+
+#[tokio::test]
+async fn stale_device_token_rebuilds_room_and_phone_token_binds() {
+    // 桌面持中转不认识的 token（回收 / 中转重启后）：按原 token 重建房间，
+    // 手机持同一 token 重连直接回到房间并收到桌面流量。
+    let port = spawn_server().await;
+    let mut device = connect(port).await;
+    send(
+        &mut device,
+        &hello(Role::Device, Some("stale".into()), None),
+    )
+    .await;
+    let Frame::HelloOk { paired, token, .. } =
+        recv(&mut device, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected hello-ok");
+    };
+    assert!(!paired, "重建房间时尚无手机在线");
+    assert_eq!(token, "stale");
+
+    let mut phone = connect(port).await;
+    send(&mut phone, &hello(Role::Phone, Some("stale".into()), None)).await;
+    let Frame::HelloOk { paired, .. } =
+        recv(&mut phone, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected phone hello-ok");
+    };
+    assert!(paired);
+    // 桌面流量经重建的房间送达手机。
+    let event = harness_remote_protocol::Payload::Event {
+        live: serde_json::json!({"type": "status", "sessionId": "s1", "status": "running"}),
+    };
+    send(
+        &mut device,
+        &harness_remote_protocol::data_frame(&event).unwrap(),
+    )
+    .await;
+    let Frame::Data { payload } = recv(&mut phone, |f| matches!(f, Frame::Data { .. })).await
+    else {
+        panic!("expected data");
+    };
+    assert_eq!(payload["live"]["sessionId"], "s1");
 }
 
 #[tokio::test]

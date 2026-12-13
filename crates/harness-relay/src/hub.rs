@@ -1,4 +1,4 @@
-//! 配对与房间状态机。token 即房间主键；房间在两端都离线超过闲置上限后回收。
+//! 配对与房间状态机。token 即房间主键；房间闲置回收或中转重启丢失后，桌面带 token 重连即按原 token 重建。
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -15,7 +15,7 @@ pub type PeerTx = mpsc::Sender<String>;
 pub struct HubConfig {
     /// 配对码有效期。
     pub pair_ttl: Duration,
-    /// 两端均离线后房间的回收时限。
+    /// 两端均离线后房间的回收时限；回收释放内存，桌面重连时按 token 重建，不影响配对关系。
     pub room_idle_ttl: Duration,
 }
 
@@ -126,21 +126,22 @@ impl Hub {
         }
     }
 
-    /// 桌面接入：带 token 重连旧房间，否则创建房间并出配对码。
+    /// 桌面接入：带 token 重连旧房间（房间不在时按原 token 重建，见模块注释），
+    /// 否则创建房间并出配对码。
     pub fn bind_device(&self, peer: Peer, token: Option<String>) -> Result<BindOutcome, BindError> {
         let mut state = self.state.lock().expect("hub mutex poisoned");
-        if let Some(token) = token {
-            return match state.rooms.get_mut(&token) {
-                Some(room) => {
-                    room.device = Some(peer);
-                    room.idle_since = None;
-                    Ok(BindOutcome::DeviceBound {
-                        paired: room.phone.is_some(),
-                        token,
-                    })
-                }
-                None => Err(BindError::RoomGone),
-            };
+        if let Some(token) = token.filter(|token| !token.is_empty()) {
+            let room = state.rooms.entry(token.clone()).or_insert_with(|| Room {
+                device: None,
+                phone: None,
+                idle_since: None,
+            });
+            room.device = Some(peer);
+            room.idle_since = None;
+            return Ok(BindOutcome::DeviceBound {
+                paired: room.phone.is_some(),
+                token,
+            });
         }
         // 无 token：新房间。
         let token = Self::random_hex(32);
@@ -334,13 +335,27 @@ mod tests {
     }
 
     #[test]
-    fn unknown_token_reports_room_gone() {
+    fn unknown_token_rebuilds_room_in_place() {
         let hub = Hub::new(HubConfig::default());
         let (device, _rx) = peer();
-        assert_eq!(
-            hub.bind_device(device, Some("dead".into())),
-            Err(BindError::RoomGone)
-        );
+        // 桌面持 token 但房间不在（闲置回收 / 中转重启）：按原 token 重建房间，
+        // 桌面保持已配对态，手机旧 token 随之继续有效。
+        match hub
+            .bind_device(device, Some("stale".into()))
+            .expect("带 token 的桌面应按需重建房间")
+        {
+            BindOutcome::DeviceBound { paired, token } => {
+                assert!(!paired, "重建房间时尚无手机在线");
+                assert_eq!(token, "stale");
+            }
+            other => panic!("unexpected outcome {other:?}"),
+        }
+        assert_eq!(hub.room_snapshot("stale"), Some((true, false)));
+        // 重建后的房间可正常透传。
+        let (phone, _prx) = peer();
+        hub.bind_phone_token(phone, "stale")
+            .expect("手机旧 token 应能重连重建后的房间");
+        assert!(hub.forward("stale", true, &serde_json::json!({"probe": 1})));
     }
 
     #[test]
@@ -438,10 +453,49 @@ mod tests {
         hub.sweep();
         let (phone, _prx) = peer();
         assert_eq!(hub.bind_phone(phone, &pair.0), Err(BindError::PairInvalid));
+        // 房间回收后桌面带 token 重连按需重建，而不是拒绝。
         let (device2, _rx2) = peer();
-        assert_eq!(
-            hub.bind_device(device2, Some(pair.1.clone())),
-            Err(BindError::RoomGone)
-        );
+        match hub
+            .bind_device(device2, Some(pair.1.clone()))
+            .expect("回收后重连应重建房间")
+        {
+            BindOutcome::DeviceBound { paired, token } => {
+                assert!(!paired);
+                assert_eq!(token, pair.1);
+            }
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    }
+
+    #[test]
+    fn swept_room_rebuilds_and_phone_token_still_binds() {
+        // 完整场景：配对 → 双端离线 → 房间被回收（等价于桌面长时间关闭或中转重启）
+        // → 桌面带原 token 重连重建 → 手机旧 token 重连直接回到同一房间。
+        let hub = Hub::new(HubConfig {
+            pair_ttl: Duration::from_secs(5 * 60),
+            room_idle_ttl: Duration::from_millis(20),
+        });
+        let (device, _rx) = peer();
+        let pair = match hub.bind_device(device, None).expect("device binds") {
+            BindOutcome::DeviceWaitingPair { pair_code, .. } => pair_code,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        let (phone, _prx) = peer();
+        let token = match hub.bind_phone(phone, &pair).expect("phone binds") {
+            BindOutcome::PhoneBound { token } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        hub.detach(&token, true);
+        hub.detach(&token, false);
+        std::thread::sleep(Duration::from_millis(40));
+        hub.sweep();
+        assert_eq!(hub.room_snapshot(&token), None, "房间应已被回收");
+        let (device2, _rx2) = peer();
+        hub.bind_device(device2, Some(token.clone()))
+            .expect("桌面重连应重建房间");
+        let (phone2, _prx2) = peer();
+        hub.bind_phone_token(phone2, &token)
+            .expect("手机旧 token 应能重连");
+        assert_eq!(hub.room_snapshot(&token), Some((true, true)));
     }
 }
