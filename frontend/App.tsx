@@ -1036,7 +1036,6 @@ export default function App() {
     }
   }
   useEffect(() => {
-    if (!desktop()) return;
     void attempt(async () => {
       const [ws, ms, ps, sel, amode] = await Promise.all([
         command<WorkspaceInfo[]>("workspace_list"),
@@ -1124,12 +1123,6 @@ export default function App() {
     setSessionCreating(false);
     setError("");
     setGoalPending(false);
-    // 非桌面环境不加载会话；桌面端空串哨兵（无项目）照常按哨兵过滤加载。
-    if (!desktop()) {
-      setDrafting(false);
-      setDraftWorkspaceId(null);
-      return;
-    }
     void (async () => {
       try {
         // 侧栏「最近 / 项目」视图需要跨工作区会话；当前工作区列表由全量过滤派生。
@@ -1202,7 +1195,7 @@ export default function App() {
     setGoalPending(false);
     if (id) setDraftPlan(false);
     setPlanState({ id, enabled: null, busy: false });
-    if (!id || !desktop()) return;
+    if (!id) return;
     command<boolean>("session_plan_get", { sessionId: id })
       .then((enabled) => {
         if (revision !== planRevision.current || activeSessionId.current !== id) return;
@@ -1217,8 +1210,9 @@ export default function App() {
       planRevision.current++;
     };
   }, [sessionId]);
+  // 审批/提问/运行中列表轮询：桌面直连 IPC、手机经远程回环，节奏一致（2 秒）。
+  // 页面隐藏即暂停轮询，回前台补一次并恢复节奏，避免后台白跑。
   useEffect(() => {
-    if (!desktop()) return;
     let alive = true;
     const refresh = () => {
       command<ApprovalRequest[]>("approval_list")
