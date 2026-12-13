@@ -2688,22 +2688,25 @@ export default function App() {
           <div className="toolbar">
             <button
               className="soft"
+              aria-label={taskCount > 0 ? `后台任务（${taskCount}）` : "后台任务"}
               aria-expanded={panel === "tasks"}
               aria-controls="task-popover"
               onClick={() => setPanel((p) => (p === "tasks" ? null : "tasks"))}
               disabled={!sessionId}
             >
               <ListTodo size={16} />
-              后台任务{taskCount > 0 && <span className="count">{taskCount}</span>}
+              <span className="toolbar-label">后台任务</span>
+              {taskCount > 0 && <span className="count">{taskCount}</span>}
             </button>
             <button
               className="soft"
+              aria-label="查看更改"
               aria-expanded={sideOpen}
               onClick={() => useSidePanel.getState().openChanges()}
               disabled={!workspaceId && !sessionId}
             >
               <GitCompareArrows size={16} />
-              查看更改
+              <span className="toolbar-label">查看更改</span>
             </button>
             <button
               className="archive-button"
@@ -2716,7 +2719,7 @@ export default function App() {
               }}
             >
               <Archive size={16} />
-              存档
+              <span className="toolbar-label">存档</span>
             </button>
             <button
               type="button"
