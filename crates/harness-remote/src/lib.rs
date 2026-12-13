@@ -122,10 +122,15 @@ pub trait RemoteHost: Send + Sync + 'static {
 }
 
 /// 启动桥接任务；随进程常驻，配置由 watch 通道驱动。
-pub fn spawn(host: Arc<dyn RemoteHost>) {
-    tokio::spawn(async move {
+///
+/// 须经 tokio 运行时上下文调用（如桌面端经 `tauri::async_runtime::spawn`
+/// 进入运行时后再调用）；无上下文时返回错误而不是 panic，避免拖垮宿主进程。
+pub fn spawn(host: Arc<dyn RemoteHost>) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(runtime.spawn(async move {
         run(host).await;
-    });
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

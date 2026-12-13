@@ -182,7 +182,7 @@ async fn pair_cmd_roundtrip_and_event_forward() {
         enabled: true,
         cmd_whitelist: Vec::new(),
     });
-    spawn(host.clone());
+    spawn(host.clone()).expect("桥接任务应启动");
     let waiting = host
         .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
         .await;
@@ -252,7 +252,7 @@ async fn whitelist_blocks_unlisted_cmds_and_audits() {
         enabled: true,
         cmd_whitelist: vec!["session_list".into()],
     });
-    spawn(host.clone());
+    spawn(host.clone()).expect("桥接任务应启动");
     let waiting = host
         .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
         .await;
@@ -350,7 +350,7 @@ async fn room_gone_clears_token_and_reissues_pair_code() {
         cmd_whitelist: Vec::new(),
     });
     *host.token.lock().unwrap() = Some("stale-token".into());
-    spawn(host.clone());
+    spawn(host.clone()).expect("桥接任务应启动");
     let waiting = host
         .wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
         .await;
@@ -374,7 +374,7 @@ async fn disable_stops_bridge() {
         enabled: true,
         cmd_whitelist: Vec::new(),
     });
-    spawn(host.clone());
+    spawn(host.clone()).expect("桥接任务应启动");
     host.wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
         .await;
     host.config_tx.send_modify(|config| config.enabled = false);
@@ -389,4 +389,21 @@ async fn disable_stops_bridge() {
         )
     })
     .await;
+}
+
+/// 契约：无 tokio 运行时上下文调用 spawn 应返回 Err，而不是 panic 拖垮宿主进程。
+/// 桌面壳在 setup 主线程同步上下文安装桥接，裸 `tokio::spawn` 曾致启动即闪退。
+#[test]
+fn spawn_outside_runtime_returns_error_instead_of_panicking() {
+    let host = MockHost::new(RemoteConfig::default());
+    let error = spawn(host).expect_err("无 runtime 上下文应返回 Err");
+    assert!(!error.to_string().is_empty());
+}
+
+/// 契约：tokio 运行时上下文内调用 spawn 应成功返回常驻任务句柄。
+#[tokio::test]
+async fn spawn_inside_runtime_returns_task_handle() {
+    let host = MockHost::new(RemoteConfig::default());
+    let task = spawn(host).expect("runtime 上下文内应返回 Ok");
+    task.abort();
 }
