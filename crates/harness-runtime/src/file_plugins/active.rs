@@ -177,10 +177,11 @@ pub fn active_mcp_configs(
 
 /// 启用插件的 LSP 服务器声明（清单 `lspServers`）。
 ///
-/// 服务器 id 为 `plugin_<插件>_<服务器名>`，服务器名从命令可执行文件名派生
-/// （末段路径、去 `.exe`/`.cmd`/`.bat` 扩展名）；`${RH_PLUGIN_ROOT}` 在命令与参数中
-/// 替换为版本目录。空命令、空扩展名或派生名空的服务器跳过；id 跨插件去重，
-/// 后声明同名 id 的插件服务器跳过（active_plugins 已按插件 id 排序，先到先得）。
+/// 服务器 id 为 `plugin-<插件>-<服务器名>`（LSP 连接层校验只允许小写字母数字与
+/// 连字符，不用 MCP 的下划线形态），服务器名从命令可执行文件名派生（末段路径、
+/// 去 `.exe`/`.cmd`/`.bat` 扩展名）；`${RH_PLUGIN_ROOT}` 在命令与参数中替换为版本
+/// 目录。空命令、空扩展名或派生名空的服务器跳过；id 跨插件去重，后声明同名 id
+/// 的插件服务器跳过（active_plugins 已按插件 id 排序，先到先得）。
 pub fn active_lsp_configs(
     data_dir: &Path,
     workspace_root: Option<&Path>,
@@ -200,7 +201,7 @@ pub fn active_lsp_configs(
             let Some(stem) = lsp_server_name(&declaration.command) else {
                 continue;
             };
-            let id = format!("plugin_{}_{}", plugin.name, stem);
+            let id = format!("plugin-{}-{}", plugin.name, stem);
             if !seen.insert(id.clone()) {
                 tracing::warn!(plugin = %plugin.id, server = %id, "LSP 服务器 id 冲突，跳过");
                 continue;
@@ -522,7 +523,7 @@ mod tests {
         enable(data.path(), "demo@m1");
         let servers = active_lsp_configs(data.path(), None).unwrap();
         assert_eq!(servers.len(), 2, "空命令与空扩展名跳过");
-        assert_eq!(servers[0].id, "plugin_demo_ra");
+        assert_eq!(servers[0].id, "plugin-demo-ra");
         assert!(
             servers[0].command.ends_with("/bin/ra.exe"),
             "{}",
@@ -530,7 +531,7 @@ mod tests {
         );
         assert_eq!(servers[0].args, vec!["--log".to_string()]);
         assert_eq!(servers[0].extensions, vec!["rs".to_string()]);
-        assert_eq!(servers[1].id, "plugin_demo_srv");
+        assert_eq!(servers[1].id, "plugin-demo-srv");
         assert_eq!(servers[1].command, "srv");
     }
 
@@ -557,7 +558,7 @@ mod tests {
         .unwrap();
         let servers = active_lsp_configs(data.path(), None).unwrap();
         assert_eq!(servers.len(), 1, "同名插件声明同一服务器时后到者跳过");
-        assert_eq!(servers[0].id, "plugin_demo_srv");
+        assert_eq!(servers[0].id, "plugin-demo-srv");
     }
 
     #[test]
