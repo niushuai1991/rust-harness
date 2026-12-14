@@ -52,6 +52,10 @@ img,
 svg {
   -webkit-user-drag: none;
 }
+/* 链接触屏长按唤出应用内操作菜单：屏蔽 iOS 系统链接菜单。 */
+.session-link {
+  -webkit-touch-callout: none;
+}
 /* 内容白名单：恢复选择。cursor: auto 让文字上显示 I 形光标、空白处箭头、链接手型。 */
 .message-body,
 .proc-note,

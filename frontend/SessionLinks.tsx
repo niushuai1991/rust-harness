@@ -1,9 +1,19 @@
-import { memo, useEffect, useMemo, useState, type ReactNode, type MouseEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type MouseEvent,
+  type TouchEvent,
+} from "react";
 import { Check, Copy, X } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { highlightCode } from "./codeHighlight";
-import { command, errorText } from "./api";
+import { command, desktop, errorText } from "./api";
+import { copyText } from "./copyText";
 import { useSidePanel } from "./sidePanelStore";
 
 export function httpUrl(value: string): boolean {
@@ -55,6 +65,9 @@ export function sessionLinkTarget(href: string): SessionLinkTarget | null {
 function SessionLink({ href, children }: { href?: string; children?: ReactNode }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null),
     [error, setError] = useState("");
+  // 触屏长按唤出操作菜单：记录起点与计时器，移动超过阈值视为滚动并取消。
+  const touch = useRef<{ x: number; y: number; timer: number } | null>(null),
+    longPressed = useRef(false);
   const target = href ? sessionLinkTarget(href) : null,
     valid = target?.kind === "web";
   useEffect(() => {
@@ -73,20 +86,57 @@ function SessionLink({ href, children }: { href?: string; children?: ReactNode }
       document.removeEventListener("keydown", key, true);
     };
   }, [menu]);
+  const menuAt = (x: number, y: number) => ({
+    x: Math.max(4, Math.min(x, window.innerWidth - 190)),
+    y: Math.max(4, Math.min(y, window.innerHeight - 90)),
+  });
   const context = (event: MouseEvent) => {
     event.preventDefault();
-    if (valid)
-      setMenu({
-        x: Math.max(4, Math.min(event.clientX, window.innerWidth - 190)),
-        y: Math.max(4, Math.min(event.clientY, window.innerHeight - 90)),
-      });
+    if (!valid) return;
+    // 触屏长按已弹出菜单时（Android 会同时派发 contextmenu）保留现有位置。
+    setMenu((prev) => prev ?? menuAt(event.clientX, event.clientY));
+  };
+  const touchStart = (event: TouchEvent) => {
+    if (event.touches.length !== 1) return;
+    const t = event.touches[0];
+    longPressed.current = false;
+    const timer = window.setTimeout(() => {
+      longPressed.current = true;
+      setMenu((prev) => prev ?? menuAt(t.clientX, t.clientY));
+    }, 500);
+    touch.current = { x: t.clientX, y: t.clientY, timer };
+  };
+  const touchMove = (event: TouchEvent) => {
+    const held = touch.current;
+    if (!held) return;
+    const t = event.touches[0];
+    if (Math.hypot(t.clientX - held.x, t.clientY - held.y) > 10) {
+      window.clearTimeout(held.timer);
+      touch.current = null;
+    }
+  };
+  const touchEnd = (event: TouchEvent) => {
+    const held = touch.current;
+    if (!held) return;
+    window.clearTimeout(held.timer);
+    touch.current = null;
+    // 长按已弹出菜单：阻止浏览器把这次触摸合成为模拟 mousedown（会立刻关闭菜单）。
+    if (longPressed.current) event.preventDefault();
+  };
+  const touchCancel = () => {
+    const held = touch.current;
+    if (!held) return;
+    window.clearTimeout(held.timer);
+    touch.current = null;
   };
   async function perform(action: "copy" | "open") {
     setMenu(null);
     setError("");
     try {
-      if (action === "copy") await navigator.clipboard.writeText(href!);
-      else await command("open_external_link", { url: href });
+      if (action === "copy") await copyText(href!);
+      // 浏览器（手机）模式在手机本机打开；桌面交给宿主调系统默认浏览器。
+      else if (desktop()) await command("open_external_link", { url: href });
+      else window.open(href, "_blank", "noopener,noreferrer");
     } catch (e) {
       setError(errorText(e));
     }
@@ -105,16 +155,31 @@ function SessionLink({ href, children }: { href?: string; children?: ReactNode }
     <>
       <a
         href={href}
+        className="session-link"
         onClick={(event) => {
           // 任何链接都不交给 WebView2 默认导航：相对路径会把整个应用页面导航走。
           event.preventDefault();
+          // 长按唤出菜单后的松手不当作点击。
+          if (longPressed.current) {
+            longPressed.current = false;
+            return;
+          }
           if (!target) return;
+          // 浏览器（手机）模式：网页视图依赖桌面 WebView2，HTTP(S) 改在本机新标签打开。
+          if (!desktop() && target.kind === "web") {
+            window.open(target.url, "_blank", "noopener,noreferrer");
+            return;
+          }
           if (target.kind === "web") useSidePanel.getState().openWeb(target.url);
           else if (target.kind === "pdf") useSidePanel.getState().openPdf(target.path);
           else if (target.kind === "preview") useSidePanel.getState().openPreview(target.path);
           else void openFile(target.path);
         }}
         onContextMenu={context}
+        onTouchStart={touchStart}
+        onTouchMove={touchMove}
+        onTouchEnd={touchEnd}
+        onTouchCancel={touchCancel}
       >
         {children}
       </a>
@@ -161,7 +226,7 @@ function CodeBlock({ raw, body, children }: { raw: string; body: string; childre
   }, [state]);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(body);
+      await copyText(body);
       setState("success");
     } catch {
       setState("error");

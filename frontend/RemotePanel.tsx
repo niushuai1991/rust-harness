@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import QRCode from "qrcode";
 import { command, desktop, errorText } from "./api";
+import { copyText } from "./copyText";
 import type { AuditRecord, RemoteStatus } from "./types";
 
 const STATUS_LABEL: { [state in RemoteStatus["state"]]: string } = {
@@ -67,7 +68,7 @@ function CopyableRow({ text, ariaLabel }: { text: string; ariaLabel: string }) {
         type="button"
         className="soft"
         onClick={() => {
-          navigator.clipboard?.writeText(text).catch(() => {});
+          copyText(text).catch(() => {});
           setCopied(true);
           if (timer.current !== null) clearTimeout(timer.current);
           timer.current = setTimeout(() => setCopied(false), 1500);
