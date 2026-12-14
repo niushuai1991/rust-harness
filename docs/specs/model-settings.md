@@ -29,6 +29,7 @@
 |---|---|---|---|
 | deepseek | deepseek-flash、deepseek-v4-pro | disabled/enabled | Anthropic（`https://api.deepseek.com/anthropic`） |
 | bigmodel（智谱 Coding Plan） | glm-5.4、glm-5.3、glm-5.3-flash、glm-5.2、glm-5-turbo | low/high/max（默认模型 glm-5.3-flash）；disabled/high/max；disabled/enabled | Anthropic（`https://open.bigmodel.cn/api/anthropic`） |
+| chatgpt（ChatGPT 账号，OAuth） | gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-terra、gpt-6.1-sol、gpt-6-astra、gpt-6-sol、gpt-6-luna、gpt-5.6-sol、gpt-5.6-terra、gpt-5.6-luna、gpt-5.5（照搬 codex `models-manager/models.json` 的 picker 可见条目，按其 priority 排序） | low/medium/high/xhigh/max 全系；sol/terra/astra 系含 ultra，gpt-6.3-astra 另有 persistent，luna 系至 max，gpt-5.5 至 xhigh | Responses（`https://chatgpt.com/backend-api/codex`） |
 
 档位与成员对照 zcode 内置目录 `config/provider/zcode-builtin.json` 的 modelRules/模板 `builtinModelIds`。
 
@@ -60,7 +61,7 @@
 | bigmodel | glm-5.3 / glm-5.2 / glm-5-turbo | 不支持 | 官方模型页：输入模态为文本 |
 | bigmodel | glm-5.3-flash | 支持 | 官方 VLM 页：输入含图像 |
 | bigmodel | glm-5.4 | 支持 | 参照 glm-5.3-flash 预填（2026-11-23 用户指定，待官方文档核实） |
-| chatgpt | 全部 9 个目录模型 | 支持 | OpenAI 官方模型页：Image（Input）徽标 |
+| chatgpt | 全部 12 个目录模型 | 支持 | OpenAI 官方模型页：Image（Input）徽标 |
 
 未核实的条目必须保持未知，不按模型名称或协议推断；自动检测仅返回模型 ID，不推断能力。自定义模型在添加/编辑弹窗提供「未知 / 支持图片输入 / 不支持图片输入」三态并随配置持久化，缺省未知；内置模型只读展示。展示点：模型设置列表行、内置模型只读弹窗、添加/编辑弹窗与发送框 `ModelSelect` 行内 meta；标注使用文字（不只靠颜色），并注明「模型能力参考；仅『支持图片输入』的模型会随消息原生携带图片」。该字段同时是原生图片输入的运行时开关：仅「支持图片输入」的模型随用户消息原生携带图片附件，未知与不支持保持文本附件 + `read_artifact`，详见[原生图片输入规范](native-image-input.md)。
 

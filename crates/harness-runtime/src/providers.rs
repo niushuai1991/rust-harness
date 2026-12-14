@@ -164,21 +164,63 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
 /// ChatGPT 账号供应商：OAuth 登录（非 API key），唯一 Responses 端点指向 ChatGPT 后端。
 /// 模型目录与 effort 档位照搬 codex `models-manager/models.json` 的 picker 可见条目。
 fn chatgpt_provider() -> ProviderInfo {
-    // codex 后端对未知模型统一按 272k 窗口下发（models-manager fallback），此处沿用。
+    // 目录与 effort 档位照搬 codex `models-manager/models.json` 的 picker 可见条目（按其 priority 排序，
+    // visibility=hide 的条目不收录）。上下文窗口按该文件 context_window 预填：
+    // gpt-6.2-sol、gpt-6.1-terra、gpt-6.1-sol 为 500k，其余 272k（models-manager fallback）。
     // 输出上限为 None：ChatGPT 后端不消费 max_output_tokens，发送无意义。
-    let models: [BuiltinCatalogEntry; 9] = [
+    let models: [BuiltinCatalogEntry; 12] = [
+        (
+            "gpt-6.3-astra",
+            "GPT-6.3-Astra",
+            &[
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent",
+            ],
+            272_000,
+            None,
+            Some(true),
+        ),
+        (
+            "gpt-6.2-sol",
+            "GPT-6.2-Sol",
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
+            500_000,
+            None,
+            Some(true),
+        ),
+        (
+            "gpt-6.2-astra",
+            "GPT-6.2-Astra",
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
+            272_000,
+            None,
+            Some(true),
+        ),
+        (
+            "gpt-6.1-terra",
+            "GPT-6.1 Terra",
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
+            500_000,
+            None,
+            Some(true),
+        ),
         (
             "gpt-6.1-sol",
             "GPT-6.1-Sol",
-            &["low", "medium", "high", "xhigh", "max"],
-            272_000,
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
+            500_000,
             None,
             Some(true),
         ),
         (
             "gpt-6-astra",
             "GPT-6-Astra",
-            &["low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
             272_000,
             None,
             Some(true),
@@ -186,7 +228,7 @@ fn chatgpt_provider() -> ProviderInfo {
         (
             "gpt-6-sol",
             "GPT-6-Sol",
-            &["low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
             272_000,
             None,
             Some(true),
@@ -202,23 +244,15 @@ fn chatgpt_provider() -> ProviderInfo {
         (
             "gpt-5.6-sol",
             "GPT-5.6-Sol",
-            &["low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
             272_000,
-            None,
-            Some(true),
-        ),
-        (
-            "gpt-6.1-terra",
-            "GPT-6.1 Terra",
-            &["low", "medium", "high", "xhigh", "max"],
-            500_000,
             None,
             Some(true),
         ),
         (
             "gpt-5.6-terra",
             "GPT-5.6-Terra",
-            &["low", "medium", "high", "xhigh", "max"],
+            &["low", "medium", "high", "xhigh", "max", "ultra"],
             272_000,
             None,
             Some(true),
@@ -240,13 +274,14 @@ fn chatgpt_provider() -> ProviderInfo {
             Some(true),
         ),
     ];
+    // 默认模型跟随 codex 目录的 priority 首位（当前 gpt-6.3-astra）。
     ProviderInfo {
         compatibility: ProviderCompatibility::Standard,
         auth: ProviderAuth::ChatGptOAuth,
         id: "chatgpt".into(),
         name: "ChatGPT 账号".into(),
         builtin: true,
-        default_model: "gpt-6.1-sol".into(),
+        default_model: "gpt-6.3-astra".into(),
         credential_ref: crate::chatgpt::CREDENTIAL_MAIN.into(),
         endpoint_priority: None,
         enabled: true,
@@ -1310,7 +1345,7 @@ mod tests {
             p[2].endpoints[0].base_url,
             "https://chatgpt.com/backend-api/codex"
         );
-        assert_eq!(p[2].default_model, "gpt-6.1-sol");
+        assert_eq!(p[2].default_model, "gpt-6.3-astra");
         assert_eq!(
             p[0].endpoints[2].base_url,
             "https://api.deepseek.com/anthropic"
@@ -2071,6 +2106,86 @@ mod tests {
             [Some(393_216); 2]
         );
         let chatgpt = p.iter().find(|p| p.id == "chatgpt").unwrap();
+        // 目录照搬 codex models-manager/models.json 的 picker 可见条目（按其 priority 排序）。
+        let chatgpt_ids: Vec<_> = chatgpt
+            .builtin_models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(
+            chatgpt_ids,
+            [
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
+                "gpt-6.1-sol",
+                "gpt-6-astra",
+                "gpt-6-sol",
+                "gpt-6-luna",
+                "gpt-5.6-sol",
+                "gpt-5.6-terra",
+                "gpt-5.6-luna",
+                "gpt-5.5"
+            ]
+        );
+        // 档位照搬 codex 目录：sol/terra/astra 系含 ultra，6.3-astra 另有 persistent，luna 系到 max，gpt-5.5 到 xhigh。
+        let full: [&str; 7] = [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ];
+        let with_ultra: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+        let to_max: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+        let to_xhigh: [&str; 4] = ["low", "medium", "high", "xhigh"];
+        let expected_efforts: [&[&str]; 12] = [
+            &full,
+            &with_ultra,
+            &with_ultra,
+            &with_ultra,
+            &with_ultra,
+            &with_ultra,
+            &with_ultra,
+            &to_max,
+            &with_ultra,
+            &with_ultra,
+            &to_max,
+            &to_xhigh,
+        ];
+        assert_eq!(
+            chatgpt
+                .builtin_models
+                .iter()
+                .map(|m| m.efforts.as_slice())
+                .collect::<Vec<_>>(),
+            expected_efforts
+        );
+        // 窗口照搬 codex 目录：gpt-6.2-sol、gpt-6.1-terra、gpt-6.1-sol 为 500k，其余 272k。
+        assert_eq!(
+            chatgpt
+                .builtin_models
+                .iter()
+                .map(|m| m.context_window)
+                .collect::<Vec<_>>(),
+            [
+                Some(272_000),
+                Some(500_000),
+                Some(272_000),
+                Some(500_000),
+                Some(500_000),
+                Some(272_000),
+                Some(272_000),
+                Some(272_000),
+                Some(272_000),
+                Some(272_000),
+                Some(272_000),
+                Some(272_000)
+            ]
+        );
         assert!(
             chatgpt
                 .builtin_models
