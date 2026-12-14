@@ -50,7 +50,7 @@
 - `background_run` 同样按会话执行位置执行，使用前台 shell 同款 `run_in`，由调用方持工作区运行租约；直接模式无沙箱宿主令牌执行，worktree/副本/scratch 按 capability 派生受限令牌沙箱执行。交互终端（[PTY 规范](pty-execution-world.md)）在直接模式以宿主令牌执行，`terminal_write` 每条输入审批。
 - `escalate: true` 参数在直接模式下无额外语义（本就不带沙箱）；审批仍按五档执行。
 - 系统提示声明：执行根为源项目目录、编辑直接生效、无隔离副本或 worktree、shell 以宿主权限运行、git 命令会真实影响当前分支。
-- 右侧「更改审阅」不提供同步动作：只读提示「改动已直接写入源项目目录，无同步审阅」，不请求差异列表、不显示「应用」。直接模式下 `workspace_diff` / `workspace_file_diff` 返回空，`workspace_apply` 拒绝。
+- 右侧「更改审阅」不提供同步动作：只读展示源项目下各 git worktree 分支的改动（数据源与分组规则见[worktree 执行模式](worktree-execution.md)），不显示「应用」。直接模式下 `workspace_diff` / `workspace_file_diff` 返回该只读汇总（源项目自身的未提交改动不在其中），`workspace_apply` 拒绝。
 - stdio MCP 和语言服务器按会话执行位置启动；授权和隔离要求分别见 [MCP 客户端支持](mcp.md)和 [LSP 语言服务集成](lsp.md)。
 - 无项目会话不受影响，仍使用 scratch root。
 
@@ -80,7 +80,7 @@
 - 不做 per-turn git 快照或文件 checkpoint/rewind：直接模式没有自动回滚通道，改动的可恢复性依赖用户自身的版本控制与审批策略。后续如需要另行立项。
 - 不对源项目目录打沙箱 ACL；直接模式的 shell 不提供受限令牌写边界。
 - 不自动清理已登记的会话 worktree；会话删除、归档、工作区模式切换均保留现场。
-- 直接模式的审阅面板不展示差异（源项目可能本来就有未提交改动，无法区分归属）；只读提示替代。
+- 源项目目录自身的未提交改动不进差异审阅（与用户既有改动无法区分归属）；差异审阅只覆盖源项目目录树内的 git worktree（只读，合并走分支自身的 git 流程）。
 - replica 模式的全部现有行为（复制、差异、apply、冲突检测）不变。
 
 ## 验收要点
@@ -88,6 +88,6 @@
 - 新建项目默认直接模式：创建后 `<data>/workspaces/<id>/` 下不产生 `root` 副本目录，源项目目录无新增文件与 DACL 变化。
 - 直接模式新建会话并在发送首条消息前后检查：源项目与数据目录均不产生新目录或 worktree。
 - 草稿态选择 worktree 后才出现 `.worktrees/harness-<前缀>` 与分支；子代理运行后不新增 worktree。
-- 直接模式编辑直落源项目；`ask` 档写文件与 shell 均弹审批，`auto` 档直接执行；右侧面板显示只读提示且无「应用」。
+- 直接模式编辑直落源项目；`ask` 档写文件与 shell 均弹审批，`auto` 档直接执行；右侧面板只读展示源项目下 worktree 改动（按来源分支分组）且无「应用」。
 - 旧 worktree 工作区：已登记 worktree 的旧会话继续在原 worktree 执行，新建会话默认直接模式。
 - 存量 replica 工作区行为与 UI 完全不变。

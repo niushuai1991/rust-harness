@@ -31,12 +31,12 @@
 ### 后端
 
 - unified diff 渲染自 `harness-cli/src/diffview.rs` 迁移为共享模块 `harness-platform/src/diffview.rs`（`sides`/`render`/`fallback_note`/`MAX_DIFF_BYTES`/`MAX_DIFF_LINES`），CLI re-export 保持原路径可用，CLI 专属的 `ColorChoice`/`select`/`write_listing` 留在 CLI；CLI 不再直接依赖 `similar`。渲染语义不变，沿用 [CLI 命令行规范](cli.md) 的 diff 契约（1MiB 阈值、2000 行显示截断、二进制不渲染正文）。
-- `WorkspaceManager::diff_view(id, path)`：单文件改动视图，复用 `changes()` 后按 path 过滤，渲染 unified diff；未变更文件返回 `NOT_FOUND`。冲突文件照常渲染（对比的是基线与副本，apply 侧哈希校验兜底）。
+- `WorkspaceManager::diff_view(id, path, worktree)`：单文件改动视图，按 path 与来源 worktree 过滤（副本模式来源为空），渲染 unified diff；未变更文件返回 `NOT_FOUND`。冲突文件照常渲染（对比的是基线与副本，apply 侧哈希校验兜底）。
 - `harness_platform::read_file_bounded_sized(root, relative, max)`：有界读取并附带文件完整字节数与实际读取字节数，供截断判定。
 - 契约新增（`harness-contracts`，specta 导出）：
   - `WorkspaceFileDiff { path, unified: Option<String> }`——`unified=None` 表示二进制或超限。
   - `WorkspaceFilePreview { path, content, truncated, binary, sizeBytes }`——32KiB 截断；`binary` 按内容含 NUL 判定，二进制时 content 为空串，前端显示占位。
-- 新 Tauri 命令：`workspace_file_diff(workspaceId, path)`（spawn_blocking）、`workspace_file_preview(workspaceId, path, sessionId)`（带会话时相对路径按执行根解析）、`open_local_file(path, sessionId)`（交给系统关联程序）；`FileChange` 契约不变，CLI 不受影响。
+- 新 Tauri 命令：`workspace_file_diff(workspaceId, path, worktree?)`（spawn_blocking；worktree 为来源分支名，副本模式省略）、`workspace_file_preview(workspaceId, path, sessionId)`（带会话时相对路径按执行根解析）、`open_local_file(path, sessionId)`（交给系统关联程序）；`FileChange` 新增可选 `worktree` 来源字段（worktree/直接模式的改动带来源分支名），CLI 不受影响。
 
 ### 前端
 
@@ -47,6 +47,7 @@
   - 展开时懒调 `workspace_file_diff` 渲染 `DiffView`，并从 diff 文本统计 +n/−n 显示于文件行。
   - conflict 文件勾选框禁用，展开区顶部显示处理提示条。
   - 打开期间 5s 轮询 `workspace_diff`（刷新保留用户勾选，新增非冲突文件自动勾选）；手动刷新重置勾选并清空差异缓存，对保持展开的文件自动重算。
+  - worktree 来源的改动按 `FileChange.worktree` 分组渲染并显示来源分支组头（同一文件可在多个 worktree 各有一条，展开/差异缓存键带来源，`workspace_file_diff` 携带 `worktree` 参数）；仅副本模式提供勾选与同步，direct/worktree 模式只读（改动已直接落盘，合并走项目自身的版本控制），空态文案按模式区分（副本为「工作副本没有待同步更改」，direct/worktree 为「源项目下没有 worktree 改动」）。
 - `DiffView.tsx`：unified diff 解析纯函数 `parseUnifiedDiff`（跳过首个 hunk 前的 `---`/`+++` 文件头，hunk 后 `-`/`+` 开头行一律按正文处理，空行按上下文推进行号，尾部换行不产生幽灵行，截断提示行归为 note）+ 渲染组件（双行号列、增删行着色、hunk/note 整行）；`diffStats` 供统计。
 - `PreviewView.tsx`：`workspace_file_preview` 内容 + 行号 + 截断提示条 + 二进制占位；Markdown（`.md`/`.markdown`）按逻辑行渲染并自动换行（长段落与无空格串在面板宽度内折行，行号只标在逻辑行首，不产生横向滚动），其他文件保持不换行、可横向滚动、行号 gutter sticky；未选文件显示引导空态。组件带当前会话标识，相对路径预览按该会话的执行根读取。
 - `App.tsx`：`Panel` 类型移除 `'diff'`，删除 Modal 版 DiffPanel；顶栏「查看更改」与 `/diff` 斜杠命令改走 `useSidePanel`；`EventCard` 对内置 `write`/`edit` 工具从 `arguments.path` 提取路径渲染文件按钮（`preventDefault` 防止折叠工具卡），点击 `openPreview`；挂载右侧面板并提供会话跳转回调，切换工作区重置面板；「计划与目标」入口打开只读计划视图。

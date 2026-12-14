@@ -303,21 +303,24 @@ more
     )
     .unwrap();
     // modified：unified diff 带文件头与增删标记
-    let view = manager.diff_view(&info.id, "a.txt").unwrap();
+    let view = manager.diff_view(&info.id, "a.txt", None).unwrap();
     assert_eq!(view.path, "a.txt");
     let unified = view.unified.unwrap();
     assert!(unified.contains("--- a.txt"));
     assert!(unified.contains("+edited"));
     // added：before 侧视为空
-    let view = manager.diff_view(&info.id, "b.txt").unwrap();
+    let view = manager.diff_view(&info.id, "b.txt", None).unwrap();
     assert!(view.unified.unwrap().contains("+new file"));
     // 二进制：unified 为 None
     fs::write(replica.join("bin.dat"), [0xFFu8, 0x00, 0x0A]).unwrap();
-    let view = manager.diff_view(&info.id, "bin.dat").unwrap();
+    let view = manager.diff_view(&info.id, "bin.dat", None).unwrap();
     assert!(view.unified.is_none());
     // 副本未动过的文件不产生改动视图
     assert_eq!(
-        manager.diff_view(&info.id, "missing.txt").unwrap_err().code,
+        manager
+            .diff_view(&info.id, "missing.txt", None)
+            .unwrap_err()
+            .code,
         "NOT_FOUND"
     );
 }
@@ -514,7 +517,7 @@ fn diff_view_still_renders_when_source_side_conflicts() {
     let changes = manager.diff(&info.id).unwrap();
     assert!(changes[0].conflict);
     // 冲突文件渲染的是基线与副本的差异，apply 由既有哈希校验兜底。
-    let view = manager.diff_view(&info.id, "a.txt").unwrap();
+    let view = manager.diff_view(&info.id, "a.txt", None).unwrap();
     assert!(view.unified.unwrap().contains("+edited"));
 }
 
@@ -664,7 +667,9 @@ fn worktree_mode_diff_view_renders_unified() {
         .execution_root(&info.id, "sess1a2b", None, None)
         .unwrap();
     fs::write(worktree.join("a.txt"), "edited").unwrap();
-    let view = manager.diff_view(&info.id, "a.txt").unwrap();
+    let view = manager
+        .diff_view(&info.id, "a.txt", Some("feat/session-sess1a2b"))
+        .unwrap();
     let unified = view.unified.unwrap();
     assert!(unified.contains("+edited"), "{unified}");
     assert!(unified.contains("-initial"), "{unified}");
@@ -1067,4 +1072,301 @@ fn switching_to_direct_mode_keeps_existing_replica() {
         .unwrap();
     assert_eq!(back.execution_mode, ExecutionMode::Replica);
     assert!(replica.exists(), "切回副本复用既有目录");
+}
+
+/// 手动创建一个源项目下的 git worktree（模拟用户或 agent 在会话里跑
+/// `git worktree add`），返回 worktree 路径。
+fn git_worktree_add(source: &std::path::Path, dir: &str, branch: &str) -> PathBuf {
+    use std::process::Command;
+    let path = source.join(dir);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(source)
+        .args(["worktree", "add"])
+        .arg(&path)
+        .args(["-b", branch])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    path
+}
+
+#[test]
+fn direct_mode_diff_lists_source_worktree_changes() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    // 主工作区自身的未提交改动无法区分归属，仍不出现在差异中。
+    fs::write(source.join("a.txt"), "dirty in main").unwrap();
+    assert!(manager.diff(&info.id).unwrap().is_empty());
+
+    // 会话里手动创建的 worktree：改动应出现在差异并带分支来源。
+    let worktree = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    fs::write(worktree.join("a.txt"), "edited in worktree").unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "a.txt");
+    assert_eq!(changes[0].kind, "modified");
+    assert_eq!(changes[0].worktree.as_deref(), Some("feat/task-a"));
+    assert_eq!(changes[0].before_text.as_deref(), Some("initial"));
+    assert_eq!(changes[0].after_text.as_deref(), Some("edited in worktree"));
+
+    // 单文件视图按来源定位；replica 风格的 None 来源匹配不到 worktree 条目。
+    let view = manager
+        .diff_view(&info.id, "a.txt", Some("feat/task-a"))
+        .unwrap();
+    assert!(view.unified.unwrap().contains("+edited in worktree"));
+    assert_eq!(
+        manager.diff_view(&info.id, "a.txt", None).unwrap_err().code,
+        "NOT_FOUND"
+    );
+}
+
+#[test]
+fn worktree_diff_lists_same_path_per_worktree() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let first = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    let second = git_worktree_add(&source, ".worktrees/task-b", "fix/task-b");
+    fs::write(first.join("a.txt"), "from a").unwrap();
+    fs::write(second.join("a.txt"), "from b").unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    assert_eq!(changes.len(), 2, "同路径在不同 worktree 是两条独立改动");
+    let a = changes
+        .iter()
+        .find(|c| c.worktree.as_deref() == Some("feat/task-a"))
+        .unwrap();
+    let b = changes
+        .iter()
+        .find(|c| c.worktree.as_deref() == Some("fix/task-b"))
+        .unwrap();
+    assert_eq!(a.after_text.as_deref(), Some("from a"));
+    assert_eq!(b.after_text.as_deref(), Some("from b"));
+}
+
+#[test]
+fn worktree_mode_diff_covers_registered_and_manual_worktrees() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    let info = manager
+        .create(&source, None, ExecutionMode::Worktree)
+        .unwrap();
+    let registered = manager
+        .ensure_session_worktree(&info.id, "sess1a2b")
+        .unwrap();
+    fs::write(PathBuf::from(&registered.path).join("b.txt"), "registered").unwrap();
+    let manual = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    fs::write(manual.join("a.txt"), "manual").unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.path == "b.txt" && c.worktree.as_deref() == Some("feat/session-sess1a2b"))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.path == "a.txt" && c.worktree.as_deref() == Some("feat/task-a"))
+    );
+}
+
+#[test]
+fn diff_ignores_non_git_source_and_worktrees_outside_source() {
+    let (_temp, source, manager) = fixture();
+    // 非 git 源目录：扫描静默返回空，不报错。
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    assert!(manager.diff(&info.id).unwrap().is_empty());
+
+    // 源项目外的 worktree 不纳入差异（边界：只看源项目目录树内）。
+    git_commit_source(&source);
+    let outside_base = _temp.path().join("outside-wt");
+    fs::create_dir(&outside_base).unwrap();
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&source)
+        .args(["worktree", "add"])
+        .arg(&outside_base)
+        .args(["-b", "feat/outside"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    fs::write(outside_base.join("a.txt"), "outside").unwrap();
+    assert!(manager.diff(&info.id).unwrap().is_empty());
+}
+
+#[test]
+fn worktree_diff_includes_committed_changes() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let worktree = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    // 分支上提交的改动（AI 按流程改完即提交）：提交后工作区干净，
+    // 「查看更改」仍应看到分支的全部改动。
+    fs::write(worktree.join("a.txt"), "committed edit").unwrap();
+    fs::write(worktree.join("committed.txt"), "committed file").unwrap();
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "task work",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&worktree)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let changes = manager.diff(&info.id).unwrap();
+    let modified = changes.iter().find(|c| c.path == "a.txt").unwrap();
+    assert_eq!(modified.kind, "modified");
+    assert_eq!(modified.before_text.as_deref(), Some("initial"));
+    assert_eq!(modified.after_text.as_deref(), Some("committed edit"));
+    let added = changes.iter().find(|c| c.path == "committed.txt").unwrap();
+    assert_eq!(added.kind, "added");
+
+    // 未提交 + 未跟踪的改动并入同一视图。
+    fs::write(worktree.join("a.txt"), "uncommitted edit").unwrap();
+    fs::write(worktree.join("untracked.txt"), "untracked").unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    let modified = changes.iter().find(|c| c.path == "a.txt").unwrap();
+    assert_eq!(modified.after_text.as_deref(), Some("uncommitted edit"));
+    let untracked = changes.iter().find(|c| c.path == "untracked.txt").unwrap();
+    assert_eq!(untracked.kind, "added");
+
+    // 分支合并回主分支（fast-forward）后分叉点推进：已进主分支的部分不再
+    // 重复显示，工作区残余的未提交与未跟踪改动仍在。
+    let merge = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&source)
+        .args(["merge", "--ff-only", "-q", "feat/task-a"])
+        .output()
+        .unwrap();
+    assert!(merge.status.success());
+    let changes = manager.diff(&info.id).unwrap();
+    assert!(changes.iter().all(|c| c.path != "committed.txt"));
+    let modified = changes.iter().find(|c| c.path == "a.txt").unwrap();
+    assert_eq!(modified.before_text.as_deref(), Some("committed edit"));
+    assert_eq!(modified.after_text.as_deref(), Some("uncommitted edit"));
+    assert!(changes.iter().any(|c| c.path == "untracked.txt"));
+}
+
+#[test]
+fn worktree_diff_falls_back_without_main_branch() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    // 主分支改名（仓库无 main/master/origin 引用）：merge-base 探测失败，
+    // 回退 HEAD，等价「未提交改动」语义。
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(["branch", "-m", "main", "other"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let worktree = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    fs::write(worktree.join("a.txt"), "uncommitted edit").unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "a.txt");
+    assert_eq!(changes[0].kind, "modified");
+    assert_eq!(changes[0].after_text.as_deref(), Some("uncommitted edit"));
+}
+
+#[test]
+fn worktree_diff_normalizes_line_endings_for_accurate_hunks() {
+    let (_temp, source, manager) = fixture();
+    git_commit_source(&source);
+    // 先把多行文件提交到 main（分叉点上存在）：autocrlf=true 时 add 会把
+    // CRLF 规范化为 LF 入库。
+    fs::write(
+        source.join("multi.txt"),
+        "line one\r\nline two\r\nline three\r\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["add", "multi.txt"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "add multi",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&source)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let info = manager
+        .create(&source, None, ExecutionMode::Direct)
+        .unwrap();
+    let worktree = git_worktree_add(&source, ".worktrees/task-a", "feat/task-a");
+    // 修改中间一行，工作区保持 CRLF（等价 autocrlf checkout 出来的文件；
+    // git show 的 blob 侧是 LF）。
+    fs::write(
+        worktree.join("multi.txt"),
+        "line one\r\nline two edited\r\nline three\r\n",
+    )
+    .unwrap();
+    let changes = manager.diff(&info.id).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].path, "multi.txt");
+    assert_eq!(changes[0].kind, "modified");
+    // 行尾归一化后是单行修改，而不是整个文件重写。
+    let view = manager
+        .diff_view(&info.id, "multi.txt", Some("feat/task-a"))
+        .unwrap();
+    let unified = view.unified.unwrap();
+    assert!(unified.contains("-line two"), "{unified}");
+    assert!(unified.contains("+line two edited"), "{unified}");
+    assert!(
+        !unified.contains("-line one"),
+        "行尾差异不应产生整文件重写: {unified}"
+    );
+    assert!(!unified.contains("-line three"), "{unified}");
+    // before/after 文本的行尾已归一化为 LF。
+    assert!(!changes[0].before_text.as_deref().unwrap().contains('\r'));
+    assert!(!changes[0].after_text.as_deref().unwrap().contains('\r'));
 }

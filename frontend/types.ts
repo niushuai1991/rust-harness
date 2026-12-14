@@ -215,6 +215,9 @@ export interface FileChange {
   conflict: boolean;
   beforeText: string | null;
   afterText: string | null;
+  // 改动来源 worktree 的分支名：扫描源项目下 git worktree（含手动创建）时填写；
+  // 隔离副本模式为空。
+  worktree?: string | null;
 }
 export interface WorkspaceFileDiff {
   path: string;

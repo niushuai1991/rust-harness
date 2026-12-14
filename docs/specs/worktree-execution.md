@@ -52,7 +52,7 @@
 ## 文件工具与审阅面板
 
 - `write` / `edit` 的 read-before-edit 与唯一匹配校验基于执行根当前文件，worktree 模式下即真实 worktree 文件，无需修改逻辑，仅 root 来源切换。
-- 右侧「更改审阅」：worktree 模式数据源切换为 `git -C <worktree> diff`（含未跟踪文件清单），只读展示；`workspace_apply` 对 worktree 模式会话禁用（改动已真实落盘）。实现上引入 diff 提供者分流（副本快照对比 / git diff），桌面端 UI 不感知细节，仅隐藏「应用」动作。
+- 右侧「更改审阅」：数据源为源项目目录树内的全部 git worktree——`git worktree list --porcelain` 枚举（排除主工作区，宿主登记的会话 worktree 与手动 `git worktree add` 创建的一视同仁，建在源项目外的 worktree 不纳入），逐个汇总其相对分叉点的**全部改动**：`git diff --name-status <merge-base>` 覆盖该分支已提交、暂存与未提交的 tracked 改动（agent 按流程改完即提交，仅看未提交改动会恒为空），`git status` 补充未跟踪文件；改名经 `--no-renames` 拆分为「删除旧路径 + 新增新路径」两条。分叉点取主分支（origin/main 优先，回退本地 main/master）与该 worktree `HEAD` 的 merge-base；主分支缺失或无共同祖先时回退 `HEAD`（等价未提交改动语义）。每条改动带来源分支名（`FileChange.worktree`，detached HEAD 用目录名兜底），同一文件路径在不同 worktree 各自成条；分支合并回主分支后，已进主分支的部分不再重复显示。只读展示，桌面端按来源分支分组并显示组头；`workspace_file_diff` 按来源分支定位单文件差异。`workspace_apply` 对 worktree 模式会话禁用（改动已真实落盘）。实现上引入 diff 提供者分流（副本快照对比 / git worktree 扫描），仅副本模式保留勾选与同步动作。
 - `workspace_refresh` / 状态查询在 worktree 模式返回 worktree 的 git 状态。
 
 ## 依赖环境
