@@ -23,6 +23,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { SessionMarkdown, LinkedText } from "./SessionLinks";
+import { copyText as writeClipboard } from "./copyText";
 import { command, errorText } from "./api";
 import { DiffView, diffStats, parseUnifiedDiff } from "./DiffView";
 import { groupFileEdits, summarizeFileEdits, type FileEditGroup } from "./fileEdits";
@@ -87,8 +88,7 @@ function MessageCopyButton({
       const value = parts
         ? parts.map((part) => (part == null ? "" : (printable(part) ?? ""))).join("\n\n")
         : text;
-      if (!navigator.clipboard) throw new Error("clipboard");
-      await navigator.clipboard.writeText(value);
+      await writeClipboard(value);
     } catch (error) {
       if (mounted.current) {
         const message = errorText(error);
@@ -924,8 +924,7 @@ function PlanStateCard({
       ? useSidePanel.getState().openPlans()
       : useSidePanel.getState().openPlanDetail(sessionId);
   const copyPlan = () => {
-    navigator.clipboard
-      ?.writeText(content)
+    writeClipboard(content)
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);

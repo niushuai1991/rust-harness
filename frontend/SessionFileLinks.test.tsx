@@ -4,7 +4,11 @@ import { SessionMarkdown } from "./SessionLinks";
 import { useSidePanel } from "./sidePanelStore";
 
 const { command } = vi.hoisted(() => ({ command: vi.fn() }));
-vi.mock("./api", () => ({ command, errorText: (e: unknown) => String(e) }));
+vi.mock("./api", () => ({
+  desktop: () => true,
+  command,
+  errorText: (e: unknown) => String(e),
+}));
 
 beforeEach(() => {
   command.mockReset();

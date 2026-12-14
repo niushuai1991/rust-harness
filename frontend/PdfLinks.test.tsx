@@ -1,7 +1,14 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SessionMarkdown, LinkedText } from "./SessionLinks";
 import { useSidePanel } from "./sidePanelStore";
+
+// PDF 链接用例验证桌面行为（PDF 预览与网页面板）；手机模式的链接行为见 mobileLinkActions.test.tsx。
+vi.mock("./api", () => ({
+  desktop: () => true,
+  command: vi.fn().mockResolvedValue(undefined),
+  errorText: (e: unknown) => String(e),
+}));
 
 afterEach(() => {
   cleanup();

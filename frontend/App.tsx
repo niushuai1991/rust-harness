@@ -45,6 +45,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { command, desktop, errorText, resume, send } from "./api";
+import { copyText } from "./copyText";
 import type { ClipboardEvent } from "react";
 import {
   extractPastedImages,
@@ -3649,7 +3650,7 @@ export default function App() {
             type="button"
             role="menuitem"
             onClick={() => {
-              void navigator.clipboard?.writeText(sessionContextMenu.sessionId);
+              void copyText(sessionContextMenu.sessionId);
               setSessionContextMenu(null);
             }}
           >
@@ -3685,7 +3686,7 @@ export default function App() {
             role="menuitem"
             disabled={!msgContextMenu.text}
             onClick={() => {
-              if (msgContextMenu.text) void navigator.clipboard?.writeText(msgContextMenu.text);
+              if (msgContextMenu.text) void copyText(msgContextMenu.text);
               setMsgContextMenu(null);
             }}
           >
