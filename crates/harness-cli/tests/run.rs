@@ -1,4 +1,6 @@
 //! `harness run` 集成测试：本地 SSE mock 驱动，验证 JSONL 契约、退出码与 stdin 矩阵。
+// base64 仅被 Windows 门控的 trace 测试使用；非 Windows 平台保持导入合法。
+#[cfg_attr(not(windows), allow(unused_imports))]
 use base64::Engine;
 use std::process::Stdio;
 use tokio::{

@@ -86,6 +86,11 @@ async fn dangling_or_linked_project_hook_files_are_rejected() {
     std::fs::create_dir_all(&root).unwrap();
     symlink(root.join("missing"), root.join(".rh")).unwrap();
     let runtime = Runtime::open(temp.path().join("host")).await.unwrap();
+    // `.rh` 仅在原生 hook 模式下参与审核；缺省 Claude 模式会跳过它。
+    runtime
+        .set_hook_compatibility_mode("rust_harness")
+        .await
+        .unwrap();
     let service = HookTrustService::new(runtime.store.clone());
     assert!(service.review(&root).await.is_err());
 }

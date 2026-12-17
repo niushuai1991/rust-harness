@@ -740,6 +740,8 @@ async fn plan_session_fixture(temp: &tempfile::TempDir) -> (Arc<Runtime>, String
     (runtime, session.id)
 }
 
+// 计划模式只读白名单依赖沙箱 shell 执行，非 Windows 平台 shell 返回 UNSUPPORTED。
+#[cfg(windows)]
 #[tokio::test]
 async fn plan_mode_allows_readonly_shell_without_approval() {
     let temp = tempfile::tempdir().unwrap();
@@ -887,6 +889,8 @@ async fn plan_mode_denies_shell_escalate_requests() {
     assert!(events.iter().all(|event| event.kind != "approval.request"));
 }
 
+// 沙箱拒绝后的提权语义依赖沙箱 shell 执行，非 Windows 平台 shell 返回 UNSUPPORTED。
+#[cfg(windows)]
 #[tokio::test]
 async fn plan_mode_shell_never_escalates_on_sandbox_denial() {
     let temp = tempfile::tempdir().unwrap();

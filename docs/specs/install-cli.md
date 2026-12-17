@@ -12,12 +12,13 @@
 
 ## 设计约定
 
-- **安装命令**：`curl -fsSL https://raw.githubusercontent.com/niushuai1991/rust-harness/main/scripts/install.sh | sh`。
+- **安装命令**：正式版 `curl -fsSL https://raw.githubusercontent.com/niushuai1991/rust-harness/main/scripts/install.sh | sh`（取 GitHub 最新 Release）；预览版 `… | HARNESS_VERSION=preview sh`（取 preview 预发布通道）。
 - **支持平台**：Linux x86_64 与 aarch64，musl 静态链接（`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl`），无 glibc 版本依赖。macOS 显式提示暂不支持；其他架构与操作系统明确报错退出。
 - **发布资产**（GitHub Release 附件，tag `v*` 命名）：
   - `harness-x86_64-unknown-linux-musl.tar.gz` / `harness-aarch64-unknown-linux-musl.tar.gz`，包内为单一可执行文件 `harness`；
   - `harness-linux-sha256sums.txt`，覆盖全部 tar.gz 的标准 `<hash>  <文件名>` 清单，安装前强制校验。
-- **发布工作流**（`.github/workflows/release-linux.yml`）：push tag `v*` 与手动触发；matrix 两 job 分别在 ubuntu-latest 与 ubuntu-24.04-arm 上 `cargo build --release --locked -p harness-cli --target <target>`（musl-tools 提供链接器）；构建 job 只上传 artifact；tag 触发时汇总 job 生成校验清单并经 softprops/action-gh-release 附到对应 Release，手动触发不发 Release（只产出 artifact 供验证）。
+- **发布工作流**（`.github/workflows/release-linux.yml`）：push tag `v*` 与手动触发；matrix 两 job 分别在 ubuntu-latest 与 ubuntu-24.04-arm 上 `cargo build --release --locked -p harness-cli --target <target>`（musl-tools 提供链接器，checkout `ref: inputs.tag || github.ref`）；构建 job 只上传 artifact；汇总 job 生成校验清单后用 `gh release upload --clobber` 附到目标 Release——tag 触发为该 tag 对应的 Release（不存在则创建正式发布），手动触发为输入参数 `tag`（缺省 `preview`）。
+- **预览通道**：固定 tag `preview` 的预发布 Release，资产随 main 随时滚动更新（手动触发工作流即重新构建并覆盖上传，同名资产 `--clobber` 覆盖）；它不参与 latest 解析，正式安装命令不受影响。手动触发也可指定既有 `v*` tag 为旧版本补齐资产（在该 tag 的代码上构建，不改既有 Release 的预发布标记）。
 - **安装脚本契约**（`scripts/install.sh`，POSIX sh）：
   - 环境变量：`HARNESS_VERSION`（指定 tag，缺省经 GitHub API 解析最新 Release）、`HARNESS_INSTALL_DIR`（缺省 `$HOME/.local/bin`）、`HARNESS_RELEASE_URL_BASE`（覆盖下载基址，指向 `<基址>/<版本>/<资产名>` 布局；设置后必须同时给 `HARNESS_VERSION`，用于镜像与离线测试）。
   - 流程：依赖检查（curl/tar/sha256sum）→ 操作系统与架构映射 → 下载 tar.gz 与校验清单 → `sha256sum -c --ignore-missing` 校验失败即中止且不落安装产物 → 解包覆盖安装到目标目录（755）→ 运行 `harness --version` 自检 → 安装目录不在 PATH 时打印提示（不自动改 shell rc）。
@@ -28,4 +29,4 @@
 
 - `bash scripts/test-install.sh` 五项断言全过（先红后绿：夹具与脚本同步开发，先确认缺实现失败）。
 - shellcheck 对 `scripts/install.sh`、`scripts/test-install.sh` 无告警（CI 执行；本地未安装 shellcheck 时在 PR 中说明）。
-- 发布后人工步骤：推 `v*` tag → 确认 Release 资产齐全（两个 tar.gz + 校验清单）→ Linux 真机 `curl | sh` 实测。
+- 发布后人工步骤：预览通道在 Actions 手动触发工作流（tag 默认 `preview`）→ 确认 Release 资产齐全（两个 tar.gz + 校验清单）→ Linux 真机 `curl | HARNESS_VERSION=preview sh` 实测；正式版推 `v*` tag 后同样验证。

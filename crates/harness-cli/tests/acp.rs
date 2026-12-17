@@ -45,6 +45,7 @@ impl TestClient {
         self.writer.flush().await.unwrap();
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     async fn notify(&mut self, method: &str, params: Value) {
         let line = json!({"jsonrpc":"2.0","method":method,"params":params}).to_string();
         self.send_raw(&line).await;
@@ -103,6 +104,7 @@ impl TestClient {
     }
 
     /// 等待指定 toolCallId 的 tool_call 通知。
+    #[cfg_attr(not(windows), allow(dead_code))]
     async fn until_tool_call(&mut self, call_id: &str) -> Value {
         loop {
             {
@@ -120,6 +122,7 @@ impl TestClient {
     }
 
     /// 等待指定 toolCallId 的 tool_call_update 通知。
+    #[cfg_attr(not(windows), allow(dead_code))]
     async fn until_tool_call_update(&mut self, call_id: &str) -> Value {
         loop {
             {
@@ -137,6 +140,7 @@ impl TestClient {
     }
 
     /// 等待一条 agent→client 的方法请求（如 session/request_permission）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     async fn until_request(&mut self, method: &str) -> Value {
         loop {
             let message = self.next_message().await;
@@ -147,6 +151,7 @@ impl TestClient {
     }
 
     /// 应答 agent 的请求。
+    #[cfg_attr(not(windows), allow(dead_code))]
     async fn respond(&mut self, id: &Value, result: Value) {
         let line = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
         self.send_raw(&line).await;
@@ -202,6 +207,7 @@ async fn new_session(client: &mut TestClient, source: &std::path::Path) -> Strin
 
 /// 本地 mock SSE 端点：按序应答预置响应；之后的连接挂住不响应（取消测试用）。
 /// 返回 base URL 与“首个请求已在途”信号。
+#[cfg_attr(not(windows), allow(dead_code))]
 async fn mock_model(
     runtime: &Arc<Runtime>,
     sse_bodies: Vec<String>,
@@ -277,6 +283,7 @@ async fn mock_model(
     (base, rx)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn chat_answer(content: &str, calls: Vec<Value>) -> String {
     let calls = calls
         .iter()

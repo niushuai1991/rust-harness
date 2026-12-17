@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '构建并上传资产的 tag（默认 preview；给旧版本补资产时填该 tag，如 v0.5.0）'
+        required: false
+        default: 'preview'
 
 permissions:
   contents: read
@@ -37,6 +42,8 @@ jobs:
             os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Install musl toolchain
         run: |
           sudo apt-get update
@@ -62,7 +69,7 @@ jobs:
 
   release:
     name: Publish release assets
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [shellcheck, install-script, build]
     runs-on: ubuntu-latest
     permissions:
@@ -76,8 +83,21 @@ jobs:
         run: |
           cd dist
           sha256sum harness-*.tar.gz > harness-linux-sha256sums.txt
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/harness-*.tar.gz
-            dist/harness-linux-sha256sums.txt
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.ref_name || inputs.tag }}
+        run: |
+          # 手动触发时 github.ref_name 为分支名（如 main），此时用输入的 tag。
+          if [ "$TARGET_TAG" = "main" ] || [ -z "$TARGET_TAG" ]; then
+            TARGET_TAG="${{ inputs.tag }}"
+          fi
+          if ! gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+            flags=""
+            [ "$TARGET_TAG" = "preview" ] && flags="--prerelease"
+            gh release create "$TARGET_TAG" $flags \
+              --title "$TARGET_TAG" \
+              --notes "harness CLI Linux 构建产物（自动上传，同名资产覆盖更新）"
+          fi
+          gh release upload "$TARGET_TAG" \
+            dist/harness-*.tar.gz dist/harness-linux-sha256sums.txt --clobber

@@ -148,6 +148,9 @@ async fn direct_mode_edits_land_in_source_without_replica_or_worktree() {
     assert!(context.contains("没有隔离副本或 worktree"), "{context}");
 }
 
+// 直接模式无沙箱 shell 执行仅在 Windows 实现（Linux shell 返回 UNSUPPORTED），
+// 且用例命令为 PowerShell 语法。
+#[cfg(windows)]
 #[tokio::test]
 async fn direct_mode_shell_runs_unsandboxed_after_approval() {
     let temp = tempfile::tempdir().unwrap();
