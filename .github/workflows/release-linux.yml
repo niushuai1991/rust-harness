@@ -20,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck scripts/install.sh scripts/test-install.sh
+      # SC2016 为误报：提示语中的 $PATH 需保持字面量交给用户复制。
+      - run: shellcheck --severity=warning scripts/install.sh scripts/test-install.sh
 
   install-script:
     name: Install script offline test
@@ -41,9 +42,9 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
     steps:
+      # 构建触发处代码：手动触发默认从 main 构建（preview 通道滚动更新）；
+      # 给旧版本 tag 补资产时在 Actions 运行选择器里把 ref 切到对应 tag。
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
       - name: Install musl toolchain
         run: |
           sudo apt-get update

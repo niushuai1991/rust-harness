@@ -17,8 +17,8 @@
 - **发布资产**（GitHub Release 附件，tag `v*` 命名）：
   - `harness-x86_64-unknown-linux-musl.tar.gz` / `harness-aarch64-unknown-linux-musl.tar.gz`，包内为单一可执行文件 `harness`；
   - `harness-linux-sha256sums.txt`，覆盖全部 tar.gz 的标准 `<hash>  <文件名>` 清单，安装前强制校验。
-- **发布工作流**（`.github/workflows/release-linux.yml`）：push tag `v*` 与手动触发；matrix 两 job 分别在 ubuntu-latest 与 ubuntu-24.04-arm 上 `cargo build --release --locked -p harness-cli --target <target>`（musl-tools 提供链接器，checkout `ref: inputs.tag || github.ref`）；构建 job 只上传 artifact；汇总 job 生成校验清单后用 `gh release upload --clobber` 附到目标 Release——tag 触发为该 tag 对应的 Release（不存在则创建正式发布），手动触发为输入参数 `tag`（缺省 `preview`）。
-- **预览通道**：固定 tag `preview` 的预发布 Release，资产随 main 随时滚动更新（手动触发工作流即重新构建并覆盖上传，同名资产 `--clobber` 覆盖）；它不参与 latest 解析，正式安装命令不受影响。手动触发也可指定既有 `v*` tag 为旧版本补齐资产（在该 tag 的代码上构建，不改既有 Release 的预发布标记）。
+- **发布工作流**（`.github/workflows/release-linux.yml`）：push tag `v*` 与手动触发；matrix 两 job 分别在 ubuntu-latest 与 ubuntu-24.04-arm 上 `cargo build --release --locked -p harness-cli --target <target>`（musl-tools 提供链接器，checkout 触发处代码：手动触发默认为 main）；构建 job 只上传 artifact；汇总 job 生成校验清单后用 `gh release upload --clobber` 附到目标 Release——tag 触发为该 tag 对应的 Release（不存在则创建正式发布），手动触发为输入参数 `tag`（缺省 `preview`）。
+- **预览通道**：固定 tag `preview` 的预发布 Release，资产随 main 随时滚动更新（手动触发工作流即重新构建并覆盖上传，同名资产 `--clobber` 覆盖）；它不参与 latest 解析，正式安装命令不受影响。为旧版本 tag 补齐资产时，在 Actions 运行选择器把 ref 切到该 tag 并将输入 `tag` 填为其名称（构建该 tag 的代码，不改既有 Release 的预发布标记）。
 - **安装脚本契约**（`scripts/install.sh`，POSIX sh）：
   - 环境变量：`HARNESS_VERSION`（指定 tag，缺省经 GitHub API 解析最新 Release）、`HARNESS_INSTALL_DIR`（缺省 `$HOME/.local/bin`）、`HARNESS_RELEASE_URL_BASE`（覆盖下载基址，指向 `<基址>/<版本>/<资产名>` 布局；设置后必须同时给 `HARNESS_VERSION`，用于镜像与离线测试）。
   - 流程：依赖检查（curl/tar/sha256sum）→ 操作系统与架构映射 → 下载 tar.gz 与校验清单 → `sha256sum -c --ignore-missing` 校验失败即中止且不落安装产物 → 解包覆盖安装到目标目录（755）→ 运行 `harness --version` 自检 → 安装目录不在 PATH 时打印提示（不自动改 shell rc）。
