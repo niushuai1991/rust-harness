@@ -1,7 +1,6 @@
 //! 单元测试：URL 白名单、可执行文件候选与命令契约。
 use harness_browser::command::{BrowserCommand, is_allowed_url};
-use harness_browser::launcher::{candidate_roots, find_executable_with};
-use std::path::PathBuf;
+use harness_browser::launcher::find_executable_with;
 
 #[test]
 fn url_allowlist_only_accepts_http_https_and_about_blank() {
@@ -19,8 +18,13 @@ fn url_allowlist_only_accepts_http_https_and_about_blank() {
     assert!(!is_allowed_url("ws://127.0.0.1:9222"));
 }
 
+// 候选根依赖 ProgramFiles/LocalAppData 与 Windows 路径分隔语义，
+// Linux 的 PathBuf::join 产生混合分隔符，断言仅在 Windows 成立。
+#[cfg(windows)]
 #[test]
 fn browser_candidates_prefer_edge_then_chrome_across_standard_dirs() {
+    use harness_browser::launcher::candidate_roots;
+    use std::path::PathBuf;
     let env = |k: &str| -> Option<String> {
         match k {
             "ProgramFiles" => Some(r"C:\pf".into()),

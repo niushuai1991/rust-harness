@@ -369,6 +369,9 @@ async fn set_mode_updates_policy_and_notifies() {
 
 // ---------- prompt：流式与终态 ----------
 
+// prompt 链路构建模型依赖凭据存储（harness-platform::secrets 非 Windows 返回
+// UNSUPPORTED），ACP 会话因此无法完成；Linux 凭据落地前仅能在 Windows 成立。
+#[cfg(windows)]
 #[tokio::test]
 async fn prompt_streams_chunks_and_ends_with_end_turn() {
     let (mut client, _log, runtime, source, _temp) = setup().await;
@@ -421,6 +424,7 @@ async fn unsupported_content_block_answers_invalid_params() {
 
 // ---------- 审批 → session/request_permission ----------
 
+#[cfg(windows)]
 #[tokio::test]
 async fn approval_ask_mode_roundtrips_selected_allow() {
     let (mut client, _log, runtime, source, _temp) = setup().await;
@@ -475,6 +479,7 @@ async fn approval_ask_mode_roundtrips_selected_allow() {
     assert_eq!(response["result"]["stopReason"], "end_turn");
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn cancelled_permission_outcome_denies_tool() {
     let (mut client, _log, runtime, source, _temp) = setup().await;
@@ -516,6 +521,7 @@ async fn cancelled_permission_outcome_denies_tool() {
 
 // ---------- 取消与回放 ----------
 
+#[cfg(windows)]
 #[tokio::test]
 async fn cancel_notification_stops_prompt_with_cancelled() {
     let (mut client, _log, runtime, source, _temp) = setup().await;

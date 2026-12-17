@@ -1901,6 +1901,9 @@ mod tests {
         );
     }
 
+    // 连接测试依赖凭据存储（非 Windows 返回 UNSUPPORTED，抢在预期的
+    // MODEL_PROTOCOL 之前）；Linux 凭据落地前仅能在 Windows 成立。
+    #[cfg(windows)]
     #[tokio::test]
     async fn connection_test_requires_visible_text() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1983,6 +1986,10 @@ mod tests {
         builtin.compatibility = ProviderCompatibility::Standard;
         assert!(s.save_provider(builtin, None).await.is_err());
     }
+    // 连接测试依赖凭据存储（harness-platform::secrets 非 Windows 返回
+    // UNSUPPORTED），客户端会提前返回 Err、mock 服务器的 accept 永不完成，
+    // 导致 task.await 死锁；Linux 凭据落地前本测试仅能在 Windows 成立。
+    #[cfg(windows)]
     #[tokio::test]
     async fn connection_test_budget_allows_short_reasoning_responses() {
         use tokio::{
@@ -2476,6 +2483,9 @@ mod tests {
         assert_eq!(cleared.effort, None);
     }
 
+    // 拉取模型列表依赖凭据存储（非 Windows 返回 UNSUPPORTED，抢在预期的
+    // MODEL_CREDENTIAL 之前）；Linux 凭据落地前仅能在 Windows 成立。
+    #[cfg(windows)]
     #[tokio::test]
     async fn fetch_available_models_requires_credential_and_parses_ids() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -1363,6 +1363,9 @@ async fn session_start_hook_adds_context_before_first_model_request() {
 /// 运行期状态提示：`hook.started` 在处理器 spawn 前落库并携带 statusMessage 与序号；
 /// 同事件的 `hook.completed` 由整组跑完后统一追加，故时序为 started(0), started(1), completed(0), completed(1)。
 /// 未配置 statusMessage 时事件仍然发出，只是不带该字段。
+/// hook 处理器执行依赖系统进程隔离（harness-platform::shell 非 Windows 返回
+/// UNSUPPORTED），Linux 沙箱落地前本测试仅能在 Windows 成立。
+#[cfg(windows)]
 #[tokio::test]
 async fn hook_started_records_status_message_before_completion() {
     let temp = tempfile::tempdir().unwrap();
@@ -1431,6 +1434,7 @@ async fn hook_started_records_status_message_before_completion() {
 }
 
 /// 提取 hook 输出中 `OUT:<值A>|<值B>` 标记，断言两个值同为一个真实存在的目录（env 注入通道）。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn assert_project_dir_marker(content: &str) {
     let marker_start = content.find("OUT:").expect("hook 输出应进入模型上下文");
     let rest = &content[marker_start + "OUT:".len()..];
@@ -1445,6 +1449,7 @@ fn assert_project_dir_marker(content: &str) {
 }
 
 /// 提取 hook 输出中 `TPL:<路径>|` 标记，断言模板变量已展开为真实存在的目录（模板展开通道）。
+#[cfg_attr(not(windows), allow(dead_code))]
 fn assert_project_dir_template_marker(content: &str) {
     let marker_start = content
         .find("TPL:")
