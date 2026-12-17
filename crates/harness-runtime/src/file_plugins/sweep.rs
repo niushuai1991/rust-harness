@@ -163,8 +163,15 @@ mod tests {
     }
 
     fn dead_pid() -> u32 {
+        #[cfg(windows)]
         let mut child = std::process::Command::new("cmd")
             .args(["/C", "exit 0"])
+            .spawn()
+            .expect("spawn");
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
             .spawn()
             .expect("spawn");
         let pid = child.id();

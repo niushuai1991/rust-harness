@@ -97,7 +97,13 @@ fn call(id: &str, name: &str, args: Value) -> ModelAnswer {
     }
 }
 
-async fn fixture() -> (Arc<Runtime>, harness_contracts::SessionInfo) {
+async fn fixture() -> (
+    tempfile::TempDir,
+    Arc<Runtime>,
+    harness_contracts::SessionInfo,
+) {
+    // TempDir 必须随返回值交给调用方保活：提前 Drop 会连带删除宿主数据目录，
+    // 回合开始时工作区登记已不存在，会话以 IO 错误瞬时失败、审批永不出现。
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -111,12 +117,12 @@ async fn fixture() -> (Arc<Runtime>, harness_contracts::SessionInfo) {
         .create_session(&workspace.id, "browser")
         .await
         .unwrap();
-    (runtime, session)
+    (temp, runtime, session)
 }
 
 #[tokio::test]
 async fn browser_tools_are_registered_and_go_through_approval() {
-    let (runtime, session) = fixture().await;
+    let (_temp, runtime, session) = fixture().await;
     let commands: Recorder = Arc::default();
     let sessions: SessionRecorder = Arc::default();
     let _owner = harness_browser::install_with(
@@ -184,7 +190,7 @@ async fn browser_tools_are_registered_and_go_through_approval() {
 
 #[tokio::test]
 async fn navigate_forward_action_maps_to_forward_command() {
-    let (runtime, session) = fixture().await;
+    let (_temp, runtime, session) = fixture().await;
     let commands: Recorder = Arc::default();
     let _owner = harness_browser::install_with(
         runtime.clone(),
@@ -227,7 +233,7 @@ async fn navigate_forward_action_maps_to_forward_command() {
 
 #[tokio::test]
 async fn denied_browser_call_never_reaches_backend() {
-    let (runtime, session) = fixture().await;
+    let (_temp, runtime, session) = fixture().await;
     let commands: Recorder = Arc::default();
     let _owner = harness_browser::install_with(
         runtime.clone(),
@@ -276,7 +282,7 @@ async fn denied_browser_call_never_reaches_backend() {
 
 #[tokio::test]
 async fn browser_commands_carry_active_session_for_panel_events() {
-    let (runtime, session) = fixture().await;
+    let (_temp, runtime, session) = fixture().await;
     let commands: Recorder = Arc::default();
     let sessions: SessionRecorder = Arc::default();
     let _owner = harness_browser::install_with(

@@ -102,6 +102,9 @@ fn source_dir(dir: &std::path::Path) -> std::path::PathBuf {
     source
 }
 
+// harness run 链路构建模型依赖凭据存储（harness-platform::secrets 非 Windows
+// 返回 UNSUPPORTED）；Linux 凭据落地前本组测试仅能在 Windows 成立。
+#[cfg(windows)]
 #[tokio::test]
 async fn run_json_streams_deltas_and_reports_result_line() {
     let base = mock_finished().await;
@@ -156,6 +159,7 @@ async fn run_json_streams_deltas_and_reports_result_line() {
     assert_eq!(result["changedFiles"], 0);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn benchmark_trace_reports_model_and_projection_timings() {
     let base = mock_finished().await;
@@ -240,6 +244,7 @@ async fn benchmark_trace_reports_model_and_projection_timings() {
     assert_eq!(body, b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n");
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn run_reads_prompt_from_piped_stdin_when_missing() {
     let base = mock_finished().await;
@@ -355,6 +360,7 @@ async fn chat_requires_tty() {
     assert!(stderr.contains("TTY"), "stderr: {stderr}");
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn run_forwards_supported_effort_to_model() {
     let base = mock_finished().await;
@@ -427,6 +433,7 @@ async fn run_rejects_effort_outside_model_levels() {
     assert!(stderr.contains("MODEL_EFFORT"), "stderr: {stderr}");
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn run_resolves_model_effort_and_approval_from_preset() {
     let base = mock_finished().await;

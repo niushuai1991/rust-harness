@@ -147,6 +147,9 @@ async fn never_policy_denies_approval_without_pending_wait() {
     );
 }
 
+// 沙箱 shell 执行仅在 Windows 实现（harness-platform::shell 非 Windows 返回
+// UNSUPPORTED）；Linux 沙箱落地前本测试无法在非 Windows 平台成立。
+#[cfg(windows)]
 #[tokio::test]
 async fn never_policy_allows_readonly_shell_without_pending() {
     // 只读模式按只读 shell 白名单放行（含 `Get-Content`）；写命令仍由该档拒绝。
@@ -211,11 +214,13 @@ async fn never_policy_allows_readonly_shell_without_pending() {
         "只读白名单命令不经 pending 等待"
     );
     let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let read_result = events
+        .iter()
+        .find(|e| e.kind == "tool.result" && e.data["callId"] == "read");
     assert!(
-        events.iter().any(|e| e.kind == "tool.result"
-            && e.data["callId"] == "read"
-            && e.data["isError"] == false),
-        "只读白名单命令应执行成功"
+        read_result.is_some_and(|e| e.data["isError"] == false),
+        "只读白名单命令应执行成功: {:?}",
+        read_result.map(|e| &e.data)
     );
     assert!(
         events.iter().any(|e| e.kind == "tool.result"

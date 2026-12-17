@@ -143,7 +143,10 @@ pub(crate) fn guarded(root: &Path, relative: &str, must_exist: bool) -> AppResul
     let root = dunce::canonicalize(root).map_err(io)?;
     check(&root)?;
     let mut path = root.clone();
+    #[cfg(windows)]
     let mut dirs = Vec::new();
+    #[cfg(not(windows))]
+    let dirs = Vec::new();
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -160,6 +163,7 @@ pub(crate) fn guarded(root: &Path, relative: &str, must_exist: bool) -> AppResul
     for part in relative.split(['/', '\\']) {
         path.push(part);
         match fs::symlink_metadata(&path) {
+            #[cfg_attr(not(windows), allow(unused_variables))]
             Ok(meta) => {
                 check(&path)?;
                 #[cfg(windows)]

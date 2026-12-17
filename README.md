@@ -22,7 +22,15 @@ Rust / Tauri 2 宿主，React 19 界面，SQLite 事件存储。所有模型改�
 
 ### 安装
 
-从 [Releases](https://github.com/niushuai1991/rust-harness/releases) 下载最新 NSIS 安装包：系统级安装（安装时请求管理员权限），需要系统已有 WebView2，支持简体中文与英文界面。覆盖安装和升级保留会话、托管副本等用户数据；卸载默认保留用户数据和凭据。
+Windows：从 [Releases](https://github.com/niushuai1991/rust-harness/releases) 下载最新 NSIS 安装包：系统级安装（安装时请求管理员权限），需要系统已有 WebView2，支持简体中文与英文界面。覆盖安装和升级保留会话、托管副本等用户数据；卸载默认保留用户数据和凭据。
+
+Linux（`harness` CLI）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/niushuai1991/rust-harness/main/scripts/install.sh | sh
+```
+
+脚本自动识别 x86_64/aarch64，从最新 Release 下载对应 musl 静态二进制，校验 sha256 后安装到 `~/.local/bin`，随后运行 `harness --version` 自检；安装目录不在 PATH 时会给出提示。可用环境变量定制：`HARNESS_INSTALL_DIR` 指定安装目录，`HARNESS_VERSION` 指定版本（tag 名），`HARNESS_RELEASE_URL_BASE` 覆盖下载基址（GitHub 直连不畅时可指向镜像，需同时指定 `HARNESS_VERSION`）。当前限制：Linux 凭据存储与沙箱 shell 均尚未支持——CLI 暂无法配置供应商 API Key，shell 类工具调用会返回 UNSUPPORTED，详见[设计说明](docs/specs/install-cli.md)。
 
 也可以[从源码构建安装包](#从源码构建安装包)。
 

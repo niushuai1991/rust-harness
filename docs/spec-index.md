@@ -52,6 +52,7 @@
 | [会话代码块语法高亮](specs/code-block-highlight.md) | 会话 Markdown 围栏代码块对 bash/xml/json/toml/yaml 做词法高亮，复制与回退行为不变。 |
 | [文件插件系统](specs/file-plugins.md) | 目录形态的文件插件：市场分发、版本化缓存安装、启用分层与声明式组件注入及两端接入。 |
 | [手机远程控制（自有服务器中转）](specs/remote-mobile-control.md) | 手机浏览器复用桌面前端经自有服务器中转操作桌面端：中转服务、桌面桥接、配对安全与响应式改造。 |
+| [harness CLI Linux 一键安装](specs/install-cli.md) | Linux x86_64/aarch64 musl 发布资产、CI 发布工作流与 curl 一键安装脚本。 |
 
 
 ## 关联实现文档

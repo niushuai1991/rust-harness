@@ -437,6 +437,8 @@ fn relocated_host_dir_heals_stale_replica_path() {
     assert_eq!(manager.diff(&info.id).unwrap().len(), 1);
 }
 
+// 盘符根路径（"D:/"）的 file_name() 语义仅 Windows 成立；Linux 视为相对目录名。
+#[cfg(windows)]
 #[test]
 fn root_source_path_falls_back_to_full_path() {
     let (_temp, source, manager) = fixture();
