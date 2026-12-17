@@ -1,7 +1,30 @@
 use harness_contracts::ExecutionMode;
 use harness_platform::*;
+use std::sync::{Mutex, MutexGuard};
 use std::{fs, path::PathBuf};
-fn fixture() -> (tempfile::TempDir, PathBuf, WorkspaceManager) {
+
+// flock 在 Linux 并行测试下存在 fd 已关闭、内核锁表无冲突条目仍瞬时 EAGAIN 的
+// 怪癖（顺序执行全绿）。fixture 借返回值让本文件全部测试共享一把进程内互斥，
+// 消除同进程线程间的锁竞争窗口；守卫随 `_temp` 解构自动释放。
+static FIXTURE_SERIAL: Mutex<()> = Mutex::new(());
+
+struct FixtureGuard {
+    temp: tempfile::TempDir,
+    _serial: MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for FixtureGuard {
+    type Target = tempfile::TempDir;
+
+    fn deref(&self) -> &tempfile::TempDir {
+        &self.temp
+    }
+}
+
+fn fixture() -> (FixtureGuard, PathBuf, WorkspaceManager) {
+    let serial = FIXTURE_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/tests");
     fs::create_dir_all(&base).unwrap();
     // 基址先归一化（去掉 `..`），与 WorkspaceManager::new 对数据目录的
@@ -12,7 +35,14 @@ fn fixture() -> (tempfile::TempDir, PathBuf, WorkspaceManager) {
     fs::create_dir(&source).unwrap();
     fs::write(source.join("a.txt"), "initial").unwrap();
     let manager = WorkspaceManager::new(temp.path().join("host")).unwrap();
-    (temp, source, manager)
+    (
+        FixtureGuard {
+            temp,
+            _serial: serial,
+        },
+        source,
+        manager,
+    )
 }
 #[test]
 fn changes_require_confirmation_and_detect_external_conflicts() {

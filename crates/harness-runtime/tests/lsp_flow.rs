@@ -440,6 +440,9 @@ async fn lsp_unknown_extension_reports_missing_server() {
     assert!(content.contains("py"), "{content}");
 }
 
+// LSP server spawn 依赖进程隔离，非 Windows 平台先撞 UNSUPPORTED 分支，
+// PROCESS_NOT_FOUND 与「LSP 设置」提示语仅在 Windows 成立。
+#[cfg(windows)]
 #[tokio::test]
 async fn lsp_spawn_failure_reports_configuration_hint() {
     let temp = tempfile::tempdir().unwrap();

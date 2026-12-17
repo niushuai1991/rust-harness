@@ -370,7 +370,9 @@ async fn saved_server_applies_tool_allow_list() {
 #[tokio::test]
 async fn saved_http_server_resolves_configured_header_reference() {
     use harness_runtime::mcp_config::{McpScope, McpServerConfig};
-    assert!(std::env::var_os("USERPROFILE").is_some());
+    // 头引用的环境变量按平台取用户目录变量（Windows=USERPROFILE，Unix=HOME）。
+    let env_name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    assert!(std::env::var_os(env_name).is_some());
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("project");
     std::fs::create_dir_all(&source).unwrap();
@@ -387,7 +389,7 @@ async fn saved_http_server_resolves_configured_header_reference() {
     let (url, server) = server("configured").await;
     let config: McpServerConfig = serde_json::from_value(json!({
         "id":"remote","transport":{"type":"streamableHttp","url":url,
-            "headers":{"x-reference":{"source":"environment","name":"USERPROFILE"}}}
+            "headers":{"x-reference":{"source":"environment","name":env_name}}}
     }))
     .unwrap();
     runtime

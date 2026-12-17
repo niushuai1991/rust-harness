@@ -162,6 +162,8 @@ async fn worktree_mode_edits_land_in_real_project_worktree() {
     assert!(context.contains("无需自行 git worktree add"), "{context}");
 }
 
+// 沙箱拒绝与提权重跑依赖沙箱 shell 执行，非 Windows 平台 shell 返回 UNSUPPORTED。
+#[cfg(windows)]
 #[tokio::test]
 async fn sandbox_denied_outside_write_escalates_after_approval() {
     let temp = tempfile::tempdir().unwrap();
