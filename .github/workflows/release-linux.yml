@@ -87,6 +87,8 @@ jobs:
       - name: Upload to release
         env:
           GH_TOKEN: ${{ github.token }}
+          # release job 不 checkout，gh 靠 GH_REPO 解析仓库。
+          GH_REPO: ${{ github.repository }}
           TARGET_TAG: ${{ github.ref_name || inputs.tag }}
         run: |
           # 手动触发时 github.ref_name 为分支名（如 main），此时用输入的 tag。
