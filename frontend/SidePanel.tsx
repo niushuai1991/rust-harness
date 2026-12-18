@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { PanelRight, Plus, X } from "lucide-react";
 import {
   isPlanSideTab,
+  isSideChatTab,
   planSideTabSession,
+  sideChatTabSession,
   useSidePanel,
   type PlanTab,
   type SideTabId,
@@ -22,12 +24,13 @@ function savedWidth() {
   const value = Number(localStorage.getItem(WIDTH_KEY));
   return Number.isFinite(value) && value >= MIN_WIDTH ? value : 430;
 }
-/// 标签文字：计划详情标签取登记的计划标题，其余为固定名称。
-function tabLabel(tab: SideTabId, planTabs: PlanTab[]) {
+/// 标签文字：计划详情与侧聊标签取登记的标题，其余为固定名称。
+function tabLabel(tab: SideTabId, planTabs: PlanTab[], chatTitles: Record<string, string>) {
   if (isPlanSideTab(tab)) {
     const sessionId = planSideTabSession(tab);
     return planTabs.find((t) => t.sessionId === sessionId)?.title ?? "计划";
   }
+  if (isSideChatTab(tab)) return chatTitles[sideChatTabSession(tab)] ?? "侧聊";
   switch (tab) {
     case "home":
       return "新标签页";
@@ -47,7 +50,7 @@ function tabLabel(tab: SideTabId, planTabs: PlanTab[]) {
 }
 export type SideChatHostProps = Omit<SideChatViewProps, "sessionId" | "parentSessionId">;
 // 右侧面板容器：缺省只有「新标签页」标签，更改 / 预览 / 计划等按事件打开并可逐个关闭；
-// 宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
+// 每个侧聊会话一个独立标签。宽度手写 pointer 拖拽并记忆（避免整树重渲染）。
 export function SidePanel({
   workspaceId,
   executionMode,
@@ -74,8 +77,8 @@ export function SidePanel({
     pdfPath = useSidePanel((s) => s.pdfPath),
     pdfRevision = useSidePanel((s) => s.pdfRevision),
     planTabs = useSidePanel((s) => s.planTabs),
-    chatSessionId = useSidePanel((s) => s.chatSessionId),
-    chatParentSessionId = useSidePanel((s) => s.chatParentSessionId),
+    chatTabs = useSidePanel((s) => s.chatTabs),
+    chatTitles = useSidePanel((s) => s.chatTitles),
     activateTab = useSidePanel((s) => s.activateTab),
     closeTab = useSidePanel((s) => s.closeTab),
     openHome = useSidePanel((s) => s.openHome),
@@ -86,13 +89,15 @@ export function SidePanel({
   const [width, setWidth] = useState(savedWidth);
   const widthRef = useRef(width);
   widthRef.current = width;
-  const chatActive = activeTab === "chat" && !!sideChat;
-  // 侧聊有待处理审批/提问时在标签上提示（侧聊不出现在侧栏，不能只靠会话行徽标）。
-  const chatAttention =
-    !!chatSessionId &&
-    !!sideChat &&
-    (sideChat.approvals.some((item) => item.sessionId === chatSessionId) ||
-      sideChat.questions.some((item) => item.sessionId === chatSessionId));
+  const chatActive = activeTab !== null && isSideChatTab(activeTab) && !!sideChat;
+  // 侧聊有待处理审批/提问时在对应标签上提示（侧聊不出现在侧栏，不能只靠会话行徽标）。
+  function chatAttention(sessionId: string) {
+    return (
+      !!sideChat &&
+      (sideChat.approvals.some((item) => item.sessionId === sessionId) ||
+        sideChat.questions.some((item) => item.sessionId === sessionId))
+    );
+  }
   useEffect(() => {
     if (!open) return;
     // 输入框内的 Escape 留给输入框（如关闭补全/取消编辑），不关闭整个面板。
@@ -139,6 +144,7 @@ export function SidePanel({
     if (activeTab === null) return null;
     if (isPlanSideTab(activeTab))
       return <PlanDetailPanel sessionId={planSideTabSession(activeTab)} revision={planRevision} />;
+    if (isSideChatTab(activeTab)) return null; // 侧聊内容由下方常驻挂载渲染。
     switch (activeTab) {
       case "home":
         return (
@@ -176,7 +182,6 @@ export function SidePanel({
         ) : (
           <div className="side-empty">网页面板需要在桌面端使用</div>
         );
-      // 侧聊内容由下方常驻挂载渲染。
       case "chat":
         return null;
     }
@@ -192,7 +197,8 @@ export function SidePanel({
           {tabs.map((tab) => {
             // 「网页」标签依赖桌面 WebView2，浏览器（手机）模式隐藏入口。
             if (tab === "web" && !desktop()) return null;
-            const label = tabLabel(tab, planTabs);
+            const label = tabLabel(tab, planTabs, chatTitles);
+            const attention = isSideChatTab(tab) && chatAttention(sideChatTabSession(tab));
             return (
               <div key={tab} className={`side-tab${activeTab === tab ? " is-active" : ""}`}>
                 <button
@@ -203,7 +209,7 @@ export function SidePanel({
                   onClick={() => activateTab(tab)}
                 >
                   {label}
-                  {tab === "chat" && chatAttention && (
+                  {attention && (
                     <span className="tab-dot" role="img" aria-label="侧聊有待处理事项" />
                   )}
                 </button>
@@ -240,17 +246,22 @@ export function SidePanel({
         </button>
       </header>
       <div className={`side-panel-body${chatActive ? " is-chat" : ""}`}>
-        {/* 侧聊常驻挂载：切到其他标签只隐藏，切回保留草稿与滚动位置。 */}
-        {chatSessionId && sideChat && (
-          <div className="side-chat-pane" hidden={!chatActive}>
-            <SideChatView
-              key={chatSessionId}
-              sessionId={chatSessionId}
-              parentSessionId={chatParentSessionId}
-              {...sideChat}
-            />
-          </div>
-        )}
+        {/* 侧聊常驻挂载：每个打开的侧聊标签各挂一个视图，切到其他标签只隐藏，切回保留草稿与滚动位置。 */}
+        {sideChat &&
+          tabs.filter(isSideChatTab).map((tab) => {
+            const sessionId = sideChatTabSession(tab);
+            const parentSessionId =
+              chatTabs.find((t) => t.sessionId === sessionId)?.parentSessionId ?? null;
+            return (
+              <div key={sessionId} className="side-chat-pane" hidden={activeTab !== tab}>
+                <SideChatView
+                  sessionId={sessionId}
+                  parentSessionId={parentSessionId}
+                  {...sideChat}
+                />
+              </div>
+            );
+          })}
         {renderContent()}
       </div>
       <div

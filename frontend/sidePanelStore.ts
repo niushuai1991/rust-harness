@@ -2,20 +2,32 @@ import { create } from "zustand";
 export type SideView = "home" | "changes" | "preview" | "web" | "plans" | "pdf" | "chat";
 /// 计划详情标签：每个会话一个，复用「计划」视图并按会话区分。
 export type PlanSideTab = `plan:${string}`;
-export type SideTabId = SideView | PlanSideTab;
+/// 侧聊标签：每个侧聊会话一个独立标签，复用「侧聊」视图并按侧聊区分。
+export type SideChatTab = `side:${string}`;
+export type SideTabId = SideView | PlanSideTab | SideChatTab;
 const PLAN_PREFIX = "plan:";
-export const planSideTab = (sessionId: string): SideTabId => `${PLAN_PREFIX}${sessionId}`;
+const CHAT_PREFIX = "side:";
+export const planSideTab = (sessionId: string): PlanSideTab => `${PLAN_PREFIX}${sessionId}`;
 export const isPlanSideTab = (tab: SideTabId): tab is PlanSideTab => tab.startsWith(PLAN_PREFIX);
 export const planSideTabSession = (tab: PlanSideTab) => tab.slice(PLAN_PREFIX.length);
+export const sideChatTab = (sessionId: string): SideChatTab => `${CHAT_PREFIX}${sessionId}`;
+export const isSideChatTab = (tab: SideTabId): tab is SideChatTab => tab.startsWith(CHAT_PREFIX);
+export const sideChatTabSession = (tab: SideChatTab) => tab.slice(CHAT_PREFIX.length);
 export interface PlanTab {
   sessionId: string;
   title: string;
 }
+/// 侧聊标签登记：标签归属打开时刻的父会话桶，登记侧聊与父会话的父子关系。
+export interface ChatTabBinding {
+  sessionId: string;
+  parentSessionId: string | null;
+}
+/// /side 携带的首条文字载荷（保留类型供调用方表达；存储按侧聊会话 id 分桶）。
 export interface ChatInitial {
   sessionId: string;
   text: string;
 }
-/// 单个会话的面板状态桶：已打开的标签、网页、PDF、预览、计划标签页与侧聊绑定都随会话隔离，
+/// 单个会话的面板状态桶：已打开的标签、网页、PDF、预览、计划标签页与侧聊标签登记都随会话隔离，
 /// 切换会话时展示另一桶，切回时整体恢复（含标签与最后激活的那一个）。
 export interface SessionPanelTab {
   view: SideView;
@@ -29,8 +41,8 @@ export interface SessionPanelTab {
   pdfRevision: number;
   planTabs: PlanTab[];
   planTabId: string | null;
-  chatSessionId: string | null;
-  chatParentSessionId: string | null;
+  chatTabs: ChatTabBinding[];
+  chatTitles: Record<string, string>;
 }
 const emptyTab = (): SessionPanelTab => ({
   view: "home",
@@ -42,8 +54,8 @@ const emptyTab = (): SessionPanelTab => ({
   pdfRevision: 0,
   planTabs: [],
   planTabId: null,
-  chatSessionId: null,
-  chatParentSessionId: null,
+  chatTabs: [],
+  chatTitles: {},
 });
 interface SidePanelState extends SessionPanelTab {
   open: boolean;
@@ -51,9 +63,10 @@ interface SidePanelState extends SessionPanelTab {
   activeSessionId: string;
   sessionTabs: Record<string, SessionPanelTab>;
   chatDrafts: Record<string, string>;
-  chatInitial: ChatInitial | null;
+  /// /side 携带的首条文字：按侧聊会话 id 分桶，由侧聊视图在时间线激活后消费。
+  chatInitials: Record<string, string>;
   setActiveSession: (sessionId: string) => void;
-  /// 会话删除后遗忘其面板状态：删桶、清各桶内指向被删会话的侧聊绑定、计划标签页与对应标签。
+  /// 会话删除后遗忘其面板状态：删桶、清各桶内指向被删会话的侧聊标签、计划标签页与对应标签。
   forgetSessions: (sessionIds: string[]) => void;
   openPdf: (path: string) => void;
   openHome: () => void;
@@ -65,10 +78,16 @@ interface SidePanelState extends SessionPanelTab {
   openPlanDetail: (sessionId: string, title?: string) => void;
   setPlanTabTitle: (sessionId: string, title: string) => void;
   closePlanTab: (sessionId: string) => void;
-  openChat: (sessionId: string, parentSessionId: string | null, initialText?: string) => void;
+  openChat: (
+    sessionId: string,
+    parentSessionId: string | null,
+    title?: string,
+    initialText?: string,
+  ) => void;
   setChatDraft: (sessionId: string, text: string) => void;
   consumeChatInitial: (sessionId: string) => string | null;
-  closeChat: () => void;
+  /// 关闭对应侧聊标签并清除登记与待消费首条文字；其他侧聊标签保留。
+  closeChat: (sessionId: string) => void;
   /// 关闭标签；关闭激活标签时优先激活左侧相邻标签，全部关闭后面板收起。
   closeTab: (tab: SideTabId) => void;
   /// 切到已打开的标签（未打开则忽略）。
@@ -91,11 +110,11 @@ function patchTab(
   if (key === state.activeSessionId) Object.assign(result, next);
   return result;
 }
-/// 标签对应的视图与激活中的计划会话：计划详情标签复用「计划」视图。
+/// 标签对应的视图与激活中的计划会话：计划详情标签复用「计划」视图，侧聊标签复用「侧聊」视图。
 function viewOfTab(tab: SideTabId): { view: SideView; planTabId: string | null } {
-  return isPlanSideTab(tab)
-    ? { view: "plans", planTabId: planSideTabSession(tab) }
-    : { view: tab, planTabId: null };
+  if (isPlanSideTab(tab)) return { view: "plans", planTabId: planSideTabSession(tab) };
+  if (isSideChatTab(tab)) return { view: "chat", planTabId: null };
+  return { view: tab, planTabId: null };
 }
 /// 标签被移除后应激活哪一个：先向左侧找最近的在位标签，再向右侧找，都没有则取首个。
 function fallbackTab(
@@ -123,12 +142,18 @@ function withTab(
   const tabs = current.tabs.includes(tab) ? current.tabs : [...current.tabs, tab];
   return patchTab(state, key, { ...extra, tabs, activeTab: tab, ...viewOfTab(tab) });
 }
+/// 生成去掉指定键的记录副本（chatTitles、chatInitials 局部删除用）。
+function withoutKey(record: Record<string, string>, key: string): Record<string, string> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
 export const useSidePanel = create<SidePanelState>((set, get) => ({
   open: false,
   activeSessionId: "",
   sessionTabs: {},
   chatDrafts: {},
-  chatInitial: null,
+  chatInitials: {},
   ...emptyTab(),
   // 切换展示桶：桶缺失时用缺省新标签页标签，面板开合保持不变。
   setActiveSession: (sessionId) =>
@@ -136,35 +161,44 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       activeSessionId: sessionId,
       ...(s.sessionTabs[sessionId] ?? emptyTab()),
     })),
-  // 删除会话后清理：桶、各桶内侧聊绑定、计划标签页、指向被删会话的标签、草稿与首条文字。
+  // 删除会话后清理：桶、各桶内侧聊标签（指向被删的侧聊或父会话）、计划标签页、
+  // 指向被删会话的标签、草稿与首条文字。
   forgetSessions: (sessionIds) =>
     set((s) => {
       const deleted = new Set(sessionIds);
       const sessionTabs: Record<string, SessionPanelTab> = {};
       for (const [key, tab] of Object.entries(s.sessionTabs)) {
         if (deleted.has(key)) continue;
-        const chatHits =
-          (tab.chatSessionId !== null && deleted.has(tab.chatSessionId)) ||
-          (tab.chatParentSessionId !== null && deleted.has(tab.chatParentSessionId));
+        const removedChats = tab.chatTabs.filter(
+          (t) =>
+            deleted.has(t.sessionId) ||
+            (t.parentSessionId !== null && deleted.has(t.parentSessionId)),
+        );
+        const removedIds = new Set(removedChats.map((t) => t.sessionId));
+        const chatTabs = tab.chatTabs.filter((t) => !removedIds.has(t.sessionId));
+        const chatTitles: Record<string, string> = {};
+        for (const [id, title] of Object.entries(tab.chatTitles))
+          if (!removedIds.has(id)) chatTitles[id] = title;
         const planTabs = tab.planTabs.filter((t) => !deleted.has(t.sessionId));
         const tabs = tab.tabs.filter(
           (t) =>
-            (t !== "chat" || !chatHits) &&
+            (!isSideChatTab(t) || !removedIds.has(sideChatTabSession(t))) &&
             (!isPlanSideTab(t) || !deleted.has(planSideTabSession(t))),
         );
         // 激活标签被清除时回退到最近的在位标签；不再有标签即视为空面板。
         const activeTab = fallbackTab(tab.tabs, tabs, tab.activeTab);
         const derived = activeTab ? viewOfTab(activeTab) : { view: tab.view, planTabId: null };
         const changed =
-          chatHits ||
+          removedChats.length > 0 ||
+          chatTabs.length !== tab.chatTabs.length ||
           planTabs.length !== tab.planTabs.length ||
           tabs.length !== tab.tabs.length ||
           activeTab !== tab.activeTab;
         sessionTabs[key] = changed
           ? {
               ...tab,
-              chatSessionId: chatHits ? null : tab.chatSessionId,
-              chatParentSessionId: chatHits ? null : tab.chatParentSessionId,
+              chatTabs,
+              chatTitles,
               planTabs,
               tabs,
               activeTab,
@@ -175,9 +209,10 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       const chatDrafts = Object.fromEntries(
         Object.entries(s.chatDrafts).filter(([id]) => !deleted.has(id)),
       );
-      const chatInitial =
-        s.chatInitial && deleted.has(s.chatInitial.sessionId) ? null : s.chatInitial;
-      const result: Partial<SidePanelState> = { sessionTabs, chatDrafts, chatInitial };
+      const chatInitials = Object.fromEntries(
+        Object.entries(s.chatInitials).filter(([id]) => !deleted.has(id)),
+      );
+      const result: Partial<SidePanelState> = { sessionTabs, chatDrafts, chatInitials };
       // 当前桶被删或桶内引用被清时，展示态同步为清理后的桶（桶缺失即缺省，App 随后修正归属）。
       Object.assign(result, sessionTabs[s.activeSessionId] ?? emptyTab());
       return result;
@@ -229,41 +264,37 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
     }),
   // 关闭计划详情标签：标签与计划登记一起移除，激活项由 closeTab 回退。
   closePlanTab: (sessionId) => get().closeTab(planSideTab(sessionId)),
-  // 侧聊：一次只承载一个会话（绑定写父会话即打开时刻会话的桶）；带首条文字时由
-  // 侧聊视图在时间线激活后消费，避免实时事件早于 timeline 建立被 useChat 丢弃。
-  openChat: (sessionId, parentSessionId, initialText) =>
-    set((s) => ({
-      open: true,
-      chatInitial: initialText?.trim() ? { sessionId, text: initialText } : null,
-      ...withTab(s, s.activeSessionId, "chat", {
-        chatSessionId: sessionId,
-        chatParentSessionId: parentSessionId,
-      }),
-    })),
+  // 侧聊：每个侧聊会话一个独立标签（绑定写父会话即打开时刻会话的桶）；重复打开只激活已有
+  // 标签并回填标题。带首条文字时记录到 chatInitials，由侧聊视图在时间线激活后消费，
+  // 避免实时事件早于 timeline 建立被 useChat 丢弃。
+  openChat: (sessionId, parentSessionId, title, initialText) =>
+    set((s) => {
+      const tab = s.sessionTabs[s.activeSessionId] ?? { ...emptyTab(), tabs: [] };
+      const chatTabs = tab.chatTabs.some((t) => t.sessionId === sessionId)
+        ? tab.chatTabs.map((t) => (t.sessionId === sessionId ? { ...t, parentSessionId } : t))
+        : [...tab.chatTabs, { sessionId, parentSessionId }];
+      const chatTitles = {
+        ...tab.chatTitles,
+        [sessionId]: title ?? tab.chatTitles[sessionId] ?? "侧聊",
+      };
+      return {
+        open: true,
+        chatInitials: initialText?.trim()
+          ? { ...s.chatInitials, [sessionId]: initialText }
+          : s.chatInitials,
+        ...withTab(s, s.activeSessionId, sideChatTab(sessionId), { chatTabs, chatTitles }),
+      };
+    }),
   setChatDraft: (sessionId, text) =>
     set((s) => ({ chatDrafts: { ...s.chatDrafts, [sessionId]: text } })),
   consumeChatInitial: (sessionId) => {
-    const current = get().chatInitial;
-    if (!current || current.sessionId !== sessionId) return null;
-    set({ chatInitial: null });
-    return current.text;
+    const text = get().chatInitials[sessionId];
+    if (text === undefined) return null;
+    set({ chatInitials: withoutKey(get().chatInitials, sessionId) });
+    return text;
   },
-  // 关闭侧聊标签：丢弃当前会话桶的绑定，其他标签与已输入草稿保留。
-  // chatInitial 是顶层状态（不属于会话桶），清空动作在 patchTab 之外写顶层字段。
-  closeChat: () => {
-    const state = get();
-    if (state.tabs.includes("chat")) {
-      get().closeTab("chat");
-      return;
-    }
-    set({
-      chatInitial: null,
-      ...patchTab(state, state.activeSessionId, {
-        chatSessionId: null,
-        chatParentSessionId: null,
-      }),
-    });
-  },
+  // 关闭侧聊标签：标签与登记一起移除，其他侧聊标签与已输入草稿保留。
+  closeChat: (sessionId) => get().closeTab(sideChatTab(sessionId)),
   closeTab: (tabId) =>
     set((s) => {
       const key = s.activeSessionId;
@@ -272,13 +303,17 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       if (index < 0) return {};
       const tabs = current.tabs.filter((t) => t !== tabId);
       const patch: Partial<SessionPanelTab> = { tabs };
+      const result: Partial<SidePanelState> = {};
       if (isPlanSideTab(tabId)) {
         const sessionId = planSideTabSession(tabId);
         patch.planTabs = current.planTabs.filter((t) => t.sessionId !== sessionId);
       }
-      if (tabId === "chat") {
-        patch.chatSessionId = null;
-        patch.chatParentSessionId = null;
+      if (isSideChatTab(tabId)) {
+        // 关闭侧聊标签：登记与标题一起移除；待消费首条文字按侧聊 id 顶层清理，无条件清除。
+        const sessionId = sideChatTabSession(tabId);
+        patch.chatTabs = current.chatTabs.filter((t) => t.sessionId !== sessionId);
+        patch.chatTitles = withoutKey(current.chatTitles, sessionId);
+        result.chatInitials = withoutKey(s.chatInitials, sessionId);
       }
       if (current.activeTab === tabId) {
         // 关闭激活标签：回退到最近的在位标签，全部关闭后面板收起。
@@ -287,8 +322,7 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
         if (next) Object.assign(patch, viewOfTab(next));
         else patch.planTabId = null;
       }
-      const result: Partial<SidePanelState> = { ...patchTab(s, key, patch) };
-      if (tabId === "chat" && s.activeSessionId === key) result.chatInitial = null;
+      Object.assign(result, patchTab(s, key, patch));
       if (tabs.length === 0) result.open = false;
       return result;
     }),
@@ -318,7 +352,7 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
       activeSessionId: "",
       sessionTabs: {},
       chatDrafts: {},
-      chatInitial: null,
+      chatInitials: {},
       ...emptyTab(),
     }),
 }));

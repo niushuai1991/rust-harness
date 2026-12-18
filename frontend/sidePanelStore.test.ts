@@ -114,18 +114,17 @@ describe("关闭标签", () => {
       planTabs: [],
     });
   });
-  it("关闭侧聊标签清除绑定与待消费首条文字", () => {
+  it("关闭侧聊标签清除登记与待消费首条文字", () => {
     reset();
-    panel().openChat("side-1", "a", "首条文字");
-    expect(panel()).toMatchObject({ activeTab: "chat", chatSessionId: "side-1" });
-    panel().closeTab("chat");
+    panel().openChat("side-1", "a", "侧聊一", "首条文字");
+    expect(panel()).toMatchObject({ activeTab: "side:side-1" });
+    panel().closeTab("side:side-1");
     expect(panel()).toMatchObject({
       open: false,
       activeTab: null,
-      chatSessionId: null,
-      chatParentSessionId: null,
+      chatTabs: [],
     });
-    expect(panel().chatInitial).toBeNull();
+    expect(panel().consumeChatInitial("side-1")).toBeNull();
   });
   it("close 只隐藏面板且保留标签，重开仍能看到原标签", () => {
     reset();
@@ -167,57 +166,6 @@ describe("右侧面板状态", () => {
     reset();
     expect(panel().webUrl).toBeNull();
   });
-  it("openChat 打开侧聊视图并记录会话与父会话，首条文字只消费一次", () => {
-    reset();
-    panel().openChat("side-1", "a", "顺便问个问题");
-    expect(panel()).toMatchObject({
-      open: true,
-      view: "chat",
-      chatSessionId: "side-1",
-      chatParentSessionId: "a",
-      chatInitial: { sessionId: "side-1", text: "顺便问个问题" },
-    });
-    expect(panel().consumeChatInitial("side-1")).toBe("顺便问个问题");
-    expect(panel().chatInitial).toBeNull();
-    expect(panel().consumeChatInitial("side-1")).toBeNull();
-  });
-  it("切到其他视图或关闭面板保留侧聊会话，closeChat/reset 清理", () => {
-    reset();
-    panel().openChat("side-1", "a");
-    panel().openPreview("a.ts");
-    expect(panel()).toMatchObject({ view: "preview", chatSessionId: "side-1" });
-    panel().close();
-    expect(panel()).toMatchObject({ open: false, chatSessionId: "side-1" });
-    panel().activateTab("chat");
-    panel().closeChat();
-    expect(panel()).toMatchObject({
-      view: "preview",
-      chatSessionId: null,
-      chatParentSessionId: null,
-    });
-    reset();
-  });
-  it("closeChat 清除待消费的首条文字，且不把 chatInitial 写入会话桶", () => {
-    reset();
-    panel().setActiveSession("s1");
-    panel().openChat("side-1", "s1", "首条文字");
-    panel().closeChat();
-    expect(panel().chatInitial).toBeNull();
-    expect(Object.keys(panel().sessionTabs.s1)).not.toContain("chatInitial");
-    reset();
-  });
-  it("切到曾关闭侧聊的会话不丢未消费的首条文字", () => {
-    reset();
-    panel().setActiveSession("s2");
-    panel().openChat("side-2", "s2");
-    panel().closeChat();
-    panel().setActiveSession("s1");
-    panel().openChat("side-1", "s1", "首条文字");
-    // 会话二的桶不应残留 chatInitial；否则切回会话二时未消费的首条文字被覆盖丢失。
-    panel().setActiveSession("s2");
-    expect(panel().chatInitial).toEqual({ sessionId: "side-1", text: "首条文字" });
-    reset();
-  });
   it("侧聊草稿按会话保留", () => {
     reset();
     panel().setChatDraft("side-1", "草稿一");
@@ -225,6 +173,84 @@ describe("右侧面板状态", () => {
     expect(panel().chatDrafts).toEqual({ "side-1": "草稿一", "side-2": "草稿二" });
     reset();
     expect(panel().chatDrafts).toEqual({});
+  });
+});
+
+describe("侧聊标签页", () => {
+  it("openChat 打开独立侧聊标签并登记绑定与标题，首条文字只消费一次", () => {
+    reset();
+    panel().openChat("side-1", "a", "会话 A · 侧聊", "顺便问个问题");
+    expect(panel()).toMatchObject({ open: true, view: "chat", activeTab: "side:side-1" });
+    expect(panel().tabs).toEqual(["side:side-1"]);
+    expect(panel().chatTabs).toEqual([{ sessionId: "side-1", parentSessionId: "a" }]);
+    expect(panel().chatTitles).toEqual({ "side-1": "会话 A · 侧聊" });
+    expect(panel().consumeChatInitial("side-1")).toBe("顺便问个问题");
+    expect(panel().consumeChatInitial("side-1")).toBeNull();
+    // 未带首条文字的侧聊不产生待消费文字。
+    panel().openChat("side-2", "a", "会话 A · 侧聊 2");
+    expect(panel().consumeChatInitial("side-2")).toBeNull();
+  });
+  it("每个侧聊独立一个标签，重复打开只激活已有标签不新增", () => {
+    reset();
+    panel().openChat("side-1", "a", "侧聊一");
+    panel().openChat("side-2", "a", "侧聊二");
+    expect(panel().tabs).toEqual(["side:side-1", "side:side-2"]);
+    expect(panel().activeTab).toBe("side:side-2");
+    expect(panel().chatTabs.map((t) => t.sessionId)).toEqual(["side-1", "side-2"]);
+    panel().openChat("side-1", "a", "侧聊一");
+    expect(panel().tabs).toEqual(["side:side-1", "side:side-2"]);
+    expect(panel().activeTab).toBe("side:side-1");
+    expect(panel().chatTabs).toHaveLength(2);
+  });
+  it("closeChat(sessionId) 只关闭对应侧聊，其他侧聊标签与登记保留", () => {
+    reset();
+    panel().openChat("side-1", "a", "侧聊一");
+    panel().openChat("side-2", "a", "侧聊二", "首条");
+    panel().closeChat("side-2");
+    expect(panel().tabs).toEqual(["side:side-1"]);
+    expect(panel().chatTabs.map((t) => t.sessionId)).toEqual(["side-1"]);
+    expect(panel().chatTitles).toEqual({ "side-1": "侧聊一" });
+    expect(panel().consumeChatInitial("side-2")).toBeNull();
+    // 关闭激活标签后回退到相邻侧聊标签。
+    expect(panel().activeTab).toBe("side:side-1");
+    expect(panel().view).toBe("chat");
+  });
+  it("切到其他视图或关闭面板保留侧聊标签，closeChat 清理", () => {
+    reset();
+    panel().openChat("side-1", "a");
+    panel().openPreview("a.ts");
+    expect(panel()).toMatchObject({
+      view: "preview",
+      chatTabs: [{ sessionId: "side-1", parentSessionId: "a" }],
+    });
+    panel().close();
+    expect(panel()).toMatchObject({ open: false });
+    expect(panel().chatTabs).toHaveLength(1);
+    panel().activateTab("side:side-1");
+    panel().closeChat("side-1");
+    expect(panel().chatTabs).toEqual([]);
+    reset();
+  });
+  it("closeChat 清除待消费的首条文字，且不把 chatInitials 写入会话桶", () => {
+    reset();
+    panel().setActiveSession("s1");
+    panel().openChat("side-1", "s1", "侧聊一", "首条文字");
+    panel().closeChat("side-1");
+    expect(panel().consumeChatInitial("side-1")).toBeNull();
+    expect(Object.keys(panel().sessionTabs.s1)).not.toContain("chatInitials");
+    reset();
+  });
+  it("切到曾关闭侧聊的会话不丢未消费的首条文字", () => {
+    reset();
+    panel().setActiveSession("s2");
+    panel().openChat("side-2", "s2");
+    panel().closeChat("side-2");
+    panel().setActiveSession("s1");
+    panel().openChat("side-1", "s1", "侧聊一", "首条文字");
+    // chatInitials 按侧聊会话 id 顶层分桶，切换展示桶不影响待消费文字。
+    panel().setActiveSession("s2");
+    expect(panel().consumeChatInitial("side-1")).toBe("首条文字");
+    reset();
   });
 });
 
@@ -294,15 +320,14 @@ describe("会话隔离", () => {
     panel().openPlanDetail("p1", "计划一");
     panel().openChat("side-1", "s1");
     expect(panel()).toMatchObject({
-      activeTab: "chat",
+      activeTab: "side:side-1",
       webUrl: "https://a.example.com",
       pdfPath: "report.pdf",
       previewPath: "src/a.ts",
       // planTabId 跟随激活标签：激活侧聊时不再是计划详情。
       planTabId: null,
-      chatSessionId: "side-1",
     });
-    expect(panel().tabs).toEqual(["web", "pdf", "preview", "plan:p1", "chat"]);
+    expect(panel().tabs).toEqual(["web", "pdf", "preview", "plan:p1", "side:side-1"]);
     // 切到会话二：会话一的标签全部隐藏，只剩缺省新标签页。
     panel().setActiveSession("s2");
     expect(panel()).toMatchObject({
@@ -314,8 +339,7 @@ describe("会话隔离", () => {
       previewPath: null,
       planTabs: [],
       planTabId: null,
-      chatSessionId: null,
-      chatParentSessionId: null,
+      chatTabs: [],
     });
     // 会话二打开自己的网页，地址与会话一互不影响。
     panel().openWeb("https://b.example.com");
@@ -323,13 +347,12 @@ describe("会话隔离", () => {
     // 切回会话一：标签与激活项整体恢复。
     panel().setActiveSession("s1");
     expect(panel()).toMatchObject({
-      tabs: ["web", "pdf", "preview", "plan:p1", "chat"],
-      activeTab: "chat",
+      tabs: ["web", "pdf", "preview", "plan:p1", "side:side-1"],
+      activeTab: "side:side-1",
       webUrl: "https://a.example.com",
       pdfPath: "report.pdf",
       previewPath: "src/a.ts",
       planTabId: null,
-      chatSessionId: "side-1",
     });
   });
   it("openWeb 指定归属会话时只记录不弹面板，并给该会话追加网页标签", () => {
@@ -412,7 +435,18 @@ describe("会话隔离", () => {
       view: "preview",
       planTabId: null,
       webUrl: null,
-      chatSessionId: null,
+      chatTabs: [],
     });
+  });
+  it("forgetSessions 清理父会话被删时桶内的侧聊标签，其他侧聊保留", () => {
+    reset();
+    panel().setActiveSession("s1");
+    panel().openChat("side-1", "s1", "侧聊一");
+    panel().openChat("side-2", "s1", "侧聊二");
+    // 删除父会话 s1：桶内指向它的两个侧聊标签都要清除；当前展示桶被删后展示态回退缺省新标签页。
+    panel().forgetSessions(["s1"]);
+    expect(panel().chatTabs).toEqual([]);
+    expect(panel().tabs).toEqual(["home"]);
+    reset();
   });
 });

@@ -228,7 +228,7 @@ describe("侧聊视图", () => {
 
   it("打开时携带的首条文字只发送一次", async () => {
     mocks.send.mockResolvedValue(undefined);
-    act(() => useSidePanel.getState().openChat("side-1", "a", "首条问题"));
+    act(() => useSidePanel.getState().openChat("side-1", "a", "会话 A · 侧聊", "首条问题"));
     render(<SideChatView {...baseProps()} />);
     await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
     expect(mocks.send).toHaveBeenCalledWith(
@@ -239,7 +239,19 @@ describe("侧聊视图", () => {
       undefined,
       null,
     );
-    expect(useSidePanel.getState().chatInitial).toBeNull();
+    expect(useSidePanel.getState().consumeChatInitial("side-1")).toBeNull();
+  });
+
+  it("关闭按钮只关闭当前侧聊，其他侧聊标签保留", async () => {
+    act(() => {
+      useSidePanel.getState().openChat("side-1", "a", "侧聊一");
+      useSidePanel.getState().openChat("side-2", "a", "侧聊二");
+    });
+    render(<SideChatView {...baseProps()} />);
+    await screen.findByText("侧聊从空白开始");
+    fireEvent.click(screen.getByRole("button", { name: "关闭侧聊" }));
+    expect(useSidePanel.getState().tabs).toEqual(["side:side-2"]);
+    expect(useSidePanel.getState().chatTabs.map((t) => t.sessionId)).toEqual(["side-2"]);
   });
 
   it("侧聊回合结束事件触发补拉最新时间线", async () => {

@@ -19,6 +19,7 @@ import {
   ListTodo,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Paperclip,
   PanelRight,
   Pencil,
@@ -99,6 +100,7 @@ import {
   type SlashSpec,
 } from "./slashCommands";
 import { useChat } from "./store";
+import { ComposerSideChatPanel } from "./ComposerSideChatPanel";
 import { SubagentPanel } from "./SubagentPanel";
 import { TurnNavigator } from "./TurnNavigator";
 import { KNOWN_APPROVALS } from "./types";
@@ -122,7 +124,7 @@ import { QuestionCard } from "./QuestionCard";
 import { SettingsPage, type SettingsCategoryId } from "./SettingsPage";
 import { HookTrustPanel } from "./HookTrustPanel";
 import { SidePanel } from "./SidePanel";
-import { useSidePanel } from "./sidePanelStore";
+import { isSideChatTab, sideChatTabSession, useSidePanel } from "./sidePanelStore";
 import type {
   ApprovalPolicy,
   ApprovalRequest,
@@ -269,7 +271,12 @@ export default function App() {
   const [pluginCommands, setPluginCommands] = useState<SlashSpec[]>([]);
   const sideOpen = useSidePanel((s) => s.open),
     sideView = useSidePanel((s) => s.view),
-    chatSessionId = useSidePanel((s) => s.chatSessionId);
+    activeSideTab = useSidePanel((s) => s.activeTab),
+    // 激活中的侧聊标签对应的侧聊会话；激活其他标签时为 null。
+    activeChatSessionId =
+      activeSideTab !== null && isSideChatTab(activeSideTab)
+        ? sideChatTabSession(activeSideTab)
+        : null;
   const [activeIds, setActiveIds] = useState<Set<string>>(() => new Set());
   const [text, setText] = useState(""),
     [error, setError] = useState(""),
@@ -429,6 +436,7 @@ export default function App() {
   const [subagentOpen, setSubagentOpen] = useState(false),
     [todoOpen, setTodoOpen] = useState(false),
     [jobsOpen, setJobsOpen] = useState(false),
+    [sideChatOpen, setSideChatOpen] = useState(false),
     [goalPending, setGoalPending] = useState(false); // 目标模式：/goal 激活，下一条发送的消息展开为 GOAL_PROMPT 目标，发送或切换会话后退出
   // 新会话草稿态：点「新建聊天」不立即创建会话，composer 上方项目 chip 选定落点，发送首条消息时才真正 session_create。
   const [drafting, setDrafting] = useState(false),
@@ -902,10 +910,12 @@ export default function App() {
     [events],
   );
   // 抽屉的侧聊视图可见时，其审批在抽屉内处理，主窗口弹窗跳过；切走或关闭面板后回落主窗口，提示不丢。
-  const chatApprovalVisible = sideOpen && sideView === "chat" && !!chatSessionId;
+  // 激活中的侧聊标签在面板内处理审批；非激活侧聊回落主窗口弹窗，提示不丢。
+  const chatApprovalVisible = sideOpen && sideView === "chat" && !!activeChatSessionId;
   const mainApproval =
-    approvals.find((approval) => !(chatApprovalVisible && approval.sessionId === chatSessionId)) ??
-    null;
+    approvals.find(
+      (approval) => !(chatApprovalVisible && approval.sessionId === activeChatSessionId),
+    ) ?? null;
   const pendingAskIds = useMemo(
     () => new Set(questions.map((question) => question.sessionId)),
     [questions],
@@ -959,6 +969,15 @@ export default function App() {
     [allSessions, sessionId],
   );
   const runningSubagentCount = subagentSessions.reduce(
+    (count, s) => count + (activeIds.has(s.id) || running[s.id] ? 1 : 0),
+    0,
+  );
+  // 侧聊列表图标数据：当前会话登记的侧聊会话（标题与更新时间随会话记录），运行中的排前由面板处理。
+  const sideChatSessions = useMemo(
+    () => subagentSessions.filter((s) => sideSessionIds.has(s.id)),
+    [subagentSessions, sideSessionIds],
+  );
+  const runningSideChatCount = sideChatSessions.reduce(
     (count, s) => count + (activeIds.has(s.id) || running[s.id] ? 1 : 0),
     0,
   );
@@ -2169,7 +2188,7 @@ export default function App() {
         return;
       setSessions((old) => (old.some((s) => s.id === sideInfo.id) ? old : [sideInfo, ...old]));
       setAllSessions((old) => upsertSession(old, sideInfo));
-      useSidePanel.getState().openChat(sideInfo.id, sessionId, firstText);
+      useSidePanel.getState().openChat(sideInfo.id, sessionId, sideInfo.title, firstText);
       setNotice(
         parentRunning
           ? `已创建侧聊「${sideInfo.title}」，已在右侧打开；主会话继续运行不受影响。`
@@ -2181,7 +2200,9 @@ export default function App() {
   }
   // 侧聊入口统一走抽屉；父会话取当前主会话（登记卡/子代理面板都在父会话内触发）。
   function openSideChat(childId: string, parentId: string) {
-    useSidePanel.getState().openChat(childId, parentId);
+    useSidePanel
+      .getState()
+      .openChat(childId, parentId, sessions.find((item) => item.id === childId)?.title);
   }
   // 轮尾分叉：以按钮所在回合的结束序号为边界复制会话为新会话，成功后切换过去；原会话保留在列表里。
   async function forkSession(sourceId: string, untilSeq: string) {
@@ -3285,6 +3306,39 @@ export default function App() {
                         }}
                         onCancel={(id) => void cancelSubagent(id)}
                         onClose={() => setSubagentOpen(false)}
+                      />
+                    )}
+                  </div>
+                )}
+                {sessionId && sideChatSessions.length > 0 && (
+                  <div className="composer-side-chat-wrap">
+                    <button
+                      type="button"
+                      className="composer-side-chat"
+                      aria-label="侧聊列表"
+                      title="侧聊列表：当前会话的全部侧聊"
+                      aria-haspopup="dialog"
+                      aria-controls="side-chat-popover"
+                      aria-expanded={sideChatOpen}
+                      onClick={() => setSideChatOpen((v) => !v)}
+                    >
+                      <MessagesSquare size={17} />
+                      {runningSideChatCount > 0 && (
+                        <span className="subagent-count">
+                          {runningSideChatCount > 9 ? "9+" : runningSideChatCount}
+                        </span>
+                      )}
+                    </button>
+                    {sideChatOpen && (
+                      <ComposerSideChatPanel
+                        sessions={sideChatSessions}
+                        activeIds={activeIds}
+                        onOpen={(s) => {
+                          openSideChat(s.id, sessionId);
+                          setSideChatOpen(false);
+                        }}
+                        onStart={() => void startSideConversation()}
+                        onClose={() => setSideChatOpen(false)}
                       />
                     )}
                   </div>
