@@ -4401,8 +4401,8 @@ describe("侧聊派生", () => {
     expect(useSidePanel.getState()).toMatchObject({
       open: true,
       view: "chat",
-      chatSessionId: "side-1",
-      chatParentSessionId: "a",
+      activeTab: "side:side-1",
+      chatTabs: [{ sessionId: "side-1", parentSessionId: "a" }],
     });
     expect(await screen.findByRole("complementary", { name: "侧聊面板" })).toBeInTheDocument();
     expect(
@@ -4458,10 +4458,79 @@ describe("侧聊派生", () => {
     expect(useSidePanel.getState()).toMatchObject({
       open: true,
       view: "chat",
-      chatSessionId: "side-1",
-      chatParentSessionId: "a",
+      activeTab: "side:side-1",
+      chatTabs: [{ sessionId: "side-1", parentSessionId: "a" }],
     });
     expect(screen.getByText("内容 a")).toBeVisible();
+  });
+  it("连续派生两个侧聊各占一个标签，输入框下方侧聊图标可打开对应侧聊", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    let forkCount = 0;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "session_fork") {
+        forkCount += 1;
+        return {
+          id: `side-${forkCount}`,
+          workspaceId: "w",
+          title: forkCount === 1 ? "会话 A · 侧聊" : "会话 A · 侧聊 2",
+          parentId: "a",
+          createdAt: "",
+          updatedAt: "",
+        };
+      }
+      // 父会话时间线按已派生数量返回侧聊登记事件（真实后端在 fork 时落 subagent.created）。
+      if (name === "session_timeline" && args.sessionId === "a")
+        return timeline("a", [
+          event("e-a", "a", "1", "内容 a"),
+          ...Array.from({ length: forkCount }, (_, i) => ({
+            id: `side-card-${i + 1}`,
+            sessionId: "a",
+            seq: String(i + 2),
+            kind: "subagent.created",
+            data: { sessionId: `side-${i + 1}`, source: "side" },
+            createdAt: "",
+          })),
+        ]);
+      return original(name, args);
+    });
+    await renderOpenA();
+    // 派生前当前会话没有侧聊，输入框下方不显示侧聊列表图标。
+    expect(screen.queryByRole("button", { name: "侧聊列表" })).not.toBeInTheDocument();
+    const input = screen.getByLabelText("消息");
+    for (const round of [1, 2]) {
+      fireEvent.change(input, { target: { value: "/side" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() =>
+        expect(useSidePanel.getState().tabs).toEqual(
+          round === 1 ? ["side:side-1"] : ["side:side-1", "side:side-2"],
+        ),
+      );
+      // 真实后端在派生时向父会话广播登记事件（subagent.created）；测试手动投递。
+      await emitTauriEvent("session-steering-event", {
+        id: `side-card-${round}`,
+        sessionId: "a",
+        seq: String(round + 1),
+        kind: "subagent.created",
+        data: { sessionId: `side-${round}`, source: "side" },
+        createdAt: "",
+      });
+    }
+    // 每个侧聊独立一个标签：后派生的激活，登记两个侧聊互不替换。
+    expect(useSidePanel.getState().activeTab).toBe("side:side-2");
+    expect(useSidePanel.getState().chatTabs.map((t) => t.sessionId)).toEqual(["side-1", "side-2"]);
+    // 侧聊图标出现（登记事件随时间线重拉到达），弹出面板列出全部侧聊；点击行激活对应侧聊标签并收起面板。
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "侧聊列表" })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "侧聊列表" }));
+    const list = screen.getByRole("region", { name: "侧聊列表" });
+    expect(list.textContent).toContain("会话 A · 侧聊");
+    expect(list.textContent).toContain("会话 A · 侧聊 2");
+    const rows = within(list).getAllByRole("button", { name: /会话 A · 侧聊/ });
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[0]);
+    expect(screen.queryByRole("region", { name: "侧聊列表" })).not.toBeInTheDocument();
+    expect(useSidePanel.getState().activeTab?.startsWith("side:")).toBe(true);
   });
   it("回合运行中执行 /side 立即派生侧聊，不等待回合结束", async () => {
     mocks.send.mockReturnValue(new Promise(() => {}));
@@ -6410,7 +6479,7 @@ describe("会话存档", () => {
         name: "永久删除",
       }),
     );
-    await waitFor(() => expect(useSidePanel.getState().chatSessionId).toBeNull());
+    await waitFor(() => expect(useSidePanel.getState().chatTabs).toEqual([]));
     expect(useSidePanel.getState().chatDrafts.child).toBeUndefined();
   });
   it("取消删除不调用后端，删除失败时保留会话", async () => {

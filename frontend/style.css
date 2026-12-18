@@ -2059,6 +2059,64 @@ h1 {
 .subagent-panel .empty-small {
   padding: 4px 10px 8px;
 }
+/* 侧聊列表入口：子代理右侧的消息图标，当前会话有侧聊时显示；浮层卡片同 subagent-panel 形态，
+   底部附「新建侧聊」入口，复用主流程派生。 */
+.composer-side-chat-wrap {
+  position: relative;
+}
+.composer-side-chat {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.composer-side-chat:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.composer-side-chat[aria-expanded="true"] {
+  background: var(--surface);
+  color: var(--accent);
+}
+.composer-side-chat .subagent-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--panel);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+}
+.side-chat-panel-actions {
+  padding: 4px 9px 6px;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+.side-chat-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  border-radius: 8px;
+}
+.side-chat-new:hover {
+  background: var(--surface);
+}
 /* 后台任务入口：子代理左侧的终端图标，运行中数量复用 subagent-count 徽标样式；浮层卡片同 subagent-panel。 */
 .composer-jobs-wrap {
   position: relative;

@@ -231,7 +231,7 @@ export function SideChatView({
           className="icon-soft"
           aria-label="关闭侧聊"
           title="关闭侧聊（会话保留，可从登记卡重新打开）"
-          onClick={closeChat}
+          onClick={() => closeChat(sessionId)}
         >
           <X size={14} />
         </button>
