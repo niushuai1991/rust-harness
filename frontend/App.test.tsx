@@ -5254,6 +5254,105 @@ describe("会话列表视图", () => {
     fireEvent.mouseLeave(row);
     await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
   });
+  it("当前会话收到 turn.start 后「最近」列表自动上浮到「今天」分组", async () => {
+    localStorage.clear();
+    const now = new Date();
+    const dayAgo = new Date(now.getTime() - 86400000).toISOString();
+    const threeDaysAgo = new Date(now.getTime() - 3 * 86400000).toISOString();
+    const original = mocks.command.getMockImplementation()!;
+    // 后端按 updated_at 倒序返回：昨天的 B 在前，3 天前的 A 在后。
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "session_list")
+        return [
+          {
+            id: "b",
+            workspaceId: "w",
+            title: "会话 B",
+            createdAt: "",
+            updatedAt: dayAgo,
+            parentId: null,
+          },
+          {
+            id: "a",
+            workspaceId: "w",
+            title: "会话 A",
+            createdAt: "",
+            updatedAt: threeDaysAgo,
+            parentId: null,
+          },
+        ];
+      if (name === "session_get")
+        return {
+          id: "a",
+          workspaceId: "w",
+          title: "会话 A",
+          createdAt: "",
+          updatedAt: now.toISOString(),
+          parentId: null,
+        };
+      return original(name, args);
+    });
+    await renderOpenA();
+    const sessionList = screen.getByRole("navigation", { name: "会话列表" });
+    const layout = () =>
+      [...sessionList.children].map((el) =>
+        el.classList.contains("group-head")
+          ? `#${el.textContent}`
+          : `@${el.querySelector(".session-title")?.textContent}`,
+      );
+    expect(layout()).toEqual(["#今天", "#昨天", "@会话 B", "#近 7 天", "@会话 A"]);
+    // 在会话 A 触发新一轮对话：后端更新 updated_at 并广播 turn.start。
+    await emitTauriEvent("session-steering-event", {
+      id: "t1",
+      sessionId: "a",
+      seq: "2",
+      kind: "turn.start",
+      data: {},
+      createdAt: "",
+    });
+    await waitFor(() => expect(layout()).toEqual(["#今天", "@会话 A", "#昨天", "@会话 B"]));
+  });
+  it("子代理会话的 turn.start 不触发侧栏刷新请求", async () => {
+    localStorage.clear();
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "session_list")
+        return [
+          {
+            id: "a",
+            workspaceId: "w",
+            title: "会话 A",
+            createdAt: "",
+            updatedAt: new Date().toISOString(),
+            parentId: null,
+          },
+          {
+            id: "sub",
+            workspaceId: "w",
+            title: "子代理",
+            createdAt: "",
+            updatedAt: new Date().toISOString(),
+            parentId: "a",
+          },
+        ];
+      return original(name, args);
+    });
+    await renderOpenA();
+    await emitTauriEvent("session-steering-event", {
+      id: "t2",
+      sessionId: "sub",
+      seq: "2",
+      kind: "turn.start",
+      data: {},
+      createdAt: "",
+    });
+    await act(async () => {});
+    expect(
+      mocks.command.mock.calls.some(
+        ([name, args]) => name === "session_get" && (args as any).sessionId === "sub",
+      ),
+    ).toBe(false);
+  });
   it("项目组可置顶并调用 workspace_set_pinned，搜索按标题过滤", async () => {
     localStorage.clear();
     installSessionMocks();
