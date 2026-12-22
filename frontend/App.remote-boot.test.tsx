@@ -175,3 +175,81 @@ describe("手机远程：启动数据加载", () => {
     expect(screen.getByLabelText("会话回合导航")).toBeInTheDocument();
   });
 });
+
+describe("手机远程：侧栏随回合刷新", () => {
+  it("远程事件流收到 turn.start 后拉取会话，「最近」列表自动上浮", async () => {
+    const { act, fireEvent } = await import("@testing-library/react");
+    const now = new Date();
+    const dayAgo = new Date(now.getTime() - 86400000).toISOString();
+    const threeDaysAgo = new Date(now.getTime() - 3 * 86400000).toISOString();
+    // 后端按 updated_at 倒序返回：昨天的乙在前，3 天前的甲在后。
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "workspace_list") return [workspace];
+      if (name === "model_list") return [model];
+      if (name === "provider_list") return [provider];
+      if (name === "default_selection_get") return null;
+      if (name === "approval_mode_get") return "ask";
+      if (name === "session_list")
+        return [
+          {
+            id: "s2",
+            workspaceId: "w1",
+            title: "会话 乙",
+            createdAt: "",
+            updatedAt: dayAgo,
+            parentId: null,
+          },
+          {
+            id: "s1",
+            workspaceId: "w1",
+            title: "会话 甲",
+            createdAt: "",
+            updatedAt: threeDaysAgo,
+            parentId: null,
+          },
+        ];
+      if (name === "session_get")
+        return {
+          id: "s1",
+          workspaceId: "w1",
+          title: "会话 甲",
+          createdAt: "",
+          updatedAt: now.toISOString(),
+          parentId: null,
+        };
+      if (name === "session_timeline") return timelineSnapshot;
+      if (name === "approval_list") return [];
+      if (name === "question_list") return [];
+      if (name === "session_active_list") return [];
+      if (name === "chatgpt_account_status") return null;
+      return [];
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /会话 甲/ }));
+    await screen.findByText("帮我看下登录状态");
+    const sessionList = screen.getByRole("navigation", { name: "会话列表" });
+    const layout = () =>
+      [...sessionList.children].map((el) =>
+        el.classList.contains("group-head")
+          ? `#${el.textContent}`
+          : `@${el.querySelector(".session-title")?.textContent}`,
+      );
+    expect(layout()).toEqual(["#今天", "#昨天", "@会话 乙", "#近 7 天", "@会话 甲"]);
+    // 桌面桥接转发远程事件流：甲触发新一轮对话（durable turn.start）。
+    await act(async () => {
+      for (const cb of [...mocks.remoteEventSubs])
+        cb({
+          type: "durable",
+          event: {
+            id: "t1",
+            sessionId: "s1",
+            seq: "3",
+            kind: "turn.start",
+            data: {},
+            createdAt: "",
+          },
+        });
+    });
+    await waitFor(() => expect(layout()).toEqual(["#今天", "@会话 甲", "#昨天", "@会话 乙"]));
+  });
+});

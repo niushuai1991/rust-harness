@@ -715,6 +715,8 @@ export default function App() {
       useChat.getState().receive({ type: "durable", event: event.payload });
       if (event.payload.kind === "turn.end" && activeSessionId.current === event.payload.sessionId)
         void loadLatestTimeline(event.payload.sessionId);
+      if (event.payload.kind === "turn.start")
+        refreshSessionOrderOnTurnStart(event.payload.sessionId);
     })
       .then((un) => {
         if (disposed) un();
@@ -753,6 +755,7 @@ export default function App() {
       if (event.type !== "durable") return;
       if (event.event.kind === "turn.end" && activeSessionId.current === event.event.sessionId)
         void loadLatestTimeline(event.event.sessionId);
+      if (event.event.kind === "turn.start") refreshSessionOrderOnTurnStart(event.event.sessionId);
       if (event.event.kind === "automation.triggered")
         void command<SessionInfo>("session_get", { sessionId: event.event.sessionId })
           .then((s) => {
@@ -1101,6 +1104,9 @@ export default function App() {
   const bootstrappedWorkspace = useRef<string | null>(null);
   const lastRunWorkspaceId = useRef<string | null>(null); // workspace effect 实际执行过的最近工作区（null=从未执行）
   activeWorkspaceId.current = workspaceId;
+  // 侧栏「最近 / 项目」数据源的最新快照：事件监听回调（空依赖 effect 闭包过期）读取用。
+  const allSessionsRef = useRef<SessionInfo[]>([]);
+  allSessionsRef.current = allSessions;
   async function attempt<T>(action: () => Promise<T>): Promise<T | undefined> {
     setError("");
     try {
@@ -1437,6 +1443,29 @@ export default function App() {
           ? upsertByUpdatedAt(old)
           : old,
     );
+  }
+  // 新一轮对话触发（turn.start）：后端在回合开始时已更新会话 updated_at，拉取后合入全量列表，
+  // 让「最近 / 项目」视图即时上浮并刷新时间分组，不必等切换工作区重拉才看到新顺序。
+  // 子代理/侧聊会话（parentId 非空）不进侧栏列表，跳过请求避免高频子代理回合刷请求；
+  // 标题沿用前端当前值——标题更新由标题生成与重命名流程负责，回合开始不覆盖显示。
+  function refreshSessionOrderOnTurnStart(id: string) {
+    const known = allSessionsRef.current.find((item) => item.id === id);
+    if (deletedSessionIds.current.has(id) || known?.parentId) return;
+    void command<SessionInfo>("session_get", { sessionId: id })
+      .then((s) => {
+        setAllSessions((old) => {
+          // 请求在途期间会话可能被删除：迟到的读取不得恢复已删除会话。
+          if (deletedSessionIds.current.has(s.id)) return old;
+          const existing = old.find((item) => item.id === s.id);
+          if (existing?.parentId) return old;
+          return upsertSession(old, {
+            ...s,
+            parentId: existing?.parentId ?? null,
+            title: existing?.title ?? s.title,
+          });
+        });
+      })
+      .catch(() => {});
   }
   function showSessionContextMenu(event: ReactMouseEvent<HTMLButtonElement>, item: SessionInfo) {
     event.preventDefault();
