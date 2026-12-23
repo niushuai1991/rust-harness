@@ -685,14 +685,19 @@ describe("计划提交审批", () => {
                 {
                   id: "plan-q",
                   sessionId: "a",
-                  question: "是否批准以下计划并退出只读模式？\n\n第一步：检查",
+                  question: "是否批准以下计划并退出只读模式？",
+                  detail: "# 修复登录页\n\n- 先写失败测试\n- 再补实现",
                   options: [{ label: "批准" }, { label: "拒绝" }],
                 },
               ]
             : original(name, args),
       );
       await renderOpenA();
-      await screen.findByText(/第一步：检查/);
+      await screen.findByText(/先写失败测试/);
+      // 正文以 Markdown 渲染：标题成 h1，引导句保持纯文本标题。
+      const detail = document.querySelector(".ask-detail");
+      expect(detail?.querySelector("h1")?.textContent).toBe("修复登录页");
+      expect(detail?.querySelectorAll("ul li").length).toBe(2);
       await screen.findByRole("button", { name: "计划模式" });
       fireEvent.click(screen.getByLabelText(`选项 ${decision}`));
       fireEvent.click(screen.getByRole("button", { name: "提交答复" }));
@@ -1615,6 +1620,7 @@ describe("Agent 提问", () => {
                 id: "q-1",
                 sessionId: "a",
                 question: "先改哪个文件？",
+                detail: "# 计划正文",
                 options: [{ label: "session.rs" }],
               },
               createdAt: "",
@@ -1643,6 +1649,8 @@ describe("Agent 提问", () => {
     await screen.findByText("先改哪个文件？");
     fireEvent.click(screen.getByText("本轮已完成"));
     expect(screen.getByText("session.rs")).toBeVisible();
+    // 回放卡的 Markdown 正文（detail）同样渲染。
+    expect(screen.getByText("计划正文")).toBeVisible();
     expect(screen.getByText(/答复：session\.rs/)).toBeVisible();
   });
   it("时间线回放显示未获得答复的自动结算", async () => {

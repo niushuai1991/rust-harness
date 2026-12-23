@@ -302,6 +302,11 @@ pub struct AskRequest {
     pub id: String,
     pub session_id: String,
     pub question: String,
+    /// 可选 Markdown 正文（计划审批时为计划全文）：`question` 保持简短引导句，
+    /// 正文拆到 `detail` 由宿主按 Markdown 渲染；普通提问缺省，展示行为不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub detail: Option<String>,
     /// 候选项；为空表示纯自由文本提问。有候选项时仍允许自由输入。
     #[serde(default)]
     pub options: Vec<AskOption>,
@@ -2004,6 +2009,7 @@ mod ask_request_tests {
             id: "q1".into(),
             session_id: "s1".into(),
             question: "先改哪个文件？".into(),
+            detail: None,
             options: vec![AskOption {
                 label: "session.rs".into(),
                 description: Some("会话存储层".into()),
@@ -2015,6 +2021,32 @@ mod ask_request_tests {
         assert!(json.contains("\"description\":\"会话存储层\""));
         let back: AskRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(back, request);
+    }
+
+    /// detail 为可选 Markdown 正文：携带时以 camelCase 序列化并往返保留；
+    /// 缺省 None 不产生键，旧 JSON（无 detail）读入为 None。
+    #[test]
+    fn ask_request_detail_roundtrips_and_omits_when_none() {
+        let request = AskRequest {
+            id: "q1".into(),
+            session_id: "s1".into(),
+            question: "是否批准以下计划并退出只读模式？".into(),
+            detail: Some("# 计划".into()),
+            options: vec![],
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        assert!(json.contains("\"detail\":\"# 计划\""));
+        let back: AskRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, request);
+
+        let legacy: AskRequest =
+            serde_json::from_str(r#"{"id":"q1","sessionId":"s1","question":"继续吗？"}"#).unwrap();
+        assert_eq!(legacy.detail, None);
+        assert!(
+            !serde_json::to_string(&legacy)
+                .unwrap()
+                .contains("\"detail\"")
+        );
     }
 
     /// 纯自由文本提问允许省略 options；旧存储缺省为空集合。

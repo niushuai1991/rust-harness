@@ -1152,6 +1152,11 @@ export function EventCard({
         <div className="prose">
           <Markdown content={printable(data.question)} />
         </div>
+        {typeof data.detail === "string" && data.detail && (
+          <div className="prose">
+            <Markdown content={data.detail} />
+          </div>
+        )}
         {options.length > 0 && (
           <ul className="ask-options">
             {options.map((option, index) => (

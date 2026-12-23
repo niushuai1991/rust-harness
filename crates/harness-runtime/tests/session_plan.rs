@@ -151,6 +151,73 @@ async fn unattended_plan_exit_is_rejected_even_with_auto_approval() {
 }
 
 #[tokio::test]
+async fn plan_exit_splits_lead_question_and_markdown_detail() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let runtime = Runtime::open(temp.path().join("data")).await.unwrap();
+    let workspace = runtime
+        .workspaces
+        .create(&source, None, ExecutionMode::Replica)
+        .unwrap();
+    let session = runtime
+        .store
+        .create_session(&workspace.id, "plan")
+        .await
+        .unwrap();
+    runtime.set_approval_policy(&session.id, Some(ApprovalPolicy::Auto));
+    runtime.session_plan_set(&session.id, true).await.unwrap();
+    let plan = "# 修复登录页\n\n- 先写失败测试\n- 再补实现";
+    let answer = ModelAnswer {
+        calls: vec![ToolCall {
+            id: "exit".into(),
+            name: "plan_exit".into(),
+            arguments: json!({"content": plan}),
+            unparsed_arguments: None,
+        }],
+        usage: json!({"prompt_tokens":0,"completion_tokens":0}),
+        ..Default::default()
+    };
+    let task = tokio::spawn(runtime.clone().run_session(
+        session.id.clone(),
+        "plan".into(),
+        Arc::new(Provider(Mutex::new(Some(answer)))),
+    ));
+    let request = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(request) = runtime.questions.list().into_iter().next() {
+                break request;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // 引导句与 Markdown 正文拆分：浮层标题只显示短句，计划全文走 detail。
+    assert_eq!(request.question, "是否批准以下计划并退出只读模式？");
+    assert_eq!(request.detail.as_deref(), Some(plan));
+    runtime
+        .questions
+        .resolve(
+            &request.id,
+            AskAnswer {
+                text: "批准".into(),
+                source: AskSource::Selected,
+            },
+        )
+        .unwrap();
+    task.await.unwrap().unwrap();
+    assert!(!runtime.session_plan_get(&session.id).await.unwrap());
+    let events = runtime.store.events(&session.id, 0).await.unwrap();
+    let ask = events
+        .iter()
+        .find(|event| event.kind == "ask.request")
+        .expect("应记录 ask.request");
+    assert_eq!(ask.data["question"], "是否批准以下计划并退出只读模式？");
+    assert_eq!(ask.data["detail"], plan);
+}
+
+#[tokio::test]
 async fn plan_exit_requires_explicit_selected_approval_and_rejects_switch_while_busy() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");

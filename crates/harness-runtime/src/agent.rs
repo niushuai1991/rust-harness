@@ -4475,6 +4475,7 @@ impl Runtime {
             id: new_id(),
             session_id: session.into(),
             question: a["question"].as_str().unwrap_or_default().into(),
+            detail: a["detail"].as_str().map(Into::into),
             options: a["options"]
                 .as_array()
                 .map(|items| {
@@ -4960,8 +4961,10 @@ impl Runtime {
                 if !self.session_plan_get(&session).await? {
                     return Err(AppError::new("PLAN_MODE_INACTIVE", "当前不在计划模式"));
                 }
+                // 引导句与计划正文拆分：正文以 Markdown 在宿主端渲染（浮层/回放卡/CLI）。
                 let question = json!({
-                    "question": format!("是否批准以下计划并退出只读模式？\n\n{}", arg(a, "content")?),
+                    "question": "是否批准以下计划并退出只读模式？",
+                    "detail": arg(a, "content")?,
                     "options": [{"label":"批准"},{"label":"拒绝"}]
                 });
                 let (request, answer) = self

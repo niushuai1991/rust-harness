@@ -613,6 +613,7 @@ mod tests {
             id: "q1".into(),
             session_id: "s1".into(),
             question: "先改哪个文件？".into(),
+            detail: None,
             options: options
                 .iter()
                 .map(|(label, description)| AskOption {
