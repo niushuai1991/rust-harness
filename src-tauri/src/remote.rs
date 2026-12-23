@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use harness_contracts::{AppError, AppResult, LiveEvent};
@@ -318,19 +318,61 @@ struct DesktopHost {
     manager: Arc<RemoteManager>,
     config_rx: watch::Receiver<RemoteConfig>,
     status_tx: watch::Sender<BridgeState>,
+    /// 归档打包结果进程内缓存：首次连接打包一次，None 表示本端无内嵌资产。
+    dist_cache: OnceLock<Option<Vec<u8>>>,
 }
 
-/// 构建期嵌入的 dist 归档（`build.rs` 打包仓库根 `dist/` 到 OUT_DIR）。
+/// 运行时从 Tauri 内嵌资产采集 dist 字节并打包（握手后推送中转托管手机页面）。
 ///
-/// 空归档表示构建时未跑 `npm run build`（纯 cargo 构建），此时返回 None
-/// 跳过推送；归档字节内嵌进 exe，手机页面版本与桌面构建天然同源。
-fn embedded_dist_bundle() -> Option<harness_remote::DistBundle> {
-    const EMPTY: &[u8] = b"";
-    let bytes: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dist-bundle.tar.gz"));
-    (bytes.len() > EMPTY.len()).then(|| harness_remote::DistBundle {
-        version: env!("CARGO_PKG_VERSION").into(),
-        bytes: bytes.to_vec(),
-    })
+/// Tauri 本身已把 `frontendDist` 编译期内嵌进 exe，这里不再二次嵌入归档：
+/// 经 `AssetResolver::iter()` 枚举内嵌表并以 brotli 解出**编译期固化的确定性
+/// 字节**（与 WebView 服务同源）。刻意不走 `get()`——该路径面向 WebView 服务，
+/// 会给 HTML 注入每次随机的 CSP nonce，字节不稳定会破坏归档哈希去重。
+/// dev/test 构建（devUrl 模式）无内嵌资产表，返回 None 跳过推送，由中转兜底。
+fn dist_archive_from_assets(app: &AppHandle) -> Option<Vec<u8>> {
+    // 迭代器借用内嵌资产表，解析器须先绑定局部变量保活
+    let resolver = app.asset_resolver();
+    let entries = resolver.iter().filter_map(|(key, stored)| {
+        brotli_decompress(&stored).map(|bytes| (key.to_string(), bytes))
+    });
+    pack_dist_archive(entries)
+}
+
+/// brotli 解压（Tauri 内嵌资产的存储格式）；损坏数据返回 None 并跳过该条目。
+fn brotli_decompress(stored: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(stored.len() * 4);
+    brotli::BrotliDecompress(&mut &stored[..], &mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// 把 dist 条目打包成 tar.gz；空清单或缺 `index.html` 返回 None（跳过推送）。
+///
+/// 条目名归一化为相对路径（剥掉资产键的前导 `/`；中转解包拒绝绝对路径），
+/// 按名字排序，GNU 头 mtime 固定 0、mode 0644；同内容打包产出相同字节，
+/// 归档 SHA-256 因此跨平台跨机器稳定（中转据此跳过重复解包）。
+fn pack_dist_archive(entries: impl IntoIterator<Item = (String, Vec<u8>)>) -> Option<Vec<u8>> {
+    let mut entries: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .map(|(name, bytes)| (name.strip_prefix('/').unwrap_or(&name).to_string(), bytes))
+        .collect();
+    if !entries.iter().any(|(name, _)| name == "index.html") {
+        return None;
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut builder = tar::Builder::new(gz);
+    for (name, bytes) in &entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, bytes.as_slice())
+            .expect("append dist entry");
+    }
+    let gz = builder.into_inner().expect("finish dist tar");
+    Some(gz.finish().expect("finish dist gzip"))
 }
 
 #[async_trait::async_trait]
@@ -414,7 +456,14 @@ impl RemoteHost for DesktopHost {
     }
 
     fn dist_bundle(&self) -> Option<harness_remote::DistBundle> {
-        embedded_dist_bundle()
+        let bytes = self
+            .dist_cache
+            .get_or_init(|| dist_archive_from_assets(&self.app))
+            .clone()?;
+        Some(harness_remote::DistBundle {
+            version: env!("CARGO_PKG_VERSION").into(),
+            bytes,
+        })
     }
 }
 
@@ -458,6 +507,7 @@ pub fn install(app: &AppHandle, runtime: Arc<Runtime>) -> tauri::Result<()> {
         manager: manager.clone(),
         config_rx,
         status_tx,
+        dist_cache: OnceLock::new(),
     });
     // setup 回调在主线程同步上下文执行，桥接任务须经 tauri 运行时启动，
     // 否则 spawn 因无 tokio 运行时上下文失败（曾致启动即闪退）。
@@ -664,30 +714,104 @@ mod remote_audit_tests {
         assert_eq!(record.code.as_deref(), Some("DIST_PUSH"));
     }
 
-    // 构建期归档：跑过 npm run build 的环境下应产出有效 gzip，且解包含 index.html。
-    #[test]
-    fn embedded_dist_bundle_is_valid_gzip_archive() {
-        let Some(bundle) = embedded_dist_bundle() else {
-            // 纯 cargo 构建未跑前端构建：空归档返回 None 属合法状态。
-            return;
-        };
-        assert_eq!(&bundle.bytes[..2], &[0x1f, 0x8b], "归档应为 gzip 格式");
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bundle.bytes[..]));
-        let names: Vec<String> = archive
+    // ===== 运行时打包测试 =====
+    // pack_dist_archive 的输入是原始字节（brotli 解压在上游采集函数）；
+    // 这里覆盖条目名归一化、tar 头固定字段与归档字节确定性，
+    // brotli 往返单独验证（Tauri 内嵌资产以 brotli 压缩字节存储）。
+
+    fn brotli_compress(bytes: &[u8]) -> Vec<u8> {
+        let params = brotli::enc::BrotliEncoderParams::default();
+        let mut out = Vec::new();
+        brotli::BrotliCompress(&mut &bytes[..], &mut out, &params).expect("brotli compress");
+        out
+    }
+
+    fn unpack_archive(bytes: &[u8]) -> Vec<(String, u64, u32, Vec<u8>)> {
+        use std::io::Read as _;
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+        archive
             .entries()
             .expect("read archive")
             .map(|entry| {
-                entry
-                    .expect("archive entry")
+                let mut entry = entry.expect("archive entry");
+                let name = entry
                     .path()
                     .expect("entry path")
                     .to_string_lossy()
-                    .replace('\\', "/")
+                    .replace('\\', "/");
+                let mtime = entry.header().mtime().expect("mtime");
+                let mode = entry.header().mode().expect("mode");
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data).expect("entry data");
+                (name, mtime, mode, data)
             })
-            .collect();
+            .collect()
+    }
+
+    // 条目名剥前导斜杠（中转解包拒绝绝对路径）、按名字排序、mtime/mode 固定。
+    #[test]
+    fn pack_strips_leading_slash_sorts_and_fixes_header() {
+        let entries = vec![
+            (
+                "/assets/index-BBrN.js".to_string(),
+                b"console.log(1)".to_vec(),
+            ),
+            ("/index.html".to_string(), b"<html></html>".to_vec()),
+        ];
+        let archive = pack_dist_archive(entries).expect("pack");
+        assert_eq!(&archive[..2], &[0x1f, 0x8b], "归档应为 gzip 格式");
+        let entries = unpack_archive(&archive);
+        let names: Vec<&str> = entries.iter().map(|entry| entry.0.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["assets/index-BBrN.js", "index.html"],
+            "条目应剥前导斜杠并按名字排序：{names:?}"
+        );
+        for (name, mtime, mode, data) in &entries {
+            assert_eq!(*mtime, 0, "mtime 应固定为 0：{name}");
+            assert_eq!(*mode, 0o644, "mode 应固定 0644：{name}");
+            assert!(!data.is_empty(), "条目内容不应为空：{name}");
+        }
+        assert_eq!(entries[1].3, b"<html></html>", "内容应与源字节一致");
+        assert_eq!(entries[0].3, b"console.log(1)", "内容应与源字节一致");
+    }
+
+    // Tauri 内嵌资产的存储格式是 brotli：解压须还原原始字节。
+    #[test]
+    fn brotli_decompress_restores_original_bytes() {
+        let original = b"<html><body>ok</body></html>".as_slice();
+        let restored = brotli_decompress(&brotli_compress(original)).expect("decompress");
+        assert_eq!(restored, original);
+    }
+
+    // 非 brotli 字节解压失败返回 None：采集函数据此跳过损坏条目。
+    #[test]
+    fn brotli_decompress_rejects_garbage() {
+        assert!(brotli_decompress(b"not-brotli").is_none());
+    }
+
+    // 同内容打包产出相同字节：归档 SHA-256 跨平台跨机器稳定，中转据此去重。
+    #[test]
+    fn pack_is_deterministic_for_same_content() {
+        let make = || {
+            vec![
+                ("/index.html".to_string(), b"<html>hi</html>".to_vec()),
+                ("/assets/a.js".to_string(), b"export {}".to_vec()),
+            ]
+        };
+        let first = pack_dist_archive(make()).expect("pack");
+        let second = pack_dist_archive(make()).expect("pack");
+        assert_eq!(first, second, "同内容打包应产出相同字节");
+    }
+
+    // 空清单与缺 index.html 都返回 None（跳过推送；中转要求归档含入口页）。
+    #[test]
+    fn pack_rejects_empty_and_missing_index_html() {
+        assert!(pack_dist_archive(Vec::new()).is_none(), "空清单应返回 None");
+        let no_index = vec![("/assets/a.js".to_string(), brotli_compress(b"export {}"))];
         assert!(
-            names.iter().any(|name| name == "index.html"),
-            "归档应包含 index.html：{names:?}"
+            pack_dist_archive(no_index).is_none(),
+            "缺 index.html 应返回 None"
         );
     }
 

@@ -1,8 +1,7 @@
-use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    bundle_dist();
+    println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
@@ -47,69 +46,6 @@ fn main() {
         None => println!(
             "cargo:warning=failed to embed a Common Controls v6 manifest into test binaries via windres"
         ),
-    }
-}
-
-// 把仓库根 dist/ 打包成 tar.gz 写入 OUT_DIR，供桌面桥接在握手后推送给中转
-// 服务缓存（手机页面托管，见 remote-mobile-control spec）。
-// dist 缺失（未跑 npm run build 的纯 cargo 构建）时输出空归档，运行时跳过推送。
-fn bundle_dist() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../dist");
-    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let dist = manifest.join("..").join("dist");
-    let target =
-        std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("dist-bundle.tar.gz");
-    if !dist.join("index.html").is_file() {
-        std::fs::write(&target, b"").expect("write empty dist bundle");
-        return;
-    }
-    let file = std::fs::File::create(&target).expect("create dist bundle");
-    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-    let mut builder = tar::Builder::new(encoder);
-    add_tree(&mut builder, &dist, "");
-    builder
-        .into_inner()
-        .expect("finish dist bundle tar")
-        .finish()
-        .expect("finish dist bundle gzip");
-}
-
-/// 递归打包目录；归档内路径以 `/` 分隔、相对根目录，mtime 固定为 0
-/// 保证同内容构建产出相同哈希（中转据此跳过重复推送）。
-fn add_tree(
-    builder: &mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>,
-    dir: &Path,
-    prefix: &str,
-) {
-    for entry in std::fs::read_dir(dir).expect("read dist dir") {
-        let entry = entry.expect("read dist entry");
-        let path = entry.path();
-        let name = if prefix.is_empty() {
-            entry.file_name().to_string_lossy().replace('\\', "/")
-        } else {
-            format!(
-                "{prefix}/{}",
-                entry.file_name().to_string_lossy().replace('\\', "/")
-            )
-        };
-        if path.is_dir() {
-            add_tree(builder, &path, &name);
-        } else {
-            let metadata = entry.metadata().expect("read dist file metadata");
-            let mut header = tar::Header::new_gnu();
-            header.set_size(metadata.len());
-            header.set_mode(0o644);
-            header.set_mtime(0);
-            header.set_cksum();
-            builder
-                .append_data(
-                    &mut header,
-                    &name,
-                    std::fs::File::open(&path).expect("open dist file"),
-                )
-                .expect("append dist file");
-        }
     }
 }
 

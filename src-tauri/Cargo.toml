@@ -14,8 +14,6 @@ signed-updates = ["dep:tauri-plugin-updater"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-flate2 = { workspace = true }
-tar = { workspace = true }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
@@ -36,6 +34,11 @@ harness-orchestration.workspace = true
 harness-browser.workspace = true
 harness-remote.workspace = true
 harness-remote-protocol.workspace = true
+# dist 归档运行时打包：brotli 解 Tauri 内嵌资产存储字节（与 tauri-utils 同主版本，
+# 复用同一编译单元），flate2/tar 打包 tar.gz
+brotli = "9"
+flate2 = { workspace = true }
+tar = { workspace = true }
 tokio.workspace = true
 tokio-util.workspace = true
 futures.workspace = true
@@ -50,8 +53,6 @@ specta-typescript = "0.0.12"
 # mock_app：锁定可视浏览器装配（bridge 必须注册进应用状态，否则面板事件链路静默失效）
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
-flate2 = { workspace = true }
-tar = { workspace = true }
 
 # 版本与 Cargo.lock 中 wry 所用一致，避免引入重复编译单元
 [target."cfg(windows)".dependencies]
