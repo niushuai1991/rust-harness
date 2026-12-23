@@ -31,7 +31,7 @@ async fn connection(state: AppState, socket: WebSocket) {
             Ok(None) => return,
             Err(_) => return,
         };
-    let (role, token, pair) = hello;
+    let (role, token, pair, dist_hash) = hello;
     // 2) 绑定房间：手机优先用 token 重连，其次扫码配对。
     let (tx, mut rx) = mpsc::channel::<String>(256);
     let bind = match role {
@@ -49,6 +49,7 @@ async fn connection(state: AppState, socket: WebSocket) {
                 token: token.clone(),
                 paired: false,
                 pair_code: Some(pair_code),
+                dist_needed: dist_needed_for(&state.hub, &token, &dist_hash),
             };
             if sink
                 .send(Message::Text(write_frame(&ok).unwrap_or_default().into()))
@@ -64,6 +65,7 @@ async fn connection(state: AppState, socket: WebSocket) {
                 token: token.clone(),
                 paired,
                 pair_code: None,
+                dist_needed: dist_needed_for(&state.hub, &token, &dist_hash),
             };
             if sink
                 .send(Message::Text(write_frame(&ok).unwrap_or_default().into()))
@@ -87,6 +89,7 @@ async fn connection(state: AppState, socket: WebSocket) {
                 token: token.clone(),
                 paired: true,
                 pair_code: None,
+                dist_needed: None,
             };
             if sink
                 .send(Message::Text(write_frame(&ok).unwrap_or_default().into()))
@@ -172,7 +175,15 @@ async fn connection(state: AppState, socket: WebSocket) {
     );
 }
 
-type Hello = (Role, Option<String>, Option<String>);
+type Hello = (Role, Option<String>, Option<String>, Option<String>);
+
+/// 桌面端是否需要推送前端归档：缓存缺失或哈希不同；旧桌面（未带哈希）不返回该字段，
+/// 由桌面按缺省策略兜底。
+fn dist_needed_for(hub: &crate::hub::Hub, token: &str, reported: &Option<String>) -> Option<bool> {
+    reported
+        .as_ref()
+        .map(|hash| hub.dist_hash(token).as_deref() != Some(hash.as_str()))
+}
 
 /// 读握手帧；返回 None 表示连接在 hello 之前关闭或帧不合法。
 async fn read_hello(
@@ -184,8 +195,12 @@ async fn read_hello(
         match message.ok()? {
             Message::Text(text) => match parse_frame(&text) {
                 Ok(Frame::Hello {
-                    role, token, pair, ..
-                }) => return Some((role, token, pair)),
+                    role,
+                    token,
+                    pair,
+                    dist_hash,
+                    ..
+                }) => return Some((role, token, pair, dist_hash)),
                 Ok(Frame::Ping) => {
                     sink.send(Message::Text(
                         write_frame(&Frame::Pong).unwrap_or_default().into(),
@@ -209,6 +224,22 @@ async fn handle_inbound(state: &AppState, room_token: &str, is_device: bool, tex
     match parse_frame(text) {
         Ok(Frame::Data { payload }) => {
             state.hub.forward(room_token, is_device, &payload);
+            true
+        }
+        Ok(Frame::DistPush {
+            version,
+            hash,
+            data,
+        }) => {
+            // 仅桌面可推送；手机侧的推送帧静默忽略。
+            if is_device {
+                let result = state.hub.store_dist(room_token, &version, &hash, &data);
+                let ack = Frame::DistAck {
+                    ok: result.is_ok(),
+                    message: result.err().unwrap_or_default(),
+                };
+                state.hub.send_frame_to(room_token, true, &ack);
+            }
             true
         }
         Ok(Frame::Ping) => true, // 心跳帧不透传；回复由心跳分支统一处理

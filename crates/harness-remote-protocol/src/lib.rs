@@ -62,6 +62,9 @@ pub enum Frame {
         pair: Option<String>,
         #[serde(default)]
         version: String,
+        /// 桌面前端归档哈希（hex SHA-256），供中转判断是否需要重推；手机不带。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dist_hash: Option<String>,
     },
     /// 绑定结果；`paired:false` 时 `pair_code` 是待扫码的配对码。
     HelloOk {
@@ -69,6 +72,9 @@ pub enum Frame {
         paired: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pair_code: Option<String>,
+        /// 中转告知桌面前端归档是否需要推送（缓存缺失或哈希不同）；缺省由桌面按需兜底。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dist_needed: Option<bool>,
     },
     Error {
         code: ErrorCode,
@@ -77,6 +83,19 @@ pub enum Frame {
     /// 房间内双向透传，`payload` 由两端自行解释，中转不解析。
     Data {
         payload: serde_json::Value,
+    },
+    /// 桌面向中转推送前端构建产物归档（tar.gz 的 base64）；仅桌面角色可发。
+    DistPush {
+        version: String,
+        /// 归档 SHA-256（hex）；与房间缓存一致时中转跳过解压直接确认。
+        hash: String,
+        data: String,
+    },
+    /// 中转对 `DistPush` 的处理结果。
+    DistAck {
+        ok: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
     },
     /// 对端（角色 `peer`）上线/下线信号，由中转生成发送给另一方。
     PeerState {
@@ -169,6 +188,7 @@ mod tests {
             token: Some("t1".into()),
             pair: None,
             version: "0.1.0".into(),
+            dist_hash: None,
         };
         let text = write_frame(&frame).unwrap();
         assert!(
@@ -230,6 +250,85 @@ mod tests {
             }
             other => panic!("expected data frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dist_push_roundtrip_keeps_base64_payload() {
+        let frame = Frame::DistPush {
+            version: "0.5.0".into(),
+            hash: "abc123".into(),
+            data: "aGVsbG8=".into(),
+        };
+        let text = write_frame(&frame).unwrap();
+        assert!(text.contains(r#""type":"dist-push""#), "{text}");
+        assert_eq!(parse_frame(&text).unwrap(), frame);
+    }
+
+    #[test]
+    fn dist_ack_roundtrip_with_default_message() {
+        let frame = Frame::DistAck {
+            ok: true,
+            message: String::new(),
+        };
+        let text = write_frame(&frame).unwrap();
+        assert_eq!(text, r#"{"type":"dist-ack","ok":true}"#);
+        assert_eq!(parse_frame(&text).unwrap(), frame);
+        let with_message = Frame::DistAck {
+            ok: false,
+            message: "bad archive".into(),
+        };
+        assert_eq!(
+            parse_frame(&write_frame(&with_message).unwrap()).unwrap(),
+            with_message
+        );
+    }
+
+    #[test]
+    fn hello_and_hello_ok_carry_dist_fields_when_present() {
+        let hello = Frame::Hello {
+            role: Role::Device,
+            name: "work-pc".into(),
+            token: Some("t1".into()),
+            pair: None,
+            version: "0.5.0".into(),
+            dist_hash: Some("abc123".into()),
+        };
+        let text = write_frame(&hello).unwrap();
+        assert!(text.contains(r#""dist_hash":"abc123""#), "{text}");
+        assert_eq!(parse_frame(&text).unwrap(), hello);
+        let ok = Frame::HelloOk {
+            token: "t1".into(),
+            paired: true,
+            pair_code: None,
+            dist_needed: Some(true),
+        };
+        let ok_text = write_frame(&ok).unwrap();
+        assert!(ok_text.contains(r#""dist_needed":true"#), "{ok_text}");
+        assert_eq!(parse_frame(&ok_text).unwrap(), ok);
+    }
+
+    #[test]
+    fn hello_without_dist_fields_stays_clean_on_the_wire() {
+        let hello = Frame::Hello {
+            role: Role::Phone,
+            name: "phone".into(),
+            token: Some("t1".into()),
+            pair: None,
+            version: "0.5.0".into(),
+            dist_hash: None,
+        };
+        let text = write_frame(&hello).unwrap();
+        assert!(
+            !text.contains("dist"),
+            "None 字段不应出现在线格式中：{text}"
+        );
+        let ok = Frame::HelloOk {
+            token: "t1".into(),
+            paired: false,
+            pair_code: None,
+            dist_needed: None,
+        };
+        assert!(!write_frame(&ok).unwrap().contains("dist"));
     }
 
     #[test]

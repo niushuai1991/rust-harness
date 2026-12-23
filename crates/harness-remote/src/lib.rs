@@ -26,6 +26,15 @@ pub struct RemoteConfig {
     pub cmd_whitelist: Vec<String>,
 }
 
+/// 桌面前端产物归档：宿主提供字节与版本，桥接负责哈希与编码推送中转缓存。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DistBundle {
+    /// 桌面端版本号（构建期注入）。
+    pub version: String,
+    /// 前端产物 tar.gz 归档字节。
+    pub bytes: Vec<u8>,
+}
+
 /// 远程审计条目：桥接产生的可追溯事件，由宿主决定落盘方式。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +70,8 @@ pub enum AuditKind {
     PhoneOffline,
     /// 中转侧房间拒绝（协议兜底；设备 token 重连已由房间按需重建覆盖）。
     RoomGone,
+    /// 前端产物归档推送失败（成功为常态不记，避免断线重连噪声刷屏）。
+    DistPush,
 }
 
 /// 桥接状态（设置页徽标与配对二维码消费）。
@@ -119,6 +130,11 @@ pub trait RemoteHost: Send + Sync + 'static {
     async fn audit(&self, entry: AuditEntry);
     /// 状态上报。
     fn report_state(&self, state: BridgeState);
+    /// 桌面前端产物归档（握手后推送中转缓存供手机页面托管）；
+    /// None 表示本端无归档（旧版宿主或未打包 dist），桥接跳过推送。
+    fn dist_bundle(&self) -> Option<DistBundle> {
+        None
+    }
 }
 
 /// 启动桥接任务；随进程常驻，配置由 watch 通道驱动。
@@ -146,6 +162,8 @@ enum Handshake {
         token: String,
         paired: bool,
         pair_code: Option<String>,
+        /// 中转告知是否需要推送前端归档；缺省（旧中转）按需要兜底。
+        dist_needed: Option<bool>,
     },
     /// 中转拒绝（配对失效、房间回收等）。
     Rejected {
@@ -266,12 +284,15 @@ async fn serve_once(
         }
     });
     let prior_token = token.clone();
+    // hello 上报归档哈希供中转判断是否需要重推（省去断线重连的重复传输）。
+    let dist_hash = host.dist_bundle().map(|bundle| dist_hash_of(&bundle.bytes));
     let hello = Frame::Hello {
         role: Role::Device,
         name: host.device_name(),
         token,
         pair: None,
         version: env!("CARGO_PKG_VERSION").into(),
+        dist_hash,
     };
     if tx
         .send(write_frame(&hello).unwrap_or_default())
@@ -290,6 +311,7 @@ async fn serve_once(
             token,
             paired,
             pair_code,
+            dist_needed,
         }) => {
             if token.is_empty() {
                 host.store_token(None).await;
@@ -322,6 +344,20 @@ async fn serve_once(
                     },
                 })
                 .await;
+            }
+            // 前端归档按需推送：仅在 hello-ok 显式告知 dist_needed:true 时推送。
+            // 旧中转不认识 dist-push 帧，会当作协议错误断开连接；缺省不推可避免
+            // 「推送 → 断连 → 重连 → 再推送」的死循环（新中转总会返回该字段）。
+            if dist_needed.unwrap_or(false)
+                && let Some(bundle) = host.dist_bundle()
+            {
+                let frame = dist_push_frame(&bundle);
+                if let Ok(text) = write_frame(&frame)
+                    && tx.send(text).await.is_err()
+                {
+                    writer.abort();
+                    return Exit::Disconnected;
+                }
             }
             token
         }
@@ -413,11 +449,13 @@ where
                 token,
                 paired,
                 pair_code,
+                dist_needed,
             }) => {
                 return Handshake::Bound {
                     token,
                     paired,
                     pair_code,
+                    dist_needed,
                 };
             }
             Ok(Frame::Error { code, message }) => {
@@ -532,6 +570,20 @@ async fn handle_frame(
                 return false;
             }
         }
+        Frame::DistAck { ok, message } => {
+            // 推送成功是常态不记审计（断线重连会反复推送，避免噪声刷屏）；失败落审计便于排查。
+            if !ok {
+                host.audit(AuditEntry {
+                    time: unix_ms(),
+                    kind: AuditKind::DistPush,
+                    name: None,
+                    ok: Some(false),
+                    code: Some("DIST_PUSH".into()),
+                    detail: message,
+                })
+                .await;
+            }
+        }
         _ => {}
     }
     true
@@ -547,6 +599,22 @@ fn event_frame(event: LiveEvent) -> Result<Frame, serde_json::Error> {
 /// 命令是否允许执行：白名单为空表示不限制。
 fn cmd_allowed(name: &str, whitelist: &[String]) -> bool {
     whitelist.is_empty() || whitelist.iter().any(|entry| entry == name)
+}
+
+/// 归档 SHA-256（hex）；中转据此跳过重复解压。
+fn dist_hash_of(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// 归档 → 推送帧（tar.gz 字节 base64 编码；单帧约 2-3 MB，远低于 16 MiB 上限）。
+fn dist_push_frame(bundle: &DistBundle) -> Frame {
+    use base64::Engine as _;
+    Frame::DistPush {
+        version: bundle.version.clone(),
+        hash: dist_hash_of(&bundle.bytes),
+        data: base64::engine::general_purpose::STANDARD.encode(&bundle.bytes),
+    }
 }
 
 /// 当前 Unix 毫秒时间戳（时钟倒退时退化为 0）。
@@ -644,6 +712,35 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AuditKind::RoomGone).unwrap(),
             serde_json::json!("room-gone")
+        );
+    }
+
+    #[test]
+    fn dist_push_frame_carries_hashed_and_encoded_bundle() {
+        let bundle = DistBundle {
+            version: "0.5.0".into(),
+            bytes: b"tar-gz-bytes".to_vec(),
+        };
+        let frame = dist_push_frame(&bundle);
+        let Frame::DistPush {
+            version,
+            hash,
+            data,
+        } = frame
+        else {
+            panic!("expected dist-push");
+        };
+        assert_eq!(version, "0.5.0");
+        // 哈希与 SHA-256 一致
+        use sha2::Digest as _;
+        assert_eq!(hash, hex::encode(sha2::Sha256::digest(b"tar-gz-bytes")));
+        // 数据是可逆的 base64
+        use base64::Engine as _;
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&data)
+                .unwrap(),
+            b"tar-gz-bytes"
         );
     }
 }

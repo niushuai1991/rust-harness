@@ -1,4 +1,5 @@
-//! 手机远程控制中转服务：配对、透传与手机页面托管。
+//! 手机远程控制中转服务：配对、透传、前端产物缓存与手机页面托管。
+pub mod dist;
 pub mod hub;
 pub mod web;
 pub mod ws;
