@@ -32,7 +32,7 @@
 
 ## 事件对与挂起通道
 
-- `ask.request`：data 为 `AskRequest{id, sessionId, question, options}`（harness-contracts，camelCase）。
+- `ask.request`：data 为 `AskRequest{id, sessionId, question, detail?, options}`（harness-contracts，camelCase）。`detail` 是可选 Markdown 正文，与 `question` 引导句配套：`question` 保持简短纯文本引导句（浮层标题、CLI 提示行与折叠摘要共用），正文拆到 `detail` 由宿主按 Markdown 渲染；普通 `ask_user` 提问不带 `detail`，展示行为不变。计划审批（`plan_exit`）是唯一内建来源：引导句为「是否批准以下计划并退出只读模式？」，`detail` 为计划全文。
 - `ask.resolved`：data 为 `{id, answer, source}`；`AskSource ∈ {selected, text, unattended, timeout}`。
 - 挂起通道与审批同构：runtime `Questions` pending 表（`HashMap<id, (AskRequest, oneshot::Sender<AskAnswer>)>`）+ 宿主回传 `resolve(id, answer)`；答复以 `tool.result` 落事件回灌模型历史（`project_messages` 既有规则），回合不因等待而结束。
 - pending 表全局共享：子代理提问按 `AskRequest.session_id` 路由到宿主（同审批），宿主须覆盖作用域内子会话（[CLI 规范](cli.md) 审批作用域约定同样适用）。
@@ -42,10 +42,10 @@
 
 | 宿主 | 行为 |
 |---|---|
-| CLI chat（TTY） | `ask.request` 到达后渲染问题+编号选项（stderr），stdin 行读：序号选选项、其余文本为自由答复、空行重试、EOF 视为无人在场结算 |
+| CLI chat（TTY） | `ask.request` 到达后渲染问题、`detail` 正文（Markdown 源文本原样输出）与编号选项（stderr），stdin 行读：序号选选项、其余文本为自由答复、空行重试、EOF 视为无人在场结算 |
 | CLI run | 非 TTY stdin 设 `Runtime::set_unattended(true)`：runtime 不经挂起直接落 request+resolved（source=unattended）；TTY run 交互同 chat |
 | JSON-RPC | `ask.list` / `ask.resolve`（仿 `approval.*`）；`ask.request` 经 `session.event` 通知推送 |
-| 桌面 | `question_list` / `question_resolve` 命令；前端 2 秒轮询（与审批同 effect），当前会话挂起提问显示「Agent 需要你的输入」浮层卡（覆盖输入框、可折叠成摘要行；选项单选或自由输入，「忽略」按 unattended 提交）；提问挂起时发送消息=按 `text` 来源结算（带附件/引用时除外）；等待提问时隐藏思考指示；时间线 `ask.request` 卡片按 id 配对 `ask.resolved` 显示答复（`text` 来源标注「文本答复」）/未答复 |
+| 桌面 | `question_list` / `question_resolve` 命令；前端 2 秒轮询（与审批同 effect），当前会话挂起提问显示「Agent 需要你的输入」浮层卡（覆盖输入框、可折叠成摘要行；带 `detail` 时以 Markdown 渲染正文并限高滚动，无 `detail` 时展示行为不变；选项单选或自由输入，「忽略」按 unattended 提交）；提问挂起时发送消息=按 `text` 来源结算（带附件/引用时除外）；等待提问时隐藏思考指示；时间线 `ask.request` 卡片按 id 配对 `ask.resolved` 显示答复（`text` 来源标注「文本答复」）/未答复，`detail` 正文同样按 Markdown 渲染 |
 | ACP | v1 不做交互转发：`acp` 子命令构造实例即设 unattended，提问自动结算；`tool.call`/`tool.result` 经既有通用转发展示（标题「提问 …」）；elicitation 转发留待后续专项 |
 
 ## 不变量

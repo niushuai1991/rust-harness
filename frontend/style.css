@@ -4301,6 +4301,7 @@ button.run-session:hover {
   padding: 9px 16px;
 }
 .ask-popover.folded .muted,
+.ask-popover.folded .ask-detail,
 .ask-popover.folded .ask-options,
 .ask-popover.folded .ask-textarea,
 .ask-popover.folded .actions {
@@ -4317,6 +4318,14 @@ button.run-session:hover {
 }
 .ask-popover.folded .fold-btn svg {
   transform: rotate(0);
+}
+.ask-popover .ask-detail {
+  margin-top: 8px;
+  max-height: 38dvh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
 }
 .ask-popover .actions {
   margin-top: 12px;

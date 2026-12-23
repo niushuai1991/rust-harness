@@ -188,6 +188,7 @@ export interface AskRequest {
   id: string;
   sessionId: string;
   question: string;
+  detail?: string | null;
   options: AskOption[];
 }
 export type AskSource = "selected" | "text" | "unattended" | "timeout";

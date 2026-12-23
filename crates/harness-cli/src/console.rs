@@ -254,6 +254,10 @@ impl Console {
             &request.session_id[..request.session_id.len().min(8)],
             request.question
         )?;
+        // Markdown 正文（计划审批）原样输出：终端按源文本阅读。
+        if let Some(detail) = &request.detail {
+            writeln!(self.err, "{detail}")?;
+        }
         for (index, option) in request.options.iter().enumerate() {
             match &option.description {
                 Some(description) => writeln!(
@@ -503,6 +507,28 @@ mod tests {
         assert!(text.contains("[1] session.rs（存储层）"), "输出：{text}");
         assert!(text.contains("[2] auth.rs"), "输出：{text}");
         assert!(text.contains("序号"), "输出：{text}");
+    }
+
+    /// 携带 Markdown 正文的提问（计划审批）：引导句后原样输出 detail，再渲染选项。
+    #[test]
+    fn ask_renders_markdown_detail_after_question() {
+        let (mut console, out, err) = console();
+        let request: AskRequest = serde_json::from_value(json!({
+            "id":"q1","sessionId":"s1","question":"是否批准以下计划并退出只读模式？",
+            "detail":"# 修复登录页\n\n- 先写失败测试",
+            "options":[{"label":"批准"},{"label":"拒绝"}]
+        }))
+        .unwrap();
+        console.ask(&request).unwrap();
+        assert!(out.string().is_empty(), "提问提示不得进入 stdout");
+        let text = err.string();
+        assert!(
+            text.contains("是否批准以下计划并退出只读模式？"),
+            "输出：{text}"
+        );
+        assert!(text.contains("# 修复登录页"), "输出：{text}");
+        assert!(text.contains("- 先写失败测试"), "输出：{text}");
+        assert!(text.contains("[1] 批准"), "输出：{text}");
     }
 
     /// 无选项时仅渲染问题与自由输入指引。

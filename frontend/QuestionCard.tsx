@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, MessageSquare, X } from "lucide-react";
+import { SessionMarkdown } from "./SessionLinks";
 import type { AskAnswer, AskRequest } from "./types";
 
 /// ask_user 提问浮层：覆盖输入框（非阻塞、可折叠成摘要行）；自定义答复是选项列表的「其他」一项，「忽略」按 unattended 结算。
@@ -59,6 +60,11 @@ export function QuestionCard({
       {!folded && (
         <>
           <p className="muted">会话：{sessionTitle}</p>
+          {question.detail ? (
+            <div className="ask-detail">
+              <SessionMarkdown sessionLinks={false} content={question.detail} />
+            </div>
+          ) : null}
           {hasOptions && (
             <div role="radiogroup" aria-label="选项">
               {question.options.map((option, index) => (
