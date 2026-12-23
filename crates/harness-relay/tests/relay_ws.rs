@@ -69,7 +69,49 @@ fn hello(role: Role, token: Option<String>, pair: Option<String>) -> Frame {
         token,
         pair,
         version: "test".into(),
+        dist_hash: None,
     }
+}
+
+fn hello_with_dist(role: Role, token: Option<String>, dist_hash: Option<String>) -> Frame {
+    Frame::Hello {
+        role,
+        name: "tester".into(),
+        token,
+        pair: None,
+        version: "test".into(),
+        dist_hash,
+    }
+}
+
+/// 构造测试归档推送帧。
+fn dist_push(hash: &str) -> Frame {
+    Frame::DistPush {
+        version: "0.5.0".into(),
+        hash: hash.into(),
+        data: archive(&[
+            ("index.html", "<html>page</html>".as_bytes()),
+            ("assets/app.js", b"console.log(1)"),
+        ]),
+    }
+}
+
+/// 打包 base64(tar.gz) 测试归档。
+fn archive(entries: &[(&str, &[u8])]) -> String {
+    use base64::Engine as _;
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for (name, content) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, *content).unwrap();
+    }
+    let gzip = builder.into_inner().unwrap().finish().unwrap();
+    base64::engine::general_purpose::STANDARD.encode(gzip)
 }
 
 #[tokio::test]
@@ -236,6 +278,117 @@ async fn stale_device_token_rebuilds_room_and_phone_token_binds() {
         panic!("expected data");
     };
     assert_eq!(payload["live"]["sessionId"], "s1");
+}
+
+#[tokio::test]
+async fn device_pushes_dist_once_per_version() {
+    let port = spawn_server().await;
+    // 首次连接：缓存空，中转要求推送
+    let mut device = connect(port).await;
+    send(
+        &mut device,
+        &hello_with_dist(Role::Device, None, Some("h1".into())),
+    )
+    .await;
+    let Frame::HelloOk {
+        token,
+        dist_needed: Some(needs),
+        ..
+    } = recv(&mut device, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected hello-ok with dist_needed");
+    };
+    assert!(needs, "缓存为空时应要求推送");
+    send(&mut device, &dist_push("h1")).await;
+    let ack = recv(&mut device, |f| matches!(f, Frame::DistAck { .. })).await;
+    let Frame::DistAck { ok, message } = ack else {
+        panic!("expected dist ack");
+    };
+    assert!(ok, "推送应成功：{message}");
+
+    // 相同哈希重连：不再要求推送
+    let mut device2 = connect(port).await;
+    send(
+        &mut device2,
+        &hello_with_dist(Role::Device, Some(token.clone()), Some("h1".into())),
+    )
+    .await;
+    let Frame::HelloOk {
+        dist_needed: Some(needs),
+        ..
+    } = recv(&mut device2, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected hello-ok with dist_needed");
+    };
+    assert!(!needs, "哈希一致时不应要求推送");
+
+    // 新版本重连：重新要求推送并覆盖缓存
+    send(
+        &mut device2,
+        &Frame::DistPush {
+            version: "0.6.0".into(),
+            hash: "h2".into(),
+            data: archive(&[("index.html", "<html>new</html>".as_bytes())]),
+        },
+    )
+    .await;
+    let Frame::DistAck { ok, message } =
+        recv(&mut device2, |f| matches!(f, Frame::DistAck { .. })).await
+    else {
+        panic!("expected dist ack");
+    };
+    assert!(ok, "新版本推送应成功：{message}");
+}
+
+#[tokio::test]
+async fn phone_dist_push_is_ignored() {
+    let port = spawn_server().await;
+    let mut device = connect(port).await;
+    send(
+        &mut device,
+        &hello_with_dist(Role::Device, None, Some("h1".into())),
+    )
+    .await;
+    let Frame::HelloOk { pair_code, .. } =
+        recv(&mut device, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected hello-ok");
+    };
+    let mut phone = connect(port).await;
+    send(&mut phone, &hello(Role::Phone, None, pair_code)).await;
+    let Frame::HelloOk { token, .. } =
+        recv(&mut phone, |f| matches!(f, Frame::HelloOk { .. })).await
+    else {
+        panic!("expected phone hello-ok");
+    };
+    // 手机推送应被忽略：观察窗口内不出现 DistAck
+    send(&mut phone, &dist_push("h-phone")).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(remaining, phone.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))) => {
+                assert!(
+                    !matches!(parse_frame(&text), Ok(Frame::DistAck { .. })),
+                    "手机不应收到 DistAck：{text}"
+                );
+            }
+            Ok(Some(_)) => continue,
+            _ => break,
+        }
+    }
+    // 桌面连接仍正常（房间未受手机推送影响）
+    send(&mut device, &dist_push("h1")).await;
+    let Frame::DistAck { ok, message } =
+        recv(&mut device, |f| matches!(f, Frame::DistAck { .. })).await
+    else {
+        panic!("expected dist ack");
+    };
+    assert!(ok, "桌面推送应正常受理：{message}");
+    let _ = token;
 }
 
 #[tokio::test]

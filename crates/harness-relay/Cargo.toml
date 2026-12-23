@@ -8,10 +8,13 @@ description = "手机远程控制的中转服务：配对鉴权、心跳与 data
 
 [dependencies]
 axum = { workspace = true }
+base64 = { workspace = true }
+flate2 = { workspace = true }
 futures = { workspace = true }
 harness-remote-protocol = { workspace = true }
 rand = { workspace = true }
 serde_json = { workspace = true }
+tar = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -23,4 +26,7 @@ include_dir = { version = "0.7", optional = true }
 embed-dist = ["dep:include_dir"]
 
 [dev-dependencies]
+base64 = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
 tokio-tungstenite = { workspace = true }

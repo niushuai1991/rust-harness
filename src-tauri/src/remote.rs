@@ -104,7 +104,7 @@ impl From<CmdError> for CmdErrorPayload {
 pub struct AuditRecord {
     /// Unix 毫秒时间戳。
     pub time: u64,
-    /// 条目类型：cmd / pair / phone-online / phone-offline / room-gone。
+    /// 条目类型：cmd / pair / phone-online / phone-offline / room-gone / dist-push。
     pub kind: String,
     pub name: Option<String>,
     pub ok: Option<bool>,
@@ -120,6 +120,7 @@ impl From<AuditEntry> for AuditRecord {
             AuditKind::PhoneOnline => "phone-online",
             AuditKind::PhoneOffline => "phone-offline",
             AuditKind::RoomGone => "room-gone",
+            AuditKind::DistPush => "dist-push",
         };
         Self {
             time: entry.time,
@@ -319,6 +320,19 @@ struct DesktopHost {
     status_tx: watch::Sender<BridgeState>,
 }
 
+/// 构建期嵌入的 dist 归档（`build.rs` 打包仓库根 `dist/` 到 OUT_DIR）。
+///
+/// 空归档表示构建时未跑 `npm run build`（纯 cargo 构建），此时返回 None
+/// 跳过推送；归档字节内嵌进 exe，手机页面版本与桌面构建天然同源。
+fn embedded_dist_bundle() -> Option<harness_remote::DistBundle> {
+    const EMPTY: &[u8] = b"";
+    let bytes: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dist-bundle.tar.gz"));
+    (bytes.len() > EMPTY.len()).then(|| harness_remote::DistBundle {
+        version: env!("CARGO_PKG_VERSION").into(),
+        bytes: bytes.to_vec(),
+    })
+}
+
 #[async_trait::async_trait]
 impl RemoteHost for DesktopHost {
     fn device_name(&self) -> String {
@@ -397,6 +411,10 @@ impl RemoteHost for DesktopHost {
         if let Err(err) = append_audit(&path, &entry).await {
             tracing::warn!("远程审计写入失败：{err}");
         }
+    }
+
+    fn dist_bundle(&self) -> Option<harness_remote::DistBundle> {
+        embedded_dist_bundle()
     }
 }
 
@@ -630,6 +648,47 @@ mod remote_audit_tests {
             detail: String::new(),
         });
         assert_eq!(record.kind, "phone-online");
+    }
+
+    #[test]
+    fn audit_record_maps_dist_push_kind() {
+        let record = AuditRecord::from(AuditEntry {
+            time: 1,
+            kind: AuditKind::DistPush,
+            name: None,
+            ok: Some(false),
+            code: Some("DIST_PUSH".into()),
+            detail: "归档解包失败".into(),
+        });
+        assert_eq!(record.kind, "dist-push");
+        assert_eq!(record.code.as_deref(), Some("DIST_PUSH"));
+    }
+
+    // 构建期归档：跑过 npm run build 的环境下应产出有效 gzip，且解包含 index.html。
+    #[test]
+    fn embedded_dist_bundle_is_valid_gzip_archive() {
+        let Some(bundle) = embedded_dist_bundle() else {
+            // 纯 cargo 构建未跑前端构建：空归档返回 None 属合法状态。
+            return;
+        };
+        assert_eq!(&bundle.bytes[..2], &[0x1f, 0x8b], "归档应为 gzip 格式");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bundle.bytes[..]));
+        let names: Vec<String> = archive
+            .entries()
+            .expect("read archive")
+            .map(|entry| {
+                entry
+                    .expect("archive entry")
+                    .path()
+                    .expect("entry path")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert!(
+            names.iter().any(|name| name == "index.html"),
+            "归档应包含 index.html：{names:?}"
+        );
     }
 
     #[test]

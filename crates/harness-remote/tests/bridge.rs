@@ -24,6 +24,8 @@ struct MockHost {
     states: Mutex<Vec<BridgeState>>,
     calls: Mutex<Vec<(String, Value)>>,
     audits: Mutex<Vec<AuditEntry>>,
+    /// 宿主提供的前端归档；None 表示无归档（跳过推送）。
+    bundle: Mutex<Option<harness_remote::DistBundle>>,
 }
 
 impl MockHost {
@@ -38,6 +40,7 @@ impl MockHost {
             states: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             audits: Mutex::new(Vec::new()),
+            bundle: Mutex::new(None),
         })
     }
 
@@ -107,6 +110,9 @@ impl RemoteHost for MockHost {
     async fn audit(&self, entry: AuditEntry) {
         self.audits.lock().unwrap().push(entry);
     }
+    fn dist_bundle(&self) -> Option<harness_remote::DistBundle> {
+        self.bundle.lock().unwrap().clone()
+    }
 }
 
 async fn spawn_server() -> u16 {
@@ -136,6 +142,7 @@ async fn connect_phone(port: u16, pair: &str) -> Ws {
         token: None,
         pair: Some(pair.into()),
         version: "test".into(),
+        dist_hash: None,
     };
     ws.send(Message::Text(write_frame(&hello).unwrap().into()))
         .await
@@ -154,6 +161,7 @@ async fn connect_phone_token(port: u16, token: &str) -> Ws {
         token: Some(token.into()),
         pair: None,
         version: "test".into(),
+        dist_hash: None,
     };
     ws.send(Message::Text(write_frame(&hello).unwrap().into()))
         .await
@@ -465,4 +473,101 @@ async fn spawn_inside_runtime_returns_task_handle() {
     let host = MockHost::new(RemoteConfig::default());
     let task = spawn(host).expect("runtime 上下文内应返回 Ok");
     task.abort();
+}
+
+/// 构造只含 index.html 的测试归档。
+fn test_bundle(index_html: &str) -> harness_remote::DistBundle {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    let content = index_html.as_bytes();
+    let mut header = tar::Header::new_gnu();
+    header.set_size(content.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "index.html", content)
+        .unwrap();
+    let bytes = builder.into_inner().unwrap().finish().unwrap();
+    harness_remote::DistBundle {
+        version: "0.5.0".into(),
+        bytes,
+    }
+}
+
+/// 轮询 HTTP 页面直到出现期望内容或超时。
+async fn wait_page(url: &str, want: &str, deadline: tokio::time::Instant) -> String {
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "页面缓存未在期限内生效；url={url}"
+        );
+        if let Ok(response) = reqwest::get(url).await
+            && response.status().as_u16() == 200
+        {
+            let body = response.text().await.unwrap_or_default();
+            if body.contains(want) {
+                return body;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn dist_push_serves_cached_page_via_relay() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+        cmd_whitelist: Vec::new(),
+    });
+    *host.bundle.lock().unwrap() = Some(test_bundle("<html>desktop-page-v1</html>"));
+    spawn(host.clone()).expect("桥接任务应启动");
+    host.wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    let token = host.token().expect("hello-ok 后应持久化 token");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let url = format!("http://127.0.0.1:{port}/connect/{token}");
+    wait_page(&url, "desktop-page-v1", deadline).await;
+
+    // 宿主切换新版本归档并触发重连：桥接重新推送，页面随桌面升级。
+    *host.bundle.lock().unwrap() = Some(test_bundle("<html>desktop-page-v2</html>"));
+    host.config_tx.send_modify(|config| config.enabled = false);
+    host.wait_state(|s| matches!(s, BridgeState::Disabled))
+        .await;
+    host.config_tx.send_modify(|config| config.enabled = true);
+    host.wait_state(|s| {
+        matches!(
+            s,
+            BridgeState::Paired { .. } | BridgeState::WaitingPair { .. }
+        )
+    })
+    .await;
+    wait_page(&url, "desktop-page-v2", deadline).await;
+}
+
+#[tokio::test]
+async fn dist_push_failure_audited() {
+    let port = spawn_server().await;
+    let host = MockHost::new(RemoteConfig {
+        server_url: format!("http://127.0.0.1:{port}"),
+        enabled: true,
+        cmd_whitelist: Vec::new(),
+    });
+    // 非 gzip 字节：中转解包失败回 nack，桥接落审计。
+    *host.bundle.lock().unwrap() = Some(harness_remote::DistBundle {
+        version: "0.5.0".into(),
+        bytes: b"not-a-gzip-stream".to_vec(),
+    });
+    spawn(host.clone()).expect("桥接任务应启动");
+    host.wait_state(|s| matches!(s, BridgeState::WaitingPair { .. }))
+        .await;
+    host.wait_audit(|audits| {
+        audits
+            .iter()
+            .any(|entry| entry.kind == AuditKind::DistPush && entry.ok == Some(false))
+    })
+    .await;
 }

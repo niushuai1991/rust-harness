@@ -48,6 +48,8 @@ bytes = "1"
 agent-client-protocol = { version = "=5.0.0", features = ["stdio"] }
 tokio-tungstenite = "0.27"
 base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
 crossterm = "0.29"
 unicode-width = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "ws", "tokio"] }

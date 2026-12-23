@@ -6,7 +6,10 @@ use std::{
 
 use harness_remote_protocol::{Frame, write_frame};
 use rand::Rng;
+use std::sync::Arc;
 use tokio::sync::mpsc;
+
+use crate::dist::DistCache;
 
 /// 连接的下行通道：向 peer 发送的帧由连接泵序列化写出；drop 即触发对端关闭。
 pub type PeerTx = mpsc::Sender<String>;
@@ -82,6 +85,8 @@ struct Room {
     phone: Option<Peer>,
     /// 双端均离线的起始时刻；任一端在线时为 None。
     idle_since: Option<Instant>,
+    /// 桌面推送的前端产物缓存；随房间回收一起释放，重建后由桌面重新推送。
+    dist: Option<Arc<DistCache>>,
 }
 
 struct PendingPair {
@@ -135,6 +140,7 @@ impl Hub {
                 device: None,
                 phone: None,
                 idle_since: None,
+                dist: None,
             });
             room.device = Some(peer);
             room.idle_since = None;
@@ -159,6 +165,7 @@ impl Hub {
                 device: Some(peer),
                 phone: None,
                 idle_since: None,
+                dist: None,
             },
         );
         Ok(BindOutcome::DeviceWaitingPair { pair_code, token })
@@ -235,6 +242,50 @@ impl Hub {
             Some(peer) => peer.try_send(frame.to_string()),
             None => false,
         }
+    }
+
+    /// 桌面推送前端产物归档：解包后存入房间缓存。
+    ///
+    /// 归档哈希与现缓存一致时跳过解压；房间不存在（尚未绑定）时拒绝。
+    /// 解包失败返回错误文本，由中转以 `DistAck` 回给桌面。
+    pub fn store_dist(
+        &self,
+        token: &str,
+        version: &str,
+        hash: &str,
+        data: &str,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().expect("hub mutex poisoned");
+        let Some(room) = state.rooms.get_mut(token) else {
+            return Err("房间不存在，归档推送被拒绝".into());
+        };
+        if room.dist.as_ref().is_some_and(|cache| cache.hash == hash) {
+            return Ok(());
+        }
+        let cache = crate::dist::unpack(version, hash, data)?;
+        room.dist = Some(Arc::new(cache));
+        Ok(())
+    }
+
+    /// 房间内缓存的归档哈希；无缓存或房间不存在返回 None。
+    pub fn dist_hash(&self, token: &str) -> Option<String> {
+        let state = self.state.lock().expect("hub mutex poisoned");
+        state
+            .rooms
+            .get(token)
+            .and_then(|room| room.dist.as_ref().map(|cache| cache.hash.clone()))
+    }
+
+    /// 房间内的前端产物缓存（手机页面托管用）。
+    pub fn dist_cache(&self, token: &str) -> Option<Arc<DistCache>> {
+        let state = self.state.lock().expect("hub mutex poisoned");
+        state.rooms.get(token).and_then(|room| room.dist.clone())
+    }
+
+    /// 配对码对应的房间令牌（只读，不消费配对码）；过期或未知返回 None。
+    pub fn token_for_pair(&self, pair: &str) -> Option<String> {
+        let state = self.state.lock().expect("hub mutex poisoned");
+        state.pairs.get(pair).map(|pending| pending.token.clone())
     }
 
     /// 连接关闭时摘除 peer；房间空闲计时从双端皆离线开始。
@@ -463,6 +514,143 @@ mod tests {
                 assert!(!paired);
                 assert_eq!(token, pair.1);
             }
+            other => panic!("unexpected outcome {other:?}"),
+        }
+    }
+
+    fn dist_data(name: &str, content: &[u8]) -> String {
+        crate::dist::build_archive(
+            &[
+                ("index.html", "<html>ok</html>".as_bytes()),
+                (name, content),
+            ],
+            &[],
+        )
+    }
+
+    #[test]
+    fn store_dist_caches_and_dedups_by_hash() {
+        let hub = Hub::new(HubConfig::default());
+        let (device, _rx) = peer();
+        let token = match hub.bind_device(device, None).expect("device binds") {
+            BindOutcome::DeviceWaitingPair { token, .. } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        assert_eq!(hub.dist_hash(&token), None, "新房间无缓存");
+        let data = dist_data("assets/app.js", b"v1");
+        hub.store_dist(&token, "0.5.0", "hash-1", &data)
+            .expect("first push");
+        assert_eq!(hub.dist_hash(&token).as_deref(), Some("hash-1"));
+        let cache = hub.dist_cache(&token).expect("cache present");
+        assert_eq!(cache.version, "0.5.0");
+        assert_eq!(cache.files.get("assets/app.js").unwrap(), b"v1".as_slice());
+        // 相同哈希的重复推送跳过解压：内容不同也不生效
+        let fake =
+            crate::dist::build_archive(&[("index.html", "<html>other</html>".as_bytes())], &[]);
+        hub.store_dist(&token, "0.5.0", "hash-1", &fake)
+            .expect("dedup push");
+        let cache = hub.dist_cache(&token).expect("cache still present");
+        assert_eq!(cache.files.get("assets/app.js").unwrap(), b"v1".as_slice());
+        // 新哈希覆盖
+        let data2 = dist_data("assets/app.js", b"v2");
+        hub.store_dist(&token, "0.6.0", "hash-2", &data2)
+            .expect("second push");
+        let cache = hub.dist_cache(&token).expect("cache replaced");
+        assert_eq!(cache.hash, "hash-2");
+        assert_eq!(cache.files.get("assets/app.js").unwrap(), b"v2".as_slice());
+    }
+
+    #[test]
+    fn store_dist_rejects_bad_archive_and_unknown_room() {
+        let hub = Hub::new(HubConfig::default());
+        assert!(hub.store_dist("ghost", "0.5.0", "h", "data").is_err());
+        let (device, _rx) = peer();
+        let token = match hub.bind_device(device, None).expect("device binds") {
+            BindOutcome::DeviceWaitingPair { token, .. } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        let err = hub
+            .store_dist(&token, "0.5.0", "bad", "!!!not-base64!!!")
+            .expect_err("bad archive");
+        assert!(err.contains("base64"), "{err}");
+        assert_eq!(hub.dist_hash(&token), None, "失败推送不落缓存");
+        // 缺 index.html 的归档同样拒绝
+        let no_index = crate::dist::build_archive(&[("assets/x.js", b"x")], &[]);
+        assert!(hub.store_dist(&token, "0.5.0", "h2", &no_index).is_err());
+    }
+
+    #[test]
+    fn dist_cache_is_scoped_to_room() {
+        let hub = Hub::new(HubConfig::default());
+        let (device_a, _ax) = peer();
+        let token_a = match hub.bind_device(device_a, None).expect("device a") {
+            BindOutcome::DeviceWaitingPair { token, .. } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        let (device_b, _bx) = peer();
+        let token_b = match hub.bind_device(device_b, None).expect("device b") {
+            BindOutcome::DeviceWaitingPair { token, .. } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        hub.store_dist(&token_a, "0.5.0", "hash-a", &dist_data("assets/a.js", b"a"))
+            .expect("push a");
+        hub.store_dist(&token_b, "0.4.0", "hash-b", &dist_data("assets/b.js", b"b"))
+            .expect("push b");
+        assert_eq!(hub.dist_hash(&token_a).as_deref(), Some("hash-a"));
+        assert_eq!(hub.dist_hash(&token_b).as_deref(), Some("hash-b"));
+        assert!(
+            hub.dist_cache(&token_a)
+                .unwrap()
+                .files
+                .contains_key("assets/a.js")
+        );
+        assert!(
+            !hub.dist_cache(&token_a)
+                .unwrap()
+                .files
+                .contains_key("assets/b.js")
+        );
+    }
+
+    #[test]
+    fn sweep_drops_dist_cache_with_room() {
+        let hub = Hub::new(HubConfig {
+            pair_ttl: Duration::from_secs(5 * 60),
+            room_idle_ttl: Duration::from_millis(20),
+        });
+        let (device, _rx) = peer();
+        let token = match hub.bind_device(device, None).expect("device binds") {
+            BindOutcome::DeviceWaitingPair { token, .. } => token,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        hub.store_dist(&token, "0.5.0", "hash-1", &dist_data("assets/x.js", b"x"))
+            .expect("push");
+        hub.detach(&token, true);
+        std::thread::sleep(Duration::from_millis(40));
+        hub.sweep();
+        assert_eq!(hub.dist_hash(&token), None, "房间回收后缓存随房间释放");
+        // 桌面重连重建房间，缓存由桌面重新推送
+        let (device2, _rx2) = peer();
+        hub.bind_device(device2, Some(token.clone()))
+            .expect("rebuild room");
+        assert_eq!(hub.dist_hash(&token), None);
+    }
+
+    #[test]
+    fn token_for_pair_is_read_only() {
+        let hub = Hub::new(HubConfig::default());
+        let (device, _rx) = peer();
+        let pair = match hub.bind_device(device, None).expect("device binds") {
+            BindOutcome::DeviceWaitingPair { pair_code, .. } => pair_code,
+            other => panic!("unexpected outcome {other:?}"),
+        };
+        let token = hub
+            .token_for_pair(&pair)
+            .expect("pending pair resolves token");
+        // 只读查询不消费配对码：手机随后仍可用同一码完成绑定
+        let (phone, _prx) = peer();
+        match hub.bind_phone(phone, &pair).expect("phone binds") {
+            BindOutcome::PhoneBound { token: bound } => assert_eq!(bound, token),
             other => panic!("unexpected outcome {other:?}"),
         }
     }
