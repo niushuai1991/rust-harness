@@ -192,7 +192,6 @@ export function SessionSidebar({
                           {(ws || s.workspaceId === "") && (
                             <span>{projectName(s.workspaceId)}</span>
                           )}
-                          {ws?.pinned && <Pin size={10} aria-hidden="true" />}
                         </span>
                       </span>
                     </button>

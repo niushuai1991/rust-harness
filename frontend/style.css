@@ -3512,7 +3512,7 @@ button.run-session:hover {
   color: #fff;
 }
 
-/* 「最近」视图：时间分组头 + 双行条目（标题/子任务 + 项目/置顶/运行中） */
+/* 「最近」视图：时间分组头 + 双行条目（标题/子任务 + 项目/运行中） */
 .sessions .group-head {
   position: sticky;
   top: 0;
@@ -3587,10 +3587,6 @@ button.run-session:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.session-l2 svg {
-  flex-shrink: 0;
-  color: var(--accent);
 }
 
 /* 「项目」视图：工作区分组（折叠 + 置顶），组内单行条目 */

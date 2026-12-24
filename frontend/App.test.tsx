@@ -5185,6 +5185,43 @@ describe("会话列表视图", () => {
     expect(screen.getAllByRole("button", { name: /B 的会话/ }).length).toBeGreaterThan(0);
     expect(localStorage.getItem("sessionView")).toBe("project");
   });
+  it("最近视图置顶项目的会话行不显示图钉标记", async () => {
+    localStorage.clear();
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "workspace_list")
+        return [
+          {
+            id: "w",
+            sourcePath: "D:/alpha",
+            replicaPath: "D:/copy-a",
+            createdAt: "",
+            name: "alpha",
+            pinned: true,
+          },
+        ];
+      if (name === "session_list")
+        return [
+          {
+            id: "a",
+            workspaceId: "w",
+            title: "会话 A",
+            createdAt: "",
+            updatedAt: new Date().toISOString(),
+            parentId: null,
+          },
+        ];
+      if (name === "session_timeline")
+        return timeline(args.sessionId, [
+          event(`e-${args.sessionId}`, args.sessionId, "1", `内容 ${args.sessionId}`),
+        ]);
+      return [];
+    });
+    await renderOpenA();
+    const row = screen.getByRole("button", { name: /会话 A/ });
+    // 项目名照常显示；置顶状态不再在项目名后渲染图钉标记。
+    expect(row.textContent).toContain("alpha");
+    expect(row.querySelector(".lucide-pin")).toBeNull();
+  });
   it("switch 内「项目」图标位于「最近」图标左侧（DOM 顺序在前）", async () => {
     localStorage.clear();
     installSessionMocks();
