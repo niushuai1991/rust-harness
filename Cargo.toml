@@ -53,7 +53,7 @@ tar = "0.4"
 crossterm = "0.29"
 unicode-width = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "ws", "tokio"] }
-rand = "0.9"
+rand = "0.10"
 
 [profile.dev]
 # 控制 target 体积：workspace 成员的调试信息只保留行号，堆栈仍显示文件与行号；

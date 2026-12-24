@@ -10,6 +10,10 @@ pub mod uninstall;
 mod web_panel;
 use tauri::Manager;
 
+/// 导出前端 TypeScript bindings（仅 `bindings` 特性下编译；常规构建与
+/// release 不含 specta-typescript）。手写 types.ts 为前端权威镜像，本
+/// 导出仅作对照校验，产物不入 git。
+#[cfg(feature = "bindings")]
 pub fn export_bindings() -> Result<(), Box<dyn std::error::Error>> {
     let builder = commands::builder();
     builder.export(

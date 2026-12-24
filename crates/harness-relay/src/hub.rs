@@ -5,7 +5,7 @@ use std::{
 };
 
 use harness_remote_protocol::{Frame, write_frame};
-use rand::Rng;
+use rand::RngExt;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 

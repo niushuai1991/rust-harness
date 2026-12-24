@@ -11,6 +11,9 @@ crate-type = ["rlib"]
 # 更新检查：仅当 tauri.conf.json 配置了 plugins.updater（真实密钥与端点）后，
 # 构建时启用本特性才会注册 updater 插件；配置缺失时跳过注册以免启动 panic。
 signed-updates = ["dep:tauri-plugin-updater"]
+# 前端 bindings 导出（cargo test --features bindings --ignored）：
+# specta-typescript 只被导出测试使用，门控后常规构建与 release 不再编译它。
+bindings = ["dep:specta-typescript"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -47,7 +50,7 @@ base64.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 tracing-subscriber.workspace = true
-specta-typescript = "0.0.12"
+specta-typescript = { version = "0.0.12", optional = true }
 
 [dev-dependencies]
 # mock_app：锁定可视浏览器装配（bridge 必须注册进应用状态，否则面板事件链路静默失效）
