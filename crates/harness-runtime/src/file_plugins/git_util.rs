@@ -13,6 +13,16 @@ pub fn run_git(args: &[&str], cwd: Option<&Path>) -> AppResult<String> {
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // GUI 宿主进程 spawn 控制台程序（git.exe）时 Windows 会分配新的控制台
+    // 窗口，表现为插件市场克隆、安装锁定提交期间终端窗口反复闪现；与
+    // shell/pty/workspace 的 spawn 保持一致显式抑制（同 shell/windows.rs 的
+    // CREATE_NO_WINDOW）。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
+    }
     let out = cmd
         .output()
         .map_err(|e| AppError::new(GIT_ERROR, format!("git 启动失败: {e}")))?;
