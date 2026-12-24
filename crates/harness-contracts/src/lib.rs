@@ -107,6 +107,11 @@ pub struct FileChange {
     pub conflict: bool,
     pub before_text: Option<String>,
     pub after_text: Option<String>,
+    /// 改动来源 worktree 的分支名（worktree 无分支时为目录名）：扫描源项目下
+    /// git worktree（含手动创建）产生的改动填写；隔离副本模式为空。
+    #[serde(default)]
+    #[specta(optional)]
+    pub worktree: Option<String>,
 }
 
 /// 单文件 unified diff 视图（桌面端右侧面板懒加载）；unified 为 None 表示二进制或超限。

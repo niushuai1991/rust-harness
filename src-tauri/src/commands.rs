@@ -356,17 +356,22 @@ pub async fn workspace_diff(
         .map_err(error)?
 }
 /// 右侧面板懒加载的单文件 unified diff（unified 为 None 表示二进制或超限）。
+/// worktree 来源的改动按分支名定位（同一文件可在多个 worktree 各有一条），
+/// 副本模式改动来源为空。
 #[tauri::command]
 #[specta::specta]
 pub async fn workspace_file_diff(
     state: Backend<'_>,
     workspace_id: String,
     path: String,
+    worktree: Option<String>,
 ) -> AppResult<WorkspaceFileDiff> {
     let manager = state.workspaces.clone();
-    tokio::task::spawn_blocking(move || manager.diff_view(&workspace_id, &path))
-        .await
-        .map_err(error)?
+    tokio::task::spawn_blocking(move || {
+        manager.diff_view(&workspace_id, &path, worktree.as_deref())
+    })
+    .await
+    .map_err(error)?
 }
 // Windows 的目录联接和符号链接可能指向网络共享；解析前逐级拒绝重解析点。
 // 裸盘符（C:）与 verbatim 前缀（\\?\C:）单独调用 stat 会失败

@@ -53,13 +53,40 @@ fn snapshot(root: &Path) -> AppResult<Snapshot> {
         .map(|p| paths::bytes(root, &p).map(|b| (p, b)))
         .collect()
 }
+/// 构造对指定仓库目录执行的宿主 git 命令：禁用系统/全局配置（防源项目配置
+/// 与 hooks 注入）的同时，经 `GIT_CONFIG_COUNT` 显式注入 `safe.directory` 信任
+/// 该目录——它属于 git 的受保护配置（等效命令行级别），因此用户全局配置里的
+/// 例外被禁用后仍生效。背景：源目录所有权可能被第三方工具的沙箱账户改动
+/// （如 Codex 沙箱持有 `.git`），git 对所有权不匹配的仓库默认拒绝操作
+/// （dubious ownership），不注入会让「查看更改」、副本克隆与 worktree 代建
+/// 在这类仓库上全部失败。
+fn git_command(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo);
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "safe.directory")
+        .env("GIT_CONFIG_VALUE_0", repo.to_string_lossy().into_owned());
+    // GUI 宿主进程 spawn 控制台程序（git.exe）时 Windows 会分配新的控制台
+    // 窗口，表现为「查看更改」轮询期间终端窗口反复闪现；与 shell/pty 的
+    // spawn 保持一致显式抑制（同 shell/windows.rs 的 CREATE_NO_WINDOW）。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
 /// 准备隔离副本：git 源走无 checkout 克隆并补录追踪文件（含被 ignore 规则覆盖
 /// 但仍被 git 跟踪的文件），其他目录直接建空目录；随后把基线内容写入副本并打
 /// 沙箱授权。baseline 由调用方先以源目录快照初始化。
 fn prepare_replica(id: &str, source: &Path, root: &Path, baseline: &mut Snapshot) -> AppResult<()> {
     if source.join(".git").exists() {
         paths::check(&source.join(".git"))?;
-        let clone = Command::new("git")
+        let clone = git_command(source)
             .args([
                 "-c",
                 "core.hooksPath=NUL",
@@ -71,27 +98,17 @@ fn prepare_replica(id: &str, source: &Path, root: &Path, baseline: &mut Snapshot
             ])
             .arg(source)
             .arg(root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "NUL")
             .output();
         match clone {
             Ok(out) if out.status.success() => {
-                let has_head = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
+                let has_head = git_command(root)
                     .args(["rev-parse", "--verify", "HEAD"])
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "NUL")
                     .output()
                     .map_err(io)?
                     .status
                     .success();
-                let output = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
+                let output = git_command(root)
                     .args(["read-tree", if has_head { "HEAD" } else { "--empty" }])
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "NUL")
                     .output()
                     .map_err(io)?;
                 if !output.status.success() {
@@ -103,12 +120,8 @@ fn prepare_replica(id: &str, source: &Path, root: &Path, baseline: &mut Snapshot
                 // Git tracks files even when a later ignore rule matches.
                 // Query only our fresh replica config, then read original
                 // bytes through guarded paths (never run source hooks).
-                let tracked = Command::new("git")
-                    .arg("-C")
-                    .arg(root)
+                let tracked = git_command(root)
                     .args(["ls-files", "-z"])
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_CONFIG_GLOBAL", "NUL")
                     .output()
                     .map_err(io)?;
                 if !tracked.status.success() {
@@ -450,15 +463,11 @@ impl WorkspaceManager {
         let root = source.join(".worktrees").join(format!("harness-{prefix}"));
         let branch = format!("feat/session-{prefix}");
         fs::create_dir_all(source.join(".worktrees")).map_err(io)?;
-        let output = Command::new("git")
+        let output = git_command(&source)
             .args(["-c", "core.hooksPath=NUL"])
-            .arg("-C")
-            .arg(&source)
             .args(["worktree", "add"])
             .arg(&root)
             .args(["-b", &branch, "HEAD"])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "NUL")
             .output()
             .map_err(io)?;
         if !output.status.success() {
@@ -655,6 +664,7 @@ impl WorkspaceManager {
                 conflict: source.get(path) != before,
                 before_text: before.and_then(|b| String::from_utf8(b.clone()).ok()),
                 after_text: next.and_then(|b| String::from_utf8(b.clone()).ok()),
+                worktree: None,
             });
         }
         Ok((changes, after, source))
@@ -663,44 +673,48 @@ impl WorkspaceManager {
         let _lock = self.lock(id, false)?;
         let record = self.load(id)?;
         match record.info.execution_mode {
-            ExecutionMode::Worktree => self.worktree_changes(&record),
-            // 直接模式改动已落源项目，源项目本身可能带有用户未提交改动，
-            // 无法区分归属，不提供差异列表。
-            ExecutionMode::Direct => Ok(Vec::new()),
+            // worktree 与直接模式共用同一差异来源：扫描源项目下的 git worktree
+            //（含手动创建的）；源项目自身的未提交改动无法区分归属，仍不在差异中。
+            ExecutionMode::Worktree | ExecutionMode::Direct => self.worktree_changes(&record),
             ExecutionMode::Replica => Ok(self.changes(&record)?.0),
         }
     }
     /// 单文件 unified diff 视图（桌面端右侧面板懒加载）；未变更的文件返回 NOT_FOUND。
-    pub fn diff_view(&self, id: &str, path: &str) -> AppResult<WorkspaceFileDiff> {
+    /// worktree 改动按来源分支定位（同一文件可在多个 worktree 各有一条改动），
+    /// 副本模式的改动来源为 None。
+    pub fn diff_view(
+        &self,
+        id: &str,
+        path: &str,
+        worktree: Option<&str>,
+    ) -> AppResult<WorkspaceFileDiff> {
         let _lock = self.lock(id, false)?;
         let record = self.load(id)?;
         let change = match record.info.execution_mode {
-            ExecutionMode::Worktree => self.worktree_changes(&record)?,
-            ExecutionMode::Direct => Vec::new(),
+            ExecutionMode::Worktree | ExecutionMode::Direct => self.worktree_changes(&record)?,
             ExecutionMode::Replica => self.changes(&record)?.0,
         }
         .into_iter()
-        .find(|c| c.path == path)
+        .find(|c| c.path == path && c.worktree.as_deref() == worktree)
         .ok_or_else(|| AppError::new("NOT_FOUND", path))?;
         Ok(WorkspaceFileDiff {
             path: change.path.clone(),
             unified: diffview::render(&change, false),
         })
     }
-    /// worktree 模式差异：逐会话 worktree 执行 `git status --porcelain -z` 并汇总
-    /// （同路径以先到的会话为准）；无 source_hash/conflict 语义（改动即真实落盘）。
+    /// 源项目下 git worktree 的改动汇总（worktree 与直接模式共用）：枚举源项目
+    /// 目录树内的全部 git worktree（宿主登记的会话 worktree 与手动
+    /// `git worktree add` 创建的一视同仁），逐个汇总其相对分叉点的全部改动；
+    /// 每条改动带来源分支名（worktree 字段），同一文件路径在不同 worktree
+    /// 各自成条。无 source_hash/conflict 语义（改动即真实落盘），审阅只读。
     fn worktree_changes(&self, record: &Record) -> AppResult<Vec<FileChange>> {
         let mut changes = Vec::new();
-        let mut seen = BTreeSet::new();
-        for worktree in record.info.worktrees.values() {
-            let root = PathBuf::from(&worktree.path);
-            if !root.is_dir() {
-                continue;
-            }
-            for change in git_worktree_status(&root)? {
-                if seen.insert(change.path.clone()) {
-                    changes.push(change);
-                }
+        for entry in git_worktree_list(Path::new(&record.info.source_path))? {
+            for change in git_worktree_diff(&entry.path)? {
+                changes.push(FileChange {
+                    worktree: Some(entry.branch.clone()),
+                    ..change
+                });
             }
         }
         Ok(changes)
@@ -862,25 +876,47 @@ impl WorkspaceManager {
     }
 }
 
-/// 解析单个会话 worktree 的 `git status --porcelain=v1 -z --untracked-files=all` 输出
-/// 为 FileChange 列表；rename 条目（`R`/`C`）取目标路径并跳过随后的来源段。
-fn git_worktree_status(root: &Path) -> AppResult<Vec<FileChange>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "NUL")
+/// 解析单个 worktree 相对其分叉点的全部改动（已提交 + 暂存 + 未提交）：
+/// `git diff --name-status <merge-base>` 覆盖该分支自分叉以来的全部 tracked
+/// 改动——AI 按流程改完即提交，只看未提交改动会恒为空；`git status` 补充
+/// 未跟踪文件。before 取分叉点处内容，after 取 worktree 当前文件。
+/// 找不到主分支（空仓库、独立命名）时回退 HEAD，等价「未提交改动」语义。
+fn git_worktree_diff(root: &Path) -> AppResult<Vec<FileChange>> {
+    let base = main_branch_merge_base(root).unwrap_or_else(|| "HEAD".into());
+    let mut entries: Vec<(String, String)> = Vec::new();
+    // tracked 改动（已提交 + 暂存 + 未提交）；禁用 rename 检测，让改名呈现为
+    // 「删除旧路径 + 新增新路径」两条独立改动，避免 diff 各版本输出的路径
+    // 顺序差异。
+    let diff = git_command(root)
+        .args(["diff", "--name-status", "--no-renames", "-z", &base])
         .output()
         .map_err(io)?;
-    if !output.status.success() {
+    if !diff.status.success() {
         return Err(AppError::new(
             "GIT",
-            String::from_utf8_lossy(&output.stderr).into_owned(),
+            String::from_utf8_lossy(&diff.stderr).into_owned(),
         ));
     }
-    let mut parts = output.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
-    let mut entries = Vec::new();
+    let mut parts = diff.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
+    while let Some(raw) = parts.next() {
+        let status = std::str::from_utf8(raw).map_err(io)?;
+        let Some(path) = parts.next() else { break };
+        let path = std::str::from_utf8(path).map_err(io)?;
+        entries.push((status.to_owned(), path.to_owned()));
+    }
+    // 未跟踪文件不出现在 diff 里，经 status 的 `??` 条目补充；其余 status
+    // 条目已被 diff 覆盖。
+    let status = git_command(root)
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .output()
+        .map_err(io)?;
+    if !status.status.success() {
+        return Err(AppError::new(
+            "GIT",
+            String::from_utf8_lossy(&status.stderr).into_owned(),
+        ));
+    }
+    let mut parts = status.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
     while let Some(raw) = parts.next() {
         let text = std::str::from_utf8(raw).map_err(io)?;
         if text.len() < 4 {
@@ -891,14 +927,16 @@ fn git_worktree_status(root: &Path) -> AppResult<Vec<FileChange>> {
         if xy.contains('R') || xy.contains('C') {
             parts.next();
         }
-        entries.push((xy, path));
+        if xy == "??" {
+            entries.push(("A".into(), path));
+        }
     }
     entries
         .into_iter()
-        .map(|(xy, path)| {
-            let kind = if xy == "??" || xy.contains('A') {
+        .map(|(status, path)| {
+            let kind = if status == "A" {
                 "added"
-            } else if xy.contains('D') {
+            } else if status.contains('D') {
                 "deleted"
             } else {
                 "modified"
@@ -906,12 +944,12 @@ fn git_worktree_status(root: &Path) -> AppResult<Vec<FileChange>> {
             let before = if kind == "added" {
                 None
             } else {
-                git_show(root, &path).ok()
+                git_show_at(root, &base, &path).ok().map(normalize_newlines)
             };
             let after = if kind == "deleted" {
                 None
             } else {
-                Some(paths::bytes(root, &path)?)
+                Some(paths::bytes(root, &path).map(normalize_newlines)?)
             };
             Ok(FileChange {
                 path,
@@ -924,18 +962,61 @@ fn git_worktree_status(root: &Path) -> AppResult<Vec<FileChange>> {
                 after_text: after
                     .as_ref()
                     .and_then(|b| String::from_utf8(b.clone()).ok()),
+                worktree: None,
             })
         })
         .collect()
 }
 
-fn git_show(root: &Path, path: &str) -> AppResult<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["show", &format!("HEAD:{path}")])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "NUL")
+/// 探测仓库主分支引用并计算 HEAD 的分叉点：远程主分支优先（任务分支通常
+/// 基于最新远端主分支创建），回退本地 main/master；全部缺失或无共同祖先时
+/// 返回 None（调用方回退 HEAD，等价「未提交改动」语义）。
+fn main_branch_merge_base(root: &Path) -> Option<String> {
+    let candidates = [
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    ];
+    let main = candidates.into_iter().find(|candidate| {
+        git_command(root)
+            .args(["rev-parse", "--verify", "--quiet", candidate])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    })?;
+    let output = git_command(root)
+        .args(["merge-base", main, "HEAD"])
+        .output()
+        .ok()?;
+    let base = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !base.is_empty()).then_some(base)
+}
+
+/// 差异比较用的行尾归一化：git 仓库内存储为 LF，工作区文件在
+/// autocrlf=true 下是 CRLF——before（git show）与 after（文件系统）行尾
+/// 不一致会让行级 diff 把整个文件判为重写。展示用 diff 不关心行尾，统一
+/// 归一化为 LF（孤立的 \r 保留原样）。
+fn normalize_newlines(bytes: Vec<u8>) -> Vec<u8> {
+    if !bytes.contains(&b'\r') {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut iter = bytes.into_iter().peekable();
+    while let Some(byte) = iter.next() {
+        if byte == b'\r' && iter.peek() == Some(&b'\n') {
+            iter.next();
+            out.push(b'\n');
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+fn git_show_at(root: &Path, base: &str, path: &str) -> AppResult<Vec<u8>> {
+    let output = git_command(root)
+        .args(["show", &format!("{base}:{path}")])
         .output()
         .map_err(io)?;
     if !output.status.success() {
@@ -945,4 +1026,66 @@ fn git_show(root: &Path, path: &str) -> AppResult<Vec<u8>> {
         ));
     }
     Ok(output.stdout)
+}
+
+/// 源项目目录树内的一个 git worktree：绝对路径与显示用分支名。
+struct GitWorktreeEntry {
+    path: PathBuf,
+    branch: String,
+}
+
+/// 枚举源项目目录树内的 git worktree（不含主工作区本身）：解析
+/// `git worktree list --porcelain`，只保留路径位于源项目目录内的条目——
+/// 宿主登记的会话 worktree 与手动 `git worktree add` 创建的都在此范围；
+/// 建在源项目外（或指向其他盘符/目录）的 worktree 不纳入差异审阅。
+/// 分支名取 `refs/heads/` 之后的短名；detached HEAD 的 worktree 用目录名兜底。
+/// 源目录不是 git 仓库或 worktree 目录已删除时返回空集/跳过，不报错。
+fn git_worktree_list(source: &Path) -> AppResult<Vec<GitWorktreeEntry>> {
+    if !source.join(".git").exists() {
+        return Ok(Vec::new());
+    }
+    let output = git_command(source)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .map_err(io)?;
+    if !output.status.success() {
+        return Err(AppError::new(
+            "GIT",
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    let source = dunce::canonicalize(source).map_err(io)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parsed: Vec<(PathBuf, Option<String>)> = Vec::new();
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            parsed.push((PathBuf::from(path), None));
+        } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
+            && let Some((_, slot)) = parsed.last_mut()
+        {
+            *slot = Some(branch.to_owned());
+        }
+    }
+    let mut entries: Vec<GitWorktreeEntry> = parsed
+        .into_iter()
+        .filter_map(|(path, branch)| {
+            let canonical = dunce::canonicalize(&path).ok()?;
+            if canonical == source || !canonical.starts_with(&source) {
+                return None;
+            }
+            let branch = branch.unwrap_or_else(|| {
+                canonical
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| canonical.to_string_lossy().into_owned())
+            });
+            Some(GitWorktreeEntry {
+                path: canonical,
+                branch,
+            })
+        })
+        .collect();
+    // 排序保证多次轮询的输出顺序稳定（git 的列举顺序不承诺稳定）。
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
 }

@@ -25,9 +25,13 @@ impl ColorChoice {
     }
 }
 
-/// 变更清单行：path、kind 与冲突标注。
+/// 变更清单行：来源 worktree（如有）、path、kind 与冲突标注。
 pub fn summary_line(change: &FileChange) -> String {
-    let mut line = format!("{} [{}]", change.path, change.kind);
+    let mut line = String::new();
+    if let Some(worktree) = &change.worktree {
+        line.push_str(&format!("[{worktree}] "));
+    }
+    line.push_str(&format!("{} [{}]", change.path, change.kind));
     if change.conflict {
         line.push_str(" CONFLICT（暂不可 apply，需先处理原项目侧改动）");
     }
@@ -162,5 +166,18 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("a.txt [modified]"));
         assert!(text.contains("不渲染正文"));
+    }
+
+    #[test]
+    fn summary_line_prefixes_worktree_source() {
+        let mut worktree_change = change("modified", Some("a"), Some("b"), false);
+        worktree_change.worktree = Some("feat/task-a".into());
+        let line = summary_line(&worktree_change);
+        assert!(line.starts_with("[feat/task-a] a.txt [modified]"), "{line}");
+        // 副本模式改动无来源前缀。
+        assert_eq!(
+            summary_line(&change("modified", Some("a"), Some("b"), false)),
+            "a.txt [modified]"
+        );
     }
 }

@@ -2836,6 +2836,19 @@ h1 {
   overflow: auto;
   min-height: 0;
 }
+.diff-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 13px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.diff-group-title svg {
+  flex-shrink: 0;
+}
 .diff-file {
   border-top: 1px solid var(--border);
 }
@@ -2867,6 +2880,8 @@ h1 {
   font: inherit;
   flex: 1;
   min-width: 0;
+  /* 覆盖全局 button 的 justify-content: center：文件名靠左，右侧留给统计与 kind 标签 */
+  justify-content: flex-start;
   text-align: left;
 }
 .diff-file-toggle svg {

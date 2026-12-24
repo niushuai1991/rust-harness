@@ -162,23 +162,47 @@ describe("改动审阅视图（右侧面板）", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     await screen.findByText("查询失败");
   });
-  it("直接执行位置不请求差异，只显示只读提示", async () => {
-    mocks.command.mockImplementation(async (name: string) => {
-      if (name === "workspace_diff") throw new Error("不应请求差异");
-      return [];
-    });
+  it("直接执行位置展示源项目下 worktree 改动：按来源分组、只读、按来源请求 diff", async () => {
+    mockBackend(
+      [
+        change({ path: "a.rs", worktree: "feat/task-a" }),
+        change({ path: "b.rs", worktree: "feat/task-a" }),
+        change({ path: "a.rs", worktree: "fix/task-b" }),
+      ],
+      { path: "a.rs", unified: UNIFIED },
+    );
     render(<ChangesView workspaceId="w" executionMode="direct" />);
-    await screen.findByText("改动已直接写入源项目");
-    expect(screen.queryByRole("button", { name: "刷新" })).not.toBeInTheDocument();
+    await screen.findByText("feat/task-a");
+    // 分组组头显示来源分支名。
+    expect(screen.getByText("feat/task-a")).toBeInTheDocument();
+    expect(screen.getByText("fix/task-b")).toBeInTheDocument();
+    // 只读：无勾选框、无同步动作。
+    expect(screen.queryByLabelText(/选择 /)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "同步选中文件" })).not.toBeInTheDocument();
-    expect(screen.getByText(/直接执行位置：改动已写入源项目，无需审阅同步/)).toBeInTheDocument();
-    expect(mocks.command).not.toHaveBeenCalledWith("workspace_diff", expect.anything());
+    // 同一文件在两个 worktree 各一条；展开 fix/task-b 组的 a.rs 时按来源请求 diff。
+    const rows = screen.getAllByRole("button", { name: /a\.rs$/ });
+    expect(rows).toHaveLength(2);
+    fireEvent.click(rows[1]);
+    await screen.findByText("+new line");
+    expect(mocks.command).toHaveBeenCalledWith("workspace_file_diff", {
+      workspaceId: "w",
+      path: "a.rs",
+      worktree: "fix/task-b",
+    });
   });
-  it("worktree 执行位置保留刷新但不显示同步动作", async () => {
+  it("直接执行位置无 worktree 改动时显示空态", async () => {
     mockBackend([]);
-    render(<ChangesView workspaceId="w" executionMode="worktree" />);
-    await screen.findByText("工作副本没有待同步更改");
+    render(<ChangesView workspaceId="w" executionMode="direct" />);
+    await screen.findByText("源项目下没有 worktree 改动");
     expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "同步选中文件" })).not.toBeInTheDocument();
+  });
+  it("worktree 执行位置展示分组改动但不显示同步动作", async () => {
+    mockBackend([change({ path: "a.rs", worktree: "feat/session-sess" })]);
+    render(<ChangesView workspaceId="w" executionMode="worktree" />);
+    await screen.findByText("feat/session-sess");
+    expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/选择 /)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "同步选中文件" })).not.toBeInTheDocument();
   });
 });
