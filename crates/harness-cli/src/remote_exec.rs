@@ -428,6 +428,31 @@ pub async fn remote_exec(
             runtime.questions.resolve(field(&params, "id")?, answer)?;
             Ok(Value::Null)
         }
+        // 项目 Hook 审核：手机端回合因 Hook 未信任挂起时，用户在弹窗里逐条信任或撤销
+        // （与桌面 HookTrustPanel 同一批 runtime 方法）。
+        "hooks_project_review" => runtime
+            .review_project_hooks(field(&params, "sessionId")?)
+            .await
+            .and_then(value),
+        "hooks_project_trust" => {
+            runtime
+                .trust_project_hook(field(&params, "sessionId")?, field(&params, "digest")?)
+                .await?;
+            Ok(Value::Null)
+        }
+        "hooks_project_revoke" => {
+            runtime
+                .revoke_project_hook(field(&params, "sessionId")?, field(&params, "digest")?)
+                .await?;
+            Ok(Value::Null)
+        }
+        "hooks_compatibility_get" => runtime.hook_compatibility_mode().await.and_then(value),
+        "hooks_compatibility_set" => {
+            runtime
+                .set_hook_compatibility_mode(field(&params, "mode")?)
+                .await?;
+            Ok(Value::Null)
+        }
         "plan_overview" => runtime.store.latest_states().await.and_then(value),
         "model_list" => runtime.models.list_models().await.and_then(value),
         "provider_list" => runtime.models.list_providers().await.and_then(value),

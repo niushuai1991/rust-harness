@@ -753,6 +753,7 @@ export default function App() {
     const offEvents = subscribeRemoteEvent((event) => {
       useChat.getState().receive(event);
       if (event.type !== "durable") return;
+      if (event.event.kind === "hook.trust.required") noteHookTrustRequired(event.event.sessionId);
       if (event.event.kind === "turn.end" && activeSessionId.current === event.event.sessionId)
         void loadLatestTimeline(event.event.sessionId);
       if (event.event.kind === "turn.start") refreshSessionOrderOnTurnStart(event.event.sessionId);
@@ -1849,11 +1850,15 @@ export default function App() {
     setShowJumpBottom(false);
     node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
   }
+  // 项目 Hook 需要审核：桌面 Channel 与手机远程事件流两条通道共用同一登记入口。
+  // 手机端漏掉这条会在回合挂起等待信任时永远停在「正在思考中」且无审核入口。
+  function noteHookTrustRequired(sessionId: string) {
+    setPendingHookReviews((old) => (old.includes(sessionId) ? old : [...old, sessionId]));
+  }
   function receiveEvent(event: LiveEvent) {
     useChat.getState().receive(event);
     if (event.type === "durable" && event.event.kind === "hook.trust.required") {
-      const id = event.event.sessionId;
-      setPendingHookReviews((old) => (old.includes(id) ? old : [...old, id]));
+      noteHookTrustRequired(event.event.sessionId);
     }
     if (
       event.type === "durable" &&
@@ -1899,7 +1904,9 @@ export default function App() {
       else await send(id, input, modelId, receiveEvent, undefined, effort);
     });
     setRunning((old) => ({ ...old, [id]: false }));
-    setPendingHookReviews((old) => old.filter((item) => item !== id));
+    // Hook 审核状态不在此清理：命令受理窗口结束不代表回合结束——回合可能仍在
+    // 挂起等待项目 Hook 信任，清掉会让审核弹窗提前消失、用户无法自救。
+    // 弹窗只由用户关闭（取消回合）或信任完成（onComplete）收起。
     useChat.getState().clearStream(id);
     if (activeSessionId.current === id) await loadLatestTimeline(id);
   }
