@@ -2,6 +2,8 @@
 //!
 //! 宿主（桌面壳）通过 [`RemoteHost`] 注入 KV、事件源、命令执行器与状态上报，
 //! 本 crate 不依赖 GUI 框架，可独立测试。
+pub mod audit;
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,0 +1,14 @@
+[package]
+name = "harness-dist-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "构建期工具：把前端产物目录打包成 tar.gz 归档（CLI 服务构建期嵌入手机页面用）"
+
+[dependencies]
+flate2 = { workspace = true }
+tar = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

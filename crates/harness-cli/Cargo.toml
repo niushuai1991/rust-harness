@@ -15,7 +15,11 @@ harness-runtime.workspace = true
 harness-platform.workspace = true
 harness-orchestration.workspace = true
 harness-browser.workspace = true
+harness-remote.workspace = true
+harness-remote-protocol.workspace = true
+async-trait = { workspace = true }
 futures.workspace = true
+tokio-util = { workspace = true }
 tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,7 +33,13 @@ unicode-width.workspace = true
 webbrowser = "1"
 chrono.workspace = true
 
+[build-dependencies]
+harness-dist-pack.workspace = true
+
 [dev-dependencies]
 base64.workspace = true
+harness-relay.workspace = true
+axum = { workspace = true }
+tokio-tungstenite.workspace = true
 tempfile.workspace = true
 tokio-util = { workspace = true, features = ["compat"] }

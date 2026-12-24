@@ -12,6 +12,7 @@
 | [双供应商、多协议接入](specs/multi-protocol.md) | 固定供应商目录、三协议适配、配置迁移及桌面和 CLI 接入。 |
 | [P1 验收与缺口补齐](specs/p1-acceptance.md) | P1 验收范围、附件及插件缺口、安装清理和完成门槛。 |
 | [CLI 命令行 Agent 调用](specs/cli.md) | `harness` 命令行 run/chat/diff/apply/models/sessions 能力，提供命令行调用入口。 |
+| [CLI 服务模式](specs/cli-service-mode.md) | `harness serve` 服务模式：CLI 进程常驻，复用远程链路接入手机浏览器，命令在 CLI 侧直接执行。 |
 | [ACP 协议接口](specs/acp.md) | `harness acp` 子命令：Agent Client Protocol v1 agent 端，供编辑器客户端接入。 |
 | [LSP 语言服务集成](specs/lsp.md) | 只读五件套 LSP 工具（诊断/悬停/定义/引用/符号），通用 server 配置，默认 rust-analyzer。 |
 | [内置浏览器集成](specs/browser.md) | Agent 会话 browser_* 工具组（headless CDP）与桌面端 WebView2 可视后端，「网页」面板人机共用同一实例。 |
