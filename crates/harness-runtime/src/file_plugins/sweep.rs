@@ -39,10 +39,18 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        match Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
+        // GUI 宿主进程 spawn 控制台程序（tasklist.exe）时 Windows 会分配新的
+        // 控制台窗口，表现为宿主启动清扫插件缓存期间终端窗口反复闪现；与
+        // shell/pty/workspace 的 spawn 保持一致显式抑制（同 shell/windows.rs
+        // 的 CREATE_NO_WINDOW）。
+        let mut command = Command::new("tasklist");
+        command.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]);
         {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW
+            command.creation_flags(0x0800_0000);
+        }
+        match command.output() {
             Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")),
             Err(_) => true,
         }
