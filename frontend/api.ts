@@ -1,7 +1,24 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { rpcCommand } from "./remoteTransport";
 import type { LiveEvent } from "./types";
-export const desktop = () => isTauri();
+
+/**
+ * 宿主前端（主窗口）才具备 Tauri IPC 权限：「网页」面板加载的任意页面
+ * （含手机连接地址）同样有 Tauri 注入，但不被 ACL capability 覆盖，invoke
+ * 一律被拒（Command X not allowed by ACL）——这些页面必须走浏览器 WS 路径。
+ * 面板 URL 校验禁止宿主形态地址（.localhost 后缀与 127.0.0.1:1420），按
+ * origin 区分即可靠：打包宿主为 tauri.localhost，开发宿主为 devUrl 1420。
+ */
+export function isHostFrontendOrigin(hostname: string, port: string): boolean {
+  return hostname === "tauri.localhost" || (hostname === "127.0.0.1" && port === "1420");
+}
+
+export const desktop = () => desktopAt(window.location.hostname, window.location.port, isTauri());
+
+/** 桌面模式判定组合（纯函数，便于测试）：Tauri 注入与宿主 origin 必须同时成立。 */
+export function desktopAt(hostname: string, port: string, hasTauriInjection: boolean): boolean {
+  return hasTauriInjection && isHostFrontendOrigin(hostname, port);
+}
 export async function command<T>(name: string, body?: unknown): Promise<T> {
   if (desktop())
     return invoke<T>(name, body === undefined ? {} : (body as Record<string, unknown>));

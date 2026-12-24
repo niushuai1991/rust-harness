@@ -1,5 +1,5 @@
 import { fileTokenUnderCursor, completeFile } from "./fileMentions";
-import { Channel, isTauri } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -584,7 +584,7 @@ export default function App() {
   // 模型在内嵌浏览器打开页面时按归属会话联动右侧「网页」视图：payload 为
   // {url, sessionId}；归属非当前会话（自动化/子代理）只记录不弹出。旧宿主纯 URL 回退当前会话。
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!desktop()) return;
     let disposed = false,
       stop = () => {};
     listen<unknown>("web-panel-agent-open", (event) => {
@@ -609,7 +609,7 @@ export default function App() {
   }, []);
   // 自动化任务到点执行（含手动触发）后同步侧栏：后端推事件，这里拉取单会话增量合入，不自动打开。
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!desktop()) return;
     let disposed = false,
       stop = () => {};
     listen<string>("automation-session-created", (event) => {

@@ -352,6 +352,57 @@ mod end_to_end {
             .unwrap();
     }
 
+    /// ChatCompletions mock：每个请求都回复流式 "finished"（无工具调用）。
+    async fn mock_finished() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut bytes = Vec::new();
+                let header_end = loop {
+                    let mut buffer = [0u8; 4096];
+                    let n = socket.read(&mut buffer).await.unwrap();
+                    if n == 0 {
+                        break bytes.len();
+                    }
+                    bytes.extend_from_slice(&buffer[..n]);
+                    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&bytes[..header_end]).to_lowercase();
+                if let Some(length) = headers.lines().find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())?
+                }) {
+                    while bytes.len() < header_end + length {
+                        let mut buffer = [0u8; 4096];
+                        let n = socket.read(&mut buffer).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&buffer[..n]);
+                    }
+                }
+                // Token-budget enforcement requires usage on every successful model response.
+                let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(body.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+            }
+        });
+        base
+    }
+
     async fn recv_payload(ws: &mut Ws) -> Payload {
         let deadline = std::time::Duration::from_secs(10);
         loop {
@@ -444,5 +495,163 @@ mod end_to_end {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// 手机发送消息后的事件流契约：runtime 的 LiveEvent（user.message、
+    /// turn.start、delta、turn.end）必须经桥接 event 帧到达手机——手机端
+    /// 发送只等 10 秒受理，时间线渲染完全依赖这条流（真机缺陷排查）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_send_streams_events_back_to_phone() {
+        use harness_contracts::LiveEvent;
+        let port = spawn_relay().await;
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = harness_runtime::Runtime::open(temp.path().join("host"))
+            .await
+            .unwrap();
+        let orch = harness_orchestration::install(runtime.clone()).unwrap();
+        runtime
+            .store
+            .set(KV_SERVER_URL, &json!(format!("http://127.0.0.1:{port}")))
+            .await
+            .unwrap();
+        let args = ServeArgs::default();
+        let config = resolve_relay_config(&runtime, &args).await.unwrap();
+        let host = Arc::new(CliHost::new(runtime.clone(), orch, config, &args));
+        harness_remote::spawn(host.clone()).unwrap();
+        let token = {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "等待房间 token 超时"
+                );
+                if let Some(token) = runtime
+                    .store
+                    .get(KV_TOKEN)
+                    .await
+                    .unwrap()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                {
+                    break token;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        let mut phone = connect_phone_token(port, &token).await;
+
+        // mock 模型 + 工作区 + 会话，全部经手机命令回环完成。
+        let base = mock_finished().await;
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        runtime
+            .models
+            .save_provider(
+                serde_json::from_value(json!({
+                    "id": "fixture", "name": "fixture", "builtin": false,
+                    "credentialRef": "test/none", "defaultModel": "mock",
+                    "endpoints": [{"apiMode": "chatCompletions", "baseUrl": base}],
+                }))
+                .unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        runtime
+            .models
+            .save_model(
+                serde_json::from_value(json!({
+                    "id": "mock", "name": "mock", "providerId": "fixture",
+                    "apiMode": "chatCompletions", "model": "model",
+                    "credentialRef": "test/none", "baseUrl": base,
+                    "maxOutputTokens": 1024,
+                }))
+                .unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        send_cmd(
+            &mut phone,
+            1,
+            "workspace_open",
+            json!({"path": source.to_str().unwrap()}),
+        )
+        .await;
+        let Payload::CmdRes {
+            id: 1,
+            ok: true,
+            result: workspace,
+            ..
+        } = recv_payload(&mut phone).await
+        else {
+            panic!("workspace_open 应成功");
+        };
+        let workspace_id = workspace.unwrap()["id"].as_str().unwrap().to_string();
+        send_cmd(
+            &mut phone,
+            2,
+            "session_create",
+            json!({"workspaceId": workspace_id, "title": "新会话"}),
+        )
+        .await;
+        let Payload::CmdRes {
+            id: 2,
+            ok: true,
+            result: session,
+            ..
+        } = recv_payload(&mut phone).await
+        else {
+            panic!("session_create 应成功");
+        };
+        let session_id = session.unwrap()["id"].as_str().unwrap().to_string();
+
+        // 发送消息：cmd-res 阻塞到回合结束；期间收集全部 event 帧。
+        send_cmd(
+            &mut phone,
+            3,
+            "session_send",
+            json!({"sessionId": session_id, "text": "总结项目", "modelId": "mock"}),
+        )
+        .await;
+        let mut events: Vec<LiveEvent> = Vec::new();
+        let mut send_settled = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !send_settled {
+            assert!(tokio::time::Instant::now() < deadline, "等待回合完成超时");
+            match recv_payload(&mut phone).await {
+                Payload::Event { live } => {
+                    if let Ok(event) = serde_json::from_value::<LiveEvent>(live) {
+                        events.push(event);
+                    }
+                }
+                Payload::CmdRes { id, ok, error, .. } => {
+                    assert_eq!(id, 3, "unexpected cmd-res");
+                    assert!(ok, "session_send 失败：{error:?}");
+                    // 成功结果为 Value::Null（JSON null 反序列化后 Option 为 None）。
+                    send_settled = true;
+                }
+                other => panic!("unexpected payload: {other:?}"),
+            }
+        }
+        let kinds: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                LiveEvent::Durable { event } => Some(event.kind.as_str()),
+                LiveEvent::Delta { .. } => Some("delta"),
+                LiveEvent::Status { .. } => Some("status"),
+            })
+            .collect();
+        for kind in ["inbox.queued", "turn.start", "user.message", "turn.end"] {
+            assert!(
+                kinds.contains(&kind),
+                "手机应收到 {kind} 事件帧，实际：{kinds:?}"
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, LiveEvent::Delta { .. })),
+            "手机应收到流式 delta 事件"
+        );
     }
 }
