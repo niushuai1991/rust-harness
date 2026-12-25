@@ -719,6 +719,10 @@ fn mcp_environment_block(
         "PROGRAMFILES",
         "WINDIR",
         "PATHEXT",
+        // powershell.exe 在缺 PSModulePath 的精简环境下冷启动会走
+        // 20~30 秒的慢路径（GitHub 2025-12 runner 镜像实测），
+        // 必须透传以保持子进程启动速度。
+        "PSModulePath",
     ] {
         if let Some(value) = std::env::var_os(name) {
             entries.push((name.to_owned(), value.to_string_lossy().into_owned()));
@@ -1331,5 +1335,23 @@ mod path_grant_tests {
         ensure_world_read_execute(temp.path()).unwrap();
         assert!(world_grant_present(temp.path()).unwrap());
         ensure_world_read_execute(temp.path()).unwrap();
+    }
+
+    #[test]
+    fn environment_block_carries_powershell_module_path() {
+        // 回归：GitHub runner 镜像（2025-12）上，精简环境块缺 PSModulePath 时
+        // powershell.exe 冷启动从亚秒级退化到 20~30 秒，导致 mcp_stdio 测试
+        // 超时失败。白名单必须透传 PSModulePath。
+        assert!(
+            std::env::var_os("PSModulePath").is_some(),
+            "test host must have PSModulePath",
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let block = mcp_environment_block(temp.path(), &std::collections::BTreeMap::new());
+        let text = String::from_utf16_lossy(&block);
+        assert!(
+            text.split('\0').any(|e| e.starts_with("PSModulePath=")),
+            "environment block missing PSModulePath: {text:?}",
+        );
     }
 }
