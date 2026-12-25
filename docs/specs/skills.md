@@ -2,7 +2,7 @@
 
 - 日期：2026-11-07（计划批准）
 - 状态：现行规范
-- 范围：技能目录（项目级 + 用户级 + 兜底扫描）、frontmatter 解析、catalog 注入系统提示、`$name` 显式提及全文注入、禁用名单落库；CLI 管理子命令/`/skills`/`$` 补全与桌面面板/composer 补全；承接[配置预设分层规范](config-presets.md)列为另行立项的 skills 启停项，并落地斜杠快捷指令当时列为非目标的 codex `$` skill 体系。
+- 范围：技能目录（项目级 + 用户级 + 兜底扫描）、frontmatter 解析、catalog 注入系统提示、`$name` 显式提及全文注入、禁用名单落库；CLI 管理子命令与桌面面板/composer 补全；承接[配置预设分层规范](config-presets.md)列为另行立项的 skills 启停项，并落地斜杠快捷指令当时列为非目标的 codex `$` skill 体系。
 
 ## 背景与范围
 
@@ -12,8 +12,8 @@
 
 - **技能目录与发现**：项目级 `.agents/skills/<name>/SKILL.md` + 用户级 `~/.agents/skills/` + 工作副本内其余任意 `SKILL.md` 兜底扫描（向后兼容 `scripts/p1-desktop-cdp.mjs` fixture 的 `.skills/p1/SKILL.md`）。
 - **catalog 注入**：系统提示注入带 name/description 的技能目录与触发规则文本，模型自主按描述匹配并按需读取。
-- **`$name` 显式提及**：用户消息中 `$name` 命中技能时宿主读取 SKILL.md 全文注入该回合；CLI 行编辑器与桌面输入框提供 `$` 补全弹窗。
-- **启停管理**：技能可禁用/启用，禁用名单落 SQLite；CLI 管理子命令 + REPL 查看命令 + 桌面管理面板。
+- **`$name` 显式提及**：用户消息中 `$name` 命中技能时宿主读取 SKILL.md 全文注入该回合；桌面输入框提供 `$` 补全弹窗。
+- **启停管理**：技能可禁用/启用，禁用名单落 SQLite；CLI 管理子命令 + 桌面管理面板。
 
 设计参考 codex skills 体系（SKILL.md + frontmatter + catalog 注入 + `$` sigil + 宿主全文注入），按本项目体量简化。参考仓库：`D:\code\codex`（`codex-rs/skills`、`codex-rs/ext/skills`）。
 
@@ -59,10 +59,6 @@
 ### 各端接入
 
 **CLI 管理（manage.rs）**：`harness skills list|enable|disable`（仿 presets 子命令模式）；`list` 输出 name/scope/path/description/broken 与启停状态，`enable/disable` 以 path 为参写禁用名单。
-
-**CLI REPL（slash.rs + chat.rs）**：注册 `/skills` 只读命令，按排序列出当前工作副本生效技能（含禁用标记）；不影响审批与回合流程。
-
-**CLI 行编辑器（line_editor.rs）**：`popup_mode` 扩展——光标处 token 以 `$` 开头时返回新 `PopupMode::Skills`，候选来自注入的技能名单（仿 `picker.models` 注入路径）；`apply_completion` 补全为 `$name ` 并补尾随空格；Esc dismiss 与现有 slash 弹窗语义一致。
 
 **桌面（src-tauri + frontend/）**：
 

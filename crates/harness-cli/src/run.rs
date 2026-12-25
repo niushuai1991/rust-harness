@@ -180,7 +180,7 @@ pub async fn execute(runtime: Arc<Runtime>, args: Args) -> AppResult<i32> {
 }
 
 /// 单轮执行的会话与渲染参数。
-pub(crate) struct TurnContext {
+struct TurnContext {
     pub session_id: String,
     pub workspace_id: String,
     pub provider: Arc<dyn harness_runtime::model::ModelProvider>,
@@ -189,12 +189,8 @@ pub(crate) struct TurnContext {
     pub color: ColorChoice,
 }
 
-/// 单轮执行内核：入队 → 事件泵 → 子代理收尾 → 终行 result。run 与 chat 共用。
-pub(crate) async fn turn_once(
-    runtime: Arc<Runtime>,
-    context: TurnContext,
-    prompt: &str,
-) -> AppResult<i32> {
+/// 单轮执行内核：入队 → 事件泵 → 子代理收尾 → 终行 result。
+async fn turn_once(runtime: Arc<Runtime>, context: TurnContext, prompt: &str) -> AppResult<i32> {
     let TurnContext {
         session_id,
         workspace_id,
@@ -470,7 +466,7 @@ fn read_stdin_to_string() -> AppResult<String> {
 }
 
 /// 工作区与会话解析：--session 绑定校验；按 source_path 复用最新工作区；脏副本拒绝。
-pub(crate) async fn resolve_session_target(
+async fn resolve_session_target(
     runtime: &Arc<Runtime>,
     cwd: Option<&Path>,
     workspace: Option<&str>,

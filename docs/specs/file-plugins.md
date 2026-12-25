@@ -56,7 +56,7 @@
 
 - 发现：`commands/*.md` + 清单 `commands` 路径；frontmatter `name`/描述，非法名跳过。
 - 展开：正文 `$ARGUMENTS` 模板替换并追加参数；命令名空间化为 `插件名:命令名`。
-- 端面：CLI REPL `/plugins` 列表与 `/插件名:命令 参数` 展开为消息；桌面 composer 菜单合并插件命令，发送前经后端同一展开语义（未命中原样放行）。
+- 端面：桌面 composer 菜单合并插件命令，发送前经后端同一展开语义（未命中原样放行）。
 - `harness run` 非交互模式不展开斜杠命令，原样传递：单次执行无补全语境，命令展开会隐式改写输入语义。
 
 ### 插件 Hook（二期）
@@ -94,7 +94,7 @@
 
 运行时单实现：`file_plugins` 模块挂 `Runtime`，CLI 与桌面消费同一层，UI 不独立决定是否执行。
 
-- CLI：`harness plugin list/install/enable/disable/uninstall/configure` 与 `harness plugin marketplace add/list/update/remove`；REPL `/plugins`。
+- CLI：`harness plugin list/install/enable/disable/uninstall/configure` 与 `harness plugin marketplace add/list/update/remove`。
 - 桌面：设置页「插件与权限」内嵌文件插件管理面板（市场添加/更新/移除、条目浏览与一键安装、已装启停/卸载）；composer 斜杠菜单合并插件命令。
 - 与 WASM 插件并存：命名空间天然区分（WASM 工具 `plugin__<id>__<tool>`，文件插件 MCP 工具前缀 `mcp__plugin_<插件>_<服务器>_<工具>`）；启用状态、信任准入与工作区策略各自独立，互不影响。
 

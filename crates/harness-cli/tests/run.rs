@@ -343,21 +343,6 @@ async fn run_lists_models_when_none_selected() {
 }
 
 #[tokio::test]
-async fn chat_requires_tty() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = source_dir(dir.path());
-    let output = harness(&host_dir(&dir))
-        .args(["chat", "-C", source.to_str().unwrap()])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("TTY"), "stderr: {stderr}");
-}
-
-#[tokio::test]
 async fn run_forwards_supported_effort_to_model() {
     let base = mock_finished().await;
     let dir = tempfile::tempdir().unwrap();

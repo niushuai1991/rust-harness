@@ -2,14 +2,13 @@
 
 - 日期：2026-11-05（计划拟制）
 - 状态：现行规范
-- 范围：`harness` 命令行 run/chat/diff/apply/models/sessions 能力，参考 codex CLI 设计（本地仓库 `D:\code\codex`）。
+- 范围：`harness` 命令行 run/diff/apply/models/sessions 能力，参考 codex CLI 设计（本地仓库 `D:\code\codex`）。
 
 ## 背景与目标
 
 `harness` 二进制（`crates/harness-cli`）此前只提供 JSON-RPC 接口（`rpc` stdio 长连接、`call` 单次调用），在命令行完成一次 Agent 任务需要 SDK 或手工构造 JSON-RPC 报文。本规范约定直接的命令行能力：
 
 - `run`：一次性执行任务，流式输出过程与结果后退出（对标 `codex exec`）。
-- `chat`：终端交互式循环对话（简化版交互模式）。
 - `diff` / `apply`：审阅隔离工作副本的具体改动并同步回原项目，补全项目核心工作流的命令行闭环。
 - `sessions` / `models`：会话查看与模型管理。
 
@@ -74,8 +73,6 @@ CLI 的作用域隔离无法纯客户端实现：runtime 在写入 `inbox.queued
 | 缺省 PROMPT | TTY | 启动报错（对齐 codex exec：不挂起等待） | 同左 |
 | 缺省 PROMPT | 管道 | — | 读 stdin 至 EOF 作为提示词；输入为空报错 |
 
-`chat` 的 stdin 消费约定：REPL 行读取与审批 y/n 读取是**同一 stdin 的串行消费者**——回合进行中 REPL 不读取输入，审批完成后才回到提示符；EOF 或 `/quit` 退出。`chat` 启动时校验 stdin 为 TTY，否则报错。
-
 ## 工作区与会话初始化规则
 
 - `--session <id>` 与 `--workspace <id>` 互斥，同时给出即报错。
@@ -84,14 +81,12 @@ CLI 的作用域隔离无法纯客户端实现：runtime 在写入 `inbox.queued
   - 无匹配 → `workspace.create`；
   - 多个匹配 → 取 `created_at` 最新；`--workspace <id>` 显式指定优先；
   - 副本存在未应用改动（`workspace.diff` 非空）→ 拒绝启动，提示先经 `harness diff`/`apply` 处理，或用 `--workspace <id>`/`--session <id>` 显式复用（显式复用时打印警告，避免旧改动污染新任务）。
-- `chat` 初始化：cwd 规则同 run；模型 = `-m` > settings `cli.default_model` > 报错并列出可用模型；会话默认新建，`--session` 续聊；审批默认 `ask`（chat 必然 TTY），`/approval` 运行时切换；`/model` 切换只影响后续回合。
 
 ## 其余设计决策
 
-1. **REPL 形态**：简单 readline 循环加流式纯文本输出，不引入 ratatui 全屏 TUI。（体验升级已由[输入框斜杠快捷指令规范](slash-commands.md)落地：crossterm 行编辑与 `/` 补全弹窗，仍不做全屏 TUI。）
-2. **默认模型**：优先级为 `-m/--model` > settings 键 `cli.default_model`（经 `Store::get/set` 读写）> 报错并列出可用模型。`models default <id>` 设置前经 `models.list_models()` 校验存在，不存在拒绝保存；`models default`（无参）查看当前值；`models default --clear` 清除（写 `Null` 视为未设置）。
-3. **参数解析**：`clap 4`（derive）；`rpc` 与 `call` 行为保持不变。
-4. **数据目录**：`--data-dir` > 环境变量 `RUST_HARNESS_DATA_DIR` > 默认 `~/.RustHarness`（Windows `%USERPROFILE%\.RustHarness`）；不自动迁移旧 `%LOCALAPPDATA%\RustHarness`，需用户手工搬迁。工作区记录内嵌的 `replicaPath` 绝对路径在搬迁后于加载期自愈回写为当前数据目录下的位置（记录 `id` 不匹配仍拒绝），手工搬迁后工作区无需修数据即可恢复。`host.lock` 独占与桌面端互斥的关系不变。
+1. **默认模型**：优先级为 `-m/--model` > settings 键 `cli.default_model`（经 `Store::get/set` 读写）> 报错并列出可用模型。`models default <id>` 设置前经 `models.list_models()` 校验存在，不存在拒绝保存；`models default`（无参）查看当前值；`models default --clear` 清除（写 `Null` 视为未设置）。
+2. **参数解析**：`clap 4`（derive）；`rpc` 与 `call` 行为保持不变。
+3. **数据目录**：`--data-dir` > 环境变量 `RUST_HARNESS_DATA_DIR` > 默认 `~/.RustHarness`（Windows `%USERPROFILE%\.RustHarness`）；不自动迁移旧 `%LOCALAPPDATA%\RustHarness`，需用户手工搬迁。工作区记录内嵌的 `replicaPath` 绝对路径在搬迁后于加载期自愈回写为当前数据目录下的位置（记录 `id` 不匹配仍拒绝），手工搬迁后工作区无需修数据即可恢复。`host.lock` 独占与桌面端互斥的关系不变。
 
 ## 命令规格
 
@@ -108,8 +103,6 @@ harness run [PROMPT]     # 别名 e；一次性执行，流式输出，结束退
   PROMPT 缺省时按 stdin 矩阵处理
   退出码：同 messageId 的 turn.end 为 completed 返回 0；error 或发送失败返回 1；取消（Ctrl+C / cancel_message）返回 130
   结束时副本存在改动则在 stderr 提示 diff/apply 命令
-
-harness chat             # readline 循环；斜杠命令见[输入框斜杠快捷指令规范](slash-commands.md)
 
 harness sessions [list|show <id>]
   list 走 dispatch session.list；show 打印会话信息与尾部事件摘要（store.session + session.events）
@@ -155,7 +148,6 @@ crates/harness-cli/
 ├── src/scope.rs        # messageId 认领、子代理作用域集合、Lagged 降级
 ├── src/diffview.rs     # unified diff 渲染（re-export harness-platform 共享实现，见[右侧面板规范](side-panel.md)）
 ├── src/run.rs          # 一次性执行（初始化规则 → enqueue → 事件消费 → 同 messageId turn.end）
-├── src/chat.rs         # REPL（复用 run 的单轮执行内核）
 ├── src/manage.rs       # sessions/diff/apply/models
 └── tests/run.rs        # 集成测试
 ```

@@ -1,4 +1,4 @@
-// 斜杠命令注册表：桌面端可执行子集，与 CLI docs/specs/slash-commands.md 保持镜像。
+// 斜杠命令注册表：桌面端可执行命令集。
 export interface SlashSpec {
   name: string;
   description: string;
@@ -42,7 +42,7 @@ export function expandSlashPrompt(input: string): SlashPromptExpansion {
 }
 
 // 过滤候选：exact 命中优先于 prefix 命中，各自保持注册顺序；容忍前导 '/'；空查询返回全量。
-// 草稿态（尚未创建会话）跳过依赖会话的命令，与 CLI/TUI 参考实现的命令级可用性过滤一致。
+// 草稿态（尚未创建会话）跳过依赖会话的命令。
 // extra 为插件提供的命令（`插件名:命令名`），排在内置命令之后，不参与 requiresSession 过滤。
 export function filterSlashCommands(
   query: string,
@@ -77,7 +77,7 @@ export function commandTokenUnderCursor(text: string, cursor: number): string | 
 }
 
 // /side（别名 /btw）：命中即派生侧聊——父会话历史仅供模型参考，界面从空白开始；
-// 带文字时作为侧聊首条消息发送。与 CLI chat.rs 的分发语义镜像。
+// 带文字时作为侧聊首条消息发送。
 export type SideSlashMatch = { kind: "side"; text?: string } | null;
 export function parseSideSlashCommand(input: string): SideSlashMatch {
   const match = /^\/(side|btw)(?:\s+([\s\S]+))?$/.exec(input.trim());

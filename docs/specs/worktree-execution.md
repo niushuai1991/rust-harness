@@ -63,7 +63,7 @@
 ## 各端接入
 
 - 桌面端：项目「编辑」弹窗提供 `direct` / `replica` 两项，`worktree` 在新建会话草稿态选择（git 仓库可选）；审批卡片复用现有组件，展示提权 reason；会话头或设置处展示执行模式与 worktree 路径。
-- CLI：`harness` 工作区创建与 `chat` 的 `--exec-mode` 参数缺省 `direct`；REPL `/status` 展示执行根。
+- CLI：`harness` 工作区创建与 `run` 的 `--exec-mode` 参数缺省 `direct`。
 - JSON-RPC / ACP：会话创建沿用工作区默认执行位置；提权审批沿用既有 permission 请求通道。
 
 ## 边界与非目标
