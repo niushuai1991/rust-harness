@@ -524,7 +524,7 @@ fn diff_view_still_renders_when_source_side_conflicts() {
 fn git_commit_source(source: &std::path::Path) {
     use std::process::Command;
     for args in [
-        vec!["init", "-q"],
+        vec!["init", "-q", "-b", "main"],
         vec!["add", "a.txt"],
         vec![
             "-c",
