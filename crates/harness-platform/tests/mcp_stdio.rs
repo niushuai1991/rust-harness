@@ -437,7 +437,12 @@ async fn stdio_preserves_executable_and_argument_paths_with_spaces() {
         .find_map(|line| line.split_once("MCP_ARGUMENTS=").map(|(_, value)| value))
         .expect("child must run fixture");
     let args: Vec<String> = serde_json::from_str(json).unwrap();
-    assert_eq!(args[0], executable.to_string_lossy());
+    // runner 的 tempdir 可能返回 8.3 短名（如 RUNNER~1），spawn 内部会
+    // canonicalize 成长名；按解析后的真实路径比较参数保真。
+    assert_eq!(
+        dunce::canonicalize(&args[0]).unwrap(),
+        dunce::canonicalize(&executable).unwrap(),
+    );
     assert_eq!(args.last(), Some(&argument));
 }
 
