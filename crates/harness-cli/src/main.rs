@@ -1,6 +1,6 @@
 //! `harness` 命令行入口：JSON-RPC 宿主与 Agent 任务驱动。
 use clap::{Parser, Subcommand};
-use harness_cli::{chat, manage, run, serve};
+use harness_cli::{manage, run, serve};
 use harness_contracts::{AppError, AppResult};
 use std::path::PathBuf;
 
@@ -44,8 +44,6 @@ enum Commands {
     },
     /// 一次性执行 Agent 任务，流式输出后退出
     Run(run::Args),
-    /// 交互式终端对话
-    Chat(chat::Args),
     /// 会话查看
     Sessions(manage::SessionsArgs),
     /// 数据库维护
@@ -132,7 +130,6 @@ async fn run() -> AppResult<()> {
             }
             Ok(())
         }
-        Commands::Chat(args) => chat::execute(runtime, args).await,
         Commands::Sessions(args) => manage::sessions(runtime, args).await,
         Commands::Db(args) => manage::db(runtime, args).await,
         Commands::Diff(args) => manage::diff(runtime, args).await,

@@ -1,16 +1,13 @@
 //! Local stdio JSON-RPC. Only explicit human/API requests can synchronize source files.
 pub mod acp;
 pub mod approval;
-pub mod chat;
 pub mod console;
 pub mod diffview;
-pub mod line_editor;
 pub mod manage;
 pub mod remote_exec;
 pub mod run;
 pub mod scope;
 pub mod serve;
-pub mod slash;
 
 use harness_contracts::*;
 use harness_runtime::{Runtime, model::ModelProvider};

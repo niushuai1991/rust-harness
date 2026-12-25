@@ -1924,7 +1924,7 @@ export default function App() {
       if (activeSessionId.current === id) await loadLatestTimeline(id);
       return;
     }
-    // 提问挂起时发送即答复：无附件/引用时以原始文本按 text 来源结算提问，不重复入队（与 CLI REPL 一致）；带附件/引用时仍走消息排队。
+    // 提问挂起时发送即答复：无附件/引用时以原始文本按 text 来源结算提问，不重复入队；带附件/引用时仍走消息排队。
     if (currentQuestion && !attachments.length && !quotes.length) {
       const answer = text.trim();
       if (!answer) return;

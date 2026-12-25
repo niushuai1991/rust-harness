@@ -11,7 +11,7 @@
 | [总体规范](specs/overall.md) | 全局架构、模块职责、安全不变量、交付阶段划分与阶段验收要求。 |
 | [双供应商、多协议接入](specs/multi-protocol.md) | 固定供应商目录、三协议适配、配置迁移及桌面和 CLI 接入。 |
 | [P1 验收与缺口补齐](specs/p1-acceptance.md) | P1 验收范围、附件及插件缺口、安装清理和完成门槛。 |
-| [CLI 命令行 Agent 调用](specs/cli.md) | `harness` 命令行 run/chat/diff/apply/models/sessions 能力，提供命令行调用入口。 |
+| [CLI 命令行 Agent 调用](specs/cli.md) | `harness` 命令行 run/diff/apply/models/sessions 能力，提供命令行调用入口。 |
 | [CLI 服务模式](specs/cli-service-mode.md) | `harness serve` 服务模式：CLI 进程常驻，复用远程链路接入手机浏览器，命令在 CLI 侧直接执行。 |
 | [ACP 协议接口](specs/acp.md) | `harness acp` 子命令：Agent Client Protocol v1 agent 端，供编辑器客户端接入。 |
 | [LSP 语言服务集成](specs/lsp.md) | 只读五件套 LSP 工具（诊断/悬停/定义/引用/符号），通用 server 配置，默认 rust-analyzer。 |
@@ -21,11 +21,11 @@
 | [计划/目标管理面板](specs/plan-goal-panel.md) | 右侧只读抽屉汇总跨会话计划、目标与待办，提供 `plan_overview` 与会话跳转。 |
 | [模型设置两级选择与 effort](specs/model-settings.md) | 模型设置供应商→模型两级结构、内置模型目录与启停、effort 档位与发送框级联选择。 |
 | [原生图片输入](specs/native-image-input.md) | 用户消息图片附件按模型能力开关随消息原生携带（三协议编码与预算），MCP 图片结算为会话附件。 |
-| [输入框斜杠快捷指令](specs/slash-commands.md) | CLI chat 斜杠命令、行编辑与 `/` 补全弹窗；桌面端 composer 菜单与加号添加菜单。 |
+| [输入框斜杠快捷指令](specs/slash-commands.md) | 桌面端 composer 斜杠命令菜单与加号添加菜单。 |
 | [PTY 执行世界（本地沙箱终端）](specs/pty-execution-world.md) | 沙箱内 ConPTY 持久终端与 `terminal_open/write/read/close` 工具组，自研 ConPTY + 受限 token spawn。 |
 | [智谱 Coding Plan 剩余额度与模型设置布局](specs/coding-plan-usage.md) | 智谱套餐名与三张剩余额度卡，模型设置左栏分组导航/右栏详情/模型编辑弹窗化。 |
 | [配置预设分层](specs/config-presets.md) | 命名会话能力配置包（模型/effort/审批策略），解析按显式参数>预设>宿主缺省三层。 |
-| [模型选择方式优化](specs/model-selection.md) | CLI `/model` `/effort` 内联面板与桌面浮层卡片选择器，默认档位=最高档，切换静默持久化。 |
+| [模型选择方式优化](specs/model-selection.md) | 桌面浮层卡片模型选择器，默认档位=最高档，切换静默持久化。 |
 | [右侧面板（文件预览、改动审阅、网页浏览与计划抽屉）](specs/side-panel.md) | 桌面右侧面板承载更改审阅、文件预览、网页浏览和只读计划抽屉。 |
 | [自动化任务（周期调度）](specs/automation.md) | 桌面端可管理的周期自动化任务：五类周期、可选所属项目与绑定会话投递回合，跨项目全量管理面板。 |
 | [Skills（技能）支持](specs/skills.md) | 技能目录与 frontmatter 解析、catalog 注入系统提示、`$name` 显式提及全文注入与禁用名单。 |

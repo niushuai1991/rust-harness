@@ -1,4 +1,4 @@
-// 技能补全辅助：光标处 $token 提取与候选过滤（CLI line_editor $ 补全的镜像语义）。
+// 技能补全辅助：光标处 $token 提取与候选过滤。
 import type { SkillInfo } from "./types";
 
 export interface SkillRow {

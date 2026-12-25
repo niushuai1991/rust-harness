@@ -70,7 +70,7 @@
 
 ## 各端接入
 
-**CLI（run/chat）**：`--approval` 值集扩为 `ask|edit|auto|never|guarded`；TTY 规则为交互档（`ask`/`edit`/`guarded`）需要 TTY，`auto`/`never` 非 TTY 可用。`/approval` 运行中切换继续生效。单次决策走 `ApprovalPolicy::decide`，`None` 才读 stdin y/n。
+**CLI（run）**：`--approval` 值集扩为 `ask|edit|auto|never|guarded`；TTY 规则为交互档（`ask`/`edit`/`guarded`）需要 TTY，`auto`/`never` 非 TTY 可用。单次决策走 `ApprovalPolicy::decide`，`None` 才读 stdin y/n。
 
 **能力预设**：`approval` 字段值集随 `KNOWN_APPROVALS` 扩为五档；解析层级不变（显式 `--approval` > 预设 > TTY 规则）；预设 approval 仍仅 CLI/JSON-RPC/ACP 生效。
 
@@ -88,5 +88,5 @@
 - 副本+apply 边界、Windows 沙箱、免审批只读白名单、审批 600 秒超时兜底均不变；只读档的 shell 白名单放行只涉及读取，不新增写入能力。
 - 不做额外的沙箱档位与「直写原项目」审批档位；直接执行模式（执行根=源项目目录、shell 无沙箱）见[直接执行规范](direct-execution.md)。
 - 危险命令识别基于字符串启发式，动态片段保守询问兜底；不承诺穷尽危险命令。
-- 会话策略不落库：会话内切换重启后回到默认档（与 CLI `/approval` 会话内切换同语义）。
+- 会话策略不落库：会话内切换重启后回到默认档。
 - JSON-RPC（`harness rpc`）保持 `approval.list`/`approval.resolve` 交互式通道，不新增策略参数。

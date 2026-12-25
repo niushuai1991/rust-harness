@@ -42,19 +42,17 @@
 
 ### 各端接入（分层解析）
 
-**CLI run/chat**：`Args` 增 `--preset <id>`。解析链：
+**CLI run**：`Args` 增 `--preset <id>`。解析链：
 
 - approval：`--approval > preset.approval > resolve_policy 的 TTY 规则`（预设给 ask 而非 TTY 时同样报 `APPROVAL_TTY`）；
 - model：`--model > preset.model_id > cli.default_model`（`resolve_model_id` 复用）；
 - effort：`--effort > preset.effort > None`。
 
-chat 初始解析同 run；`/approval`、`/model` 斜杠命令仍可运行中覆盖，覆盖后本会话沿用显式值（不回读预设）。
-
 **JSON-RPC（harness-cli/src/lib.rs dispatch）**：新增 `preset.list` / `preset.save` / `preset.remove`；`session.send` 增可选 `presetId`、`modelId` 改为可选，解析 `modelId > preset.model_id > cli.default_model`，均缺报 `MODEL_NOT_FOUND` 列出可用模型（SDK 未包装 session.send，无破坏面）。
 
 **ACP（harness-cli/src/acp.rs）**：`AcpOptions` 增 `preset`（`harness acp --preset`）。`run_turn` 模型解析 `--model > preset.model_id > cli.default_model`，effort 取 preset.effort；`session/new` 初始 Policy = preset.approval（映射审批档位，现为五档）或现状 Ask；`session/set_mode` 仍可切换。
 
-**CLI 管理（harness-cli/src/manage.rs）**：`harness presets list|save|remove|default`（仿 ModelsCmd 模式）；`default <id|--clear>` 写 settings 键 `cli.default_preset`。run/chat/ACP 未显式 `--preset` 时读取该键作为第三层回落（与 `cli.default_model` 同层，使默认预设真实生效）；JSON-RPC `session.send` 为编程接口，预设仅随显式 `presetId` 参数生效，不读取该键。
+**CLI 管理（harness-cli/src/manage.rs）**：`harness presets list|save|remove|default`（仿 ModelsCmd 模式）；`default <id|--clear>` 写 settings 键 `cli.default_preset`。run/ACP 未显式 `--preset` 时读取该键作为第三层回落（与 `cli.default_model` 同层，使默认预设真实生效）；JSON-RPC `session.send` 为编程接口，预设仅随显式 `presetId` 参数生效，不读取该键。
 
 **桌面（src-tauri + frontend/）**：
 

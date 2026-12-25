@@ -635,10 +635,10 @@ mod end_to_end {
         }
         let kinds: Vec<&str> = events
             .iter()
-            .filter_map(|event| match event {
-                LiveEvent::Durable { event } => Some(event.kind.as_str()),
-                LiveEvent::Delta { .. } => Some("delta"),
-                LiveEvent::Status { .. } => Some("status"),
+            .map(|event| match event {
+                LiveEvent::Durable { event } => event.kind.as_str(),
+                LiveEvent::Delta { .. } => "delta",
+                LiveEvent::Status { .. } => "status",
             })
             .collect();
         for kind in ["inbox.queued", "turn.start", "user.message", "turn.end"] {

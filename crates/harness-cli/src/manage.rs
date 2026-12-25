@@ -377,7 +377,7 @@ pub async fn models(runtime: Arc<Runtime>, args: ModelsArgs) -> AppResult<()> {
     Ok(())
 }
 
-/// run/chat 的默认模型解析：-m > settings > 报错并列出可用模型。
+/// run 的默认模型解析：-m > settings > 报错并列出可用模型。
 pub async fn resolve_model_id(
     runtime: &Arc<Runtime>,
     explicit: Option<String>,
@@ -460,26 +460,6 @@ pub async fn fallback_effort(runtime: &Arc<Runtime>, model_id: &str) -> AppResul
     }
 }
 
-/// 会话内切换后静默写入持久化默认（对齐桌面端 `app.default_selection` 的双写语义）；
-/// 失败由调用方以警告呈现，不影响切换本身。
-pub async fn persist_default_selection(
-    runtime: &Arc<Runtime>,
-    model_id: &str,
-    effort: Option<&str>,
-) -> AppResult<()> {
-    runtime
-        .store
-        .set(DEFAULT_MODEL_KEY, &json!(model_id))
-        .await?;
-    runtime
-        .store
-        .set(
-            DEFAULT_EFFORT_KEY,
-            &effort.map(|value| json!(value)).unwrap_or(Value::Null),
-        )
-        .await
-}
-
 pub const DEFAULT_PRESET_KEY: &str = "cli.default_preset";
 
 #[derive(Debug, clap::Args)]
@@ -517,7 +497,7 @@ pub enum PresetsCmd {
         /// 预设 ID
         id: String,
     },
-    /// 查看、设置或清除 CLI 默认预设（run/chat/ACP 未显式 --preset 时的回落）
+    /// 查看、设置或清除 CLI 默认预设（run/ACP 未显式 --preset 时的回落）
     Default {
         /// 预设 ID（缺省为查看当前值）
         preset_id: Option<String>,
@@ -669,7 +649,7 @@ pub async fn presets(runtime: Arc<Runtime>, args: PresetsArgs) -> AppResult<()> 
     Ok(())
 }
 
-/// run/chat/ACP 的预设解析：显式 --preset > settings `cli.default_preset` > 无预设。
+/// run/ACP 的预设解析：显式 --preset > settings `cli.default_preset` > 无预设。
 pub async fn resolve_preset(
     runtime: &Arc<Runtime>,
     explicit: Option<&str>,

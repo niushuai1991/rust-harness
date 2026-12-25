@@ -60,7 +60,7 @@
 
 CLI 的 `harness call` 可通过 `mcp.config.list`、`mcp.config.save`、`mcp.config.remove` 和 `mcp.config.trust` 管理配置。参数采用 JSON：`scope` 是 `{"kind":"global"}` 或 `{"kind":"project","workspaceId":"项目 ID"}`，`config` 是上面的服务器配置。信任项目配置时需提供完整的当前配置，以防确认期间配置发生变化。
 
-`harness run` 和 `harness chat` 在会话中使用生效配置。通过 JSON-RPC 长连接可调用 `mcp.config.connect`、`mcp.config.status` 和 `mcp.session.disconnect`；单次 `harness call` 退出后，其进程内连接也随之关闭。
+`harness run` 在会话中使用生效配置。通过 JSON-RPC 长连接可调用 `mcp.config.connect`、`mcp.config.status` 和 `mcp.session.disconnect`；单次 `harness call` 退出后，其进程内连接也随之关闭。
 
 ## 当前限制
 

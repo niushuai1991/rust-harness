@@ -77,7 +77,7 @@ API Key 供应商保存地址及密钥后可在模型列表同步。系统凭据
 ### 桌面与 CLI
 
 - 桌面命令：`session_send` 增 `effort` 参数（`build_model_with` 覆盖档位；后台任务/计划仍用 `build_model` 走模型默认档位）；新增 `model_fetch_available`、`default_selection_get/save`（KV `app.default_selection`）。
-- CLI：`run`/`chat` 增 `--effort`（校验 ∈ 模型 efforts，`/model` 切换后档位保留）；`models list` 输出追加 efforts 列与来源/停用标记；JSON-RPC `session.send` 支持可选 `effort`，新增 `model.setBuiltinEnabled`。
+- CLI：`run` 增 `--effort`（校验 ∈ 模型 efforts）；`models list` 输出追加 efforts 列与来源/停用标记；JSON-RPC `session.send` 支持可选 `effort`，新增 `model.setBuiltinEnabled`。
 - 发送框：供应商（enabled 且有可用模型）→ 该供应商下启用模型 → effort（首项"默认"=不发送；无档位隐藏）。启动从 `app.default_selection` 恢复，失效回退第一个可用模型。
 
 ### 卸载行为
