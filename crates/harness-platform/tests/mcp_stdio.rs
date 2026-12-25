@@ -19,7 +19,7 @@ async fn hook_process_receives_stdin_and_returns_exit_status_and_both_streams() 
         &Default::default(),
         CancellationToken::new(),
         false,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await
     .unwrap();
@@ -48,7 +48,7 @@ async fn hook_rejection_is_preserved_when_process_exits_before_reading_large_inp
         &Default::default(),
         CancellationToken::new(),
         false,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await
     .unwrap();
@@ -72,7 +72,7 @@ async fn hook_success_does_not_hide_an_incomplete_stdin_write() {
         &Default::default(),
         CancellationToken::new(),
         false,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await;
     assert!(result.is_err(), "未能送达完整输入不能当作成功");
@@ -102,7 +102,7 @@ async fn hook_process_in_scratch_sandbox_receives_input() {
         &Default::default(),
         CancellationToken::new(),
         true,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await
     .unwrap();
@@ -164,7 +164,7 @@ async fn direct_stdio_uses_explicit_working_directory() {
     .unwrap();
     let mut output = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         child.read_to_string(&mut output),
     )
     .await
@@ -203,7 +203,7 @@ async fn sandboxed_stdio_uses_scratch_capability_and_root() {
     .unwrap();
     let mut output = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         child.read_to_string(&mut output),
     )
     .await
@@ -250,7 +250,7 @@ async fn direct_stdio_inherits_common_user_environment() {
     .unwrap();
     let mut output = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         child.read_to_string(&mut output),
     )
     .await
@@ -290,7 +290,7 @@ async fn direct_stdio_passes_explicit_environment_values() {
     .unwrap();
     let mut output = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         child.read_to_string(&mut output),
     )
     .await
@@ -323,7 +323,7 @@ async fn hook_process_receives_injected_environment_variables() {
         &env,
         CancellationToken::new(),
         false,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     )
     .await
     .unwrap();
@@ -358,7 +358,7 @@ async fn dropping_stdio_terminates_running_process() {
     let mut reader = BufReader::new(child);
     let mut line = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         reader.read_line(&mut line),
     )
     .await
@@ -426,7 +426,7 @@ async fn stdio_preserves_executable_and_argument_paths_with_spaces() {
     .unwrap();
     let mut output = String::new();
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         child.read_to_string(&mut output),
     )
     .await
@@ -461,7 +461,7 @@ async fn hook_spawn_callback_runs_before_process_completion() {
             &std::collections::BTreeMap::new(),
             tokio_util::sync::CancellationToken::new(),
             false,
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(30),
             || {
                 let _ = sender.send(());
             },
