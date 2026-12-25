@@ -22,11 +22,15 @@ if ($cachedVersion -eq $conptyVersion -and
   $tempDir = Join-Path $tempRoot ('rust-harness-conpty-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tempDir | Out-Null
   try {
-    # NuGet 包内容为 ZIP；直接使用 .zip 后缀，兼容 Expand-Archive。
+    # NuGet 包内容为 ZIP；直接使用 .zip 后缀。
     $zip = Join-Path $tempDir 'conpty.zip'
     $extract = Join-Path $tempDir 'extracted'
     Invoke-WebRequest -UseBasicParsing -Uri "https://www.nuget.org/api/v2/package/Microsoft.Windows.Console.ConPTY/$conptyVersion" -OutFile $zip
-    Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+    # PowerShell 5.1 的 Expand-Archive 依赖 .NET Core 才有的
+    # ExtractToDirectory 3 参数重载（2025-12 GitHub runner 镜像上解析失败），
+    # 直接用 2 参数的 .NET API，5.1 与 7 通用。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $extract)
     $dll = Join-Path $extract 'runtimes/win-x64/native/conpty.dll'
     $console = Join-Path $extract 'build/native/runtimes/x64/OpenConsole.exe'
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf) -or -not (Test-Path -LiteralPath $console -PathType Leaf)) { throw 'ConPTY package is missing required files.' }
