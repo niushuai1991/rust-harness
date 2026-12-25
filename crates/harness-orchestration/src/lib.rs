@@ -363,6 +363,10 @@ impl Installed {
     }
     /// 创建/编辑前确认目标项目存在；隐藏项目仅入口隐藏，记录仍在，可继续被任务引用。
     fn ensure_workspace(&self, r: &Runtime, workspace: &str) -> AppResult<()> {
+        // 无项目自动化以空 workspace_id 为哨兵，跳过项目存在性校验。
+        if workspace.is_empty() {
+            return Ok(());
+        }
         r.workspaces
             .get(workspace)
             .map_err(|_| AppError::new("NOT_FOUND", "项目不存在或已被移除"))
