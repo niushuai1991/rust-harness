@@ -713,9 +713,11 @@ async fn direct_execution_attempts_server_start_instead_of_rejecting_mode() {
             .unwrap()
             .contains("PROCESS_NOT_FOUND")
     );
+    // runtime 内部对执行根 canonicalize（GitHub runner 的 tempdir 可能报
+    // 8.3 短名 RUNNER~1），按解析后的真实路径比较。
     assert_eq!(
-        status["executionRoot"].as_str().unwrap(),
-        source.to_str().unwrap()
+        std::fs::canonicalize(status["executionRoot"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&source).unwrap(),
     );
     let scope = status["scopeId"].as_str().unwrap();
     assert!(
