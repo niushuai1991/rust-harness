@@ -2277,6 +2277,8 @@ name = "harness-cli"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "async-trait",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "clap",
@@ -2285,14 +2287,19 @@ dependencies = [
  "futures",
  "harness-browser",
  "harness-contracts",
+ "harness-dist-pack",
  "harness-orchestration",
  "harness-platform",
+ "harness-relay",
+ "harness-remote",
+ "harness-remote-protocol",
  "harness-runtime",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.27.0",
  "tokio-util",
  "tracing",
  "unicode-width",
@@ -2308,6 +2315,15 @@ dependencies = [
  "serde_json",
  "specta",
  "uuid",
+]
+
+[[package]]
+name = "harness-dist-pack"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "tar",
+ "tempfile",
 ]
 
 [[package]]

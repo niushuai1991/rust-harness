@@ -1,6 +1,6 @@
 //! `harness` 命令行入口：JSON-RPC 宿主与 Agent 任务驱动。
 use clap::{Parser, Subcommand};
-use harness_cli::{chat, manage, run};
+use harness_cli::{chat, manage, run, serve};
 use harness_contracts::{AppError, AppResult};
 use std::path::PathBuf;
 
@@ -23,6 +23,8 @@ struct Cli {
 enum Commands {
     /// stdio JSON-RPC 长连接宿主（推送 session.event）
     Rpc,
+    /// 服务模式：进程常驻，手机经中转远程连接使用
+    Serve(serve::ServeArgs),
     /// ACP（Agent Client Protocol）v1 agent 端，供编辑器客户端经 stdio 接入
     Acp {
         /// 模型 ID（缺省用 cli.default_model）
@@ -109,10 +111,11 @@ async fn main() {
 async fn run() -> AppResult<()> {
     let cli = Cli::parse();
     let runtime = harness_runtime::Runtime::open(data_dir(&cli)?).await?;
-    let _owner = harness_orchestration::install(runtime.clone())?;
+    let orch = harness_orchestration::install(runtime.clone())?;
     let _browser = harness_browser::install(runtime.clone())?;
     match cli.command {
         Commands::Rpc => harness_cli::serve(runtime).await,
+        Commands::Serve(args) => serve::execute(runtime, orch, args).await,
         Commands::Acp { model, preset } => {
             harness_cli::acp::serve(runtime, harness_cli::acp::AcpOptions { model, preset }).await
         }

@@ -122,6 +122,12 @@ harness apply <workspaceId> [--all]
 
 harness models [list|test <id>|default [<id>|--clear]]
 （保留 rpc / call）
+
+harness serve              # 服务模式，见[服务模式规范](cli-service-mode.md)
+  --relay <URL>            # 可选；覆盖 KV 中转地址并写回，缺省读已配置的 remote.server_url
+  --name <NAME>            # 可选；设备显示名
+  --whitelist <CMD,CMD>    # 可选；手机命令白名单，缺省沿用已保存配置
+  --data-dir <PATH>        # 与既有子命令一致；服务与桌面共享 KV/token，host.lock 互斥
 ```
 
 ## diff 审阅与同步契约

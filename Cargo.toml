@@ -20,6 +20,7 @@ harness-browser = { path = "crates/harness-browser" }
 harness-remote-protocol = { path = "crates/harness-remote-protocol" }
 harness-relay = { path = "crates/harness-relay" }
 harness-remote = { path = "crates/harness-remote" }
+harness-dist-pack = { path = "crates/harness-dist-pack" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

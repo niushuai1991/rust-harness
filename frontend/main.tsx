@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { isTauri } from "@tauri-apps/api/core";
+import { desktop } from "./api";
 import { TOKEN_KEY } from "./remoteTransport";
 import App from "./App";
 import RemoteGate from "./RemoteGate";
@@ -25,7 +25,11 @@ function acceptConnectToken(): boolean {
   return true;
 }
 
-const isBrowserMode = !isTauri();
+// 浏览器模式判定必须用 desktop()（Tauri 注入 + 宿主 origin 双条件）：
+// 「网页」面板 WebView 同样带 Tauri 注入，但 invoke 被 ACL 拒绝——手机连接
+// 地址若在面板里打开（或任意 Electron/Tauri 内嵌环境），必须走手机启动门
+// 与 WS 命令路径，否则页面停在桌面路径上报 Command not allowed by ACL。
+const isBrowserMode = !desktop();
 if (isBrowserMode) acceptConnectToken();
 const pairCode = isBrowserMode ? pairCodeFromLocation() : null;
 

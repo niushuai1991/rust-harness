@@ -6,8 +6,10 @@ pub mod console;
 pub mod diffview;
 pub mod line_editor;
 pub mod manage;
+pub mod remote_exec;
 pub mod run;
 pub mod scope;
+pub mod serve;
 pub mod slash;
 
 use harness_contracts::*;
