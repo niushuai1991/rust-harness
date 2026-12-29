@@ -1074,7 +1074,14 @@ export function ModelPanel({
               支持档位：{builtinView.efforts.length ? builtinView.efforts.join(" / ") : "无"}
               ；协议端点跟随供应商的选择端点设置（未设置时默认 Anthropic）。
             </p>
-            <p>输入模态：{capabilityLabel(builtinView)}。</p>
+            <p>
+              输入模态：
+              {capabilityLabel({
+                vision: builtinView.supportsVision,
+                video: builtinView.supportsVideo,
+              })}
+              。
+            </p>
             <p className="muted">
               这是模型能力参考；仅「支持图片输入」的模型会随消息原生携带图片。启用后即可在发送框的模型列表中选择。
             </p>
