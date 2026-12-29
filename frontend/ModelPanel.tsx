@@ -3,7 +3,7 @@ import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { command, desktop, errorText } from "./api";
 import { formatResetTime, USAGE_CARD_LABELS } from "./contextUsage";
 import { Modal } from "./Modal";
-import { VisionBadge, visionLabel } from "./VisionBadge";
+import { capabilityLabel, CapabilityBadges } from "./VisionBadge";
 import {
   KNOWN_EFFORTS,
   type ApiMode,
@@ -49,6 +49,7 @@ const blankModel = (p: ProviderInfo): ModelConfig => ({
   enabled: true,
   builtin: false,
   supportsVision: null,
+  supportsVideo: null,
 });
 const snapshot = (p: ProviderInfo) => JSON.stringify(p);
 const snapshotModel = (m: ModelConfig) => JSON.stringify(m);
@@ -799,7 +800,7 @@ export function ModelPanel({
                         {m.name}
                       </button>
                       <em className="builtin-badge">内置</em>
-                      <VisionBadge value={m.supportsVision} />
+                      <CapabilityBadges vision={m.supportsVision} video={m.supportsVideo} />
                       {!!m.efforts.length && <em className="chip">{m.efforts.join(" / ")}</em>}
                       {!enabled && <em className="off-badge">已停用</em>}
                       <span className="model-row-actions">
@@ -829,7 +830,7 @@ export function ModelPanel({
                     <button className="model-name" onClick={() => startEditModel(m)}>
                       {m.name}
                     </button>
-                    <VisionBadge value={m.supportsVision} />
+                    <CapabilityBadges vision={m.supportsVision} video={m.supportsVideo} />
                     {!m.enabled && <em className="off-badge">已停用</em>}
                     <span className="model-row-actions">
                       <button
@@ -903,6 +904,22 @@ export function ModelPanel({
                 <option value="unknown">未知</option>
                 <option value="true">支持图片输入</option>
                 <option value="false">不支持图片输入</option>
+              </select>
+            </label>
+            <label>
+              视频输入能力
+              <select
+                value={draft.supportsVideo == null ? "unknown" : String(draft.supportsVideo)}
+                onChange={(e) =>
+                  editModel({
+                    ...draft,
+                    supportsVideo: e.target.value === "unknown" ? null : e.target.value === "true",
+                  })
+                }
+              >
+                <option value="unknown">未知</option>
+                <option value="true">支持视频输入</option>
+                <option value="false">不支持视频输入</option>
               </select>
             </label>
             <p className="muted">
@@ -1057,7 +1074,7 @@ export function ModelPanel({
               支持档位：{builtinView.efforts.length ? builtinView.efforts.join(" / ") : "无"}
               ；协议端点跟随供应商的选择端点设置（未设置时默认 Anthropic）。
             </p>
-            <p>图片输入能力：{visionLabel(builtinView.supportsVision)}。</p>
+            <p>输入模态：{capabilityLabel(builtinView)}。</p>
             <p className="muted">
               这是模型能力参考；仅「支持图片输入」的模型会随消息原生携带图片。启用后即可在发送框的模型列表中选择。
             </p>

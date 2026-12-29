@@ -2,7 +2,7 @@
 
 - 日期：2026-11-06（计划批准）
 - 状态：现行规范
-- 范围：模型设置两级结构（供应商→模型）、内置供应商与内置模型目录、跨厂商模型规格目录与同步补全、reasoning effort 档位、按 API 自动检测模型列表、发送框级联选择、卸载"清理用户数据"勾选行为、模型图片输入能力三态元数据（内置目录官方核实、自定义模型可配置、设置与选择器展示），并作为原生图片输入的运行时开关。
+- 范围：模型设置两级结构（供应商→模型）、内置供应商与内置模型目录、跨厂商模型规格目录与同步补全、reasoning effort 档位、按 API 自动检测模型列表、发送框级联选择、卸载"清理用户数据"勾选行为、模型输入模态元数据（图片与视频两种能力的三态记录：内置目录官方核实、自定义模型可配置、设置与选择器展示），图片能力并作为原生图片输入的运行时开关。
 
 ## 背景与目标
 
@@ -37,13 +37,13 @@
 
 自定义供应商（典型是聚合中转，如 EdgeCloud）同步到的模型 ID 与内置目录的品牌无关，只按内置目录匹配会漏掉大部分条目。`model_specs()` 按模型 ID 记录第三方厂商官方文档已核实的规格，仅在同步新增模型时补全能力；它不参与路由，也不作为供应商目录展示。
 
-| 模型 ID | 上下文窗口 | 最大输出 | 图片输入 | effort 档位 | 依据 |
-|---|---|---|---|---|---|
-| deepseek-v4-flash | 1,000,000 | 393,216 | 支持 | disabled/low/high/max | DeepSeek 官方 Models & Pricing：旧名仍可调用并路由到 V4.1-Flash-1214，1M 上下文、384K 输出、图像理解支持；思考档位 low/high/max，none 关闭 |
-| deepseek-v4.1-flash-1017 | 1,000,000 | 393,216 | 支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4.1-Flash 1017 快照，规格同上 |
-| deepseek-v4-flash-0731 | 1,000,000 | 393,216 | 不支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4-Flash-0731（2026-07-31 正式版，现已下线），1M 为 V4 系列标配，模型本身为文本模型（视觉实验版另行发布），思考档位 low/high/max |
-| gpt-5.6-luna | 1,050,000 | 128,000 | 支持 | low/medium/high/xhigh/max | Microsoft Foundry 模型目录：textContextWindow 1,050,000、maxOutputTokens 128,000；OpenAI 官方模型页标注 Image 输入 |
-| qwen3.8-max | 1,000,000 | 131,072 | 支持 | 未核实，保持为空 | 阿里云百炼 qwen3.8-max 模型页：上下文 1,000,000、最大输出 131,072、输入模态 Image/Text/Video；档位取值官方页未列出 |
+| 模型 ID | 上下文窗口 | 最大输出 | 图片输入 | 视频输入 | effort 档位 | 依据 |
+|---|---|---|---|---|---|---|
+| deepseek-v4-flash | 1,000,000 | 393,216 | 支持 | 不支持 | disabled/low/high/max | DeepSeek 官方 Models & Pricing：旧名仍可调用并路由到 V4.1-Flash-1214，1M 上下文、384K 输出、图像理解支持；输入模态只列文本与图像；思考档位 low/high/max，none 关闭 |
+| deepseek-v4.1-flash-1017 | 1,000,000 | 393,216 | 支持 | 不支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4.1-Flash 1017 快照，规格同上 |
+| deepseek-v4-flash-0731 | 1,000,000 | 393,216 | 不支持 | 不支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4-Flash-0731（2026-07-31 正式版，现已下线），1M 为 V4 系列标配，模型本身为文本模型（视觉实验版另行发布），思考档位 low/high/max |
+| gpt-5.6-luna | 1,050,000 | 128,000 | 支持 | 不支持 | low/medium/high/xhigh/max | Microsoft Foundry 模型目录：textContextWindow 1,050,000、maxOutputTokens 128,000、输入模态文本+图像；OpenAI 官方模型页标注 Image 输入 |
+| qwen3.8-max | 1,000,000 | 131,072 | 支持 | 支持 | 未核实，保持为空 | 阿里云百炼 qwen3.8-max 模型页：上下文 1,000,000、最大输出 131,072、输入模态 Image/Text/Video；档位取值官方页未列出 |
 
 同步新增模型时按以下顺序逐字段取能力：
 
@@ -58,7 +58,7 @@
 - `harness-contracts`：新增 `BuiltinModel`、`KNOWN_EFFORTS`（disabled/minimal/low/medium/high/max，有序）、`DefaultSelection`；`ProviderInfo` 增 `enabled`（默认 true）、`builtin_models`、`disabled_models`；`ModelConfig` 增 `efforts`、`effort`（None=跟随供应商默认）、`enabled`、`builtin`。全部 `#[serde(default)]`，旧 JSON 原样读入，SCHEMA_VERSION 保持 2，无需迁移。
 - 内置供应商的个人覆盖只允许 `enabled`、`disabled_models`、`endpoint_priority` 变化；`builtin_models` 不落库，始终以程序内置为准。代理不属于供应商配置，由全局设置承担（见[网络代理规范](network-proxy.md)）。
 - `ModelConfig.builtin=true` 的条目由服务层合成（id 形如 `builtin:bigmodel:glm-5.3`），拒绝经 `model.save` 修改。
-- `BuiltinModel` 与 `ModelConfig` 增 `supports_vision: Option<bool>`（true=支持图片输入、false=不支持、None/缺省=未知），serde default，旧配置原样读入，无需迁移。条目 `enabled=false` 或所属供应商停用时，`build_model` 报 `MODEL_DISABLED`；内置供应商缺密钥仍报 `MODEL_CREDENTIAL`。
+- `BuiltinModel` 与 `ModelConfig` 增 `supports_vision: Option<bool>`（true=支持图片输入、false=不支持、None/缺省=未知）与 `supports_video: Option<bool>`（同上，视频输入），serde default，旧配置原样读入，无需迁移。条目 `enabled=false` 或所属供应商停用时，`build_model` 报 `MODEL_DISABLED`；内置供应商缺密钥仍报 `MODEL_CREDENTIAL`。
 
 ### effort 请求编码（对齐 zcode modelApiRules）
 
@@ -70,20 +70,24 @@
 
 `ModelRoute` 指纹不含 effort，同模型换档位可复用协议回放。
 
-### 模型图片输入能力元数据
+### 模型输入模态元数据
 
-`BuiltinModel` 与 `ModelConfig` 均带 `supports_vision: Option<bool>`：`true`=支持图片输入、`false`=不支持、`None`/缺省=未知；serde default，旧配置原样读入，SCHEMA_VERSION 保持 2。内置目录逐项对照供应商官方文档（2026-11-13 核实）预填：
+`BuiltinModel` 与 `ModelConfig` 均带 `supports_vision: Option<bool>` 与 `supports_video: Option<bool>`，两种模态各自三态：`true`=支持、`false`=不支持、`None`/缺省=未知；serde default，旧配置原样读入，SCHEMA_VERSION 保持 2。内置目录逐项对照供应商官方文档（图片 2026-11-13、视频 2026-12-29 核实）预填：
 
-| 供应商 | 模型 | 图片输入 | 依据 |
-|---|---|---|---|
-| deepseek | deepseek-flash | 支持 | 官方 Models & Pricing：Vision ✓ |
-| deepseek | deepseek-v4-pro | 不支持 | 官方 Models & Pricing：Vision "Not supported" |
-| bigmodel | glm-5.3 / glm-5.2 / glm-5-turbo | 不支持 | 官方模型页：输入模态为文本 |
-| bigmodel | glm-5.3-flash | 支持 | 官方 VLM 页：输入含图像 |
-| bigmodel | glm-5.4 | 支持 | 参照 glm-5.3-flash 预填（2026-11-23 用户指定，待官方文档核实） |
-| chatgpt | 全部 12 个目录模型 | 支持 | OpenAI 官方模型页：Image（Input）徽标 |
+| 供应商 | 模型 | 图片输入 | 视频输入 | 依据 |
+|---|---|---|---|---|
+| deepseek | deepseek-flash | 支持 | 不支持 | 官方 Models & Pricing：Vision ✓，输入模态只列文本与图像 |
+| deepseek | deepseek-v4-pro | 不支持 | 不支持 | 官方 Models & Pricing：Vision "Not supported" |
+| bigmodel | glm-5.3 / glm-5.2 / glm-5-turbo | 不支持 | 未知 | 官方模型页：输入模态为文本；视频未核实 |
+| bigmodel | glm-5.3-flash | 支持 | 未知 | 官方 VLM 页：输入含图像；视频未核实 |
+| bigmodel | glm-5.4 | 支持 | 未知 | 参照 glm-5.3-flash 预填（2026-11-23 用户指定，待官方文档核实） |
+| chatgpt | 全部 12 个目录模型 | 支持 | gpt-5.6-luna 不支持，其余未知 | OpenAI 官方模型页：Image（Input）徽标；仅 Foundry 目录对 gpt-5.6-luna 明示输入模态为文本+图像 |
 
-未核实的条目必须保持未知，不按模型名称或协议推断；自动检测仅返回模型 ID，不推断能力。自定义模型在添加/编辑弹窗提供「未知 / 支持图片输入 / 不支持图片输入」三态并随配置持久化，缺省未知；内置模型只读展示。展示点：模型设置列表行、内置模型只读弹窗、添加/编辑弹窗与发送框 `ModelSelect` 行内 meta；标注使用文字（不只靠颜色），并注明「模型能力参考；仅『支持图片输入』的模型会随消息原生携带图片」。该字段同时是原生图片输入的运行时开关：仅「支持图片输入」的模型随用户消息原生携带图片附件，未知与不支持保持文本附件 + `read_artifact`，详见[原生图片输入规范](native-image-input.md)。
+未核实的条目必须保持未知，不按模型名称或协议推断；自动检测仅返回模型 ID，不推断能力。自定义模型在添加/编辑弹窗为图片与视频各提供「未知 / 支持 / 不支持」三态并随配置持久化，缺省未知；内置模型只读展示。
+
+展示规则：发送框模型列表用方框标记「图片」「视频」，只显示已确认支持的模态——未知与不支持都不显示，避免把未知当成不支持；模型设置列表行与内置模型只读弹窗用同一组方框标记，只读弹窗另附一行完整文案（如「支持图片、视频输入」「不支持图片与视频输入」「图片与视频能力未知」）。方框标记只承载模态信息，停用状态另用文字标注。
+
+图片能力同时是原生图片输入的运行时开关：仅「支持图片输入」的模型随用户消息原生携带图片附件，未知与不支持保持文本附件 + `read_artifact`，详见[原生图片输入规范](native-image-input.md)。视频能力目前只作为记录与展示元数据，不改变附件与请求行为。
 
 
 `model_fetch_available`（桌面）/`model.fetchAvailable`（JSON-RPC）：按供应商已存密钥请求模型列表——ChatCompletions/Responses 用 `GET {base}/models`（Bearer），Anthropic 用 `GET {base}/v1/models`（`x-api-key` + `anthropic-version`），解析 `data[].id` 去重排序；走全局代理设置（见[网络代理规范](network-proxy.md)）。端点不支持时错误透传，设置页保留手动录入。

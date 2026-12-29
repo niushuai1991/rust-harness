@@ -104,6 +104,7 @@ export interface BuiltinModel {
   efforts: string[];
   contextWindow?: number | null;
   supportsVision?: boolean | null;
+  supportsVideo?: boolean | null;
 }
 export interface ProviderInfo {
   id: string;
@@ -136,6 +137,7 @@ export interface ModelConfig {
   enabled: boolean;
   builtin: boolean;
   supportsVision?: boolean | null;
+  supportsVideo?: boolean | null;
 }
 // 全局代理设置（proxy_settings_get/set；harness-contracts ProxyMode/ProxySettings）。
 export type ProxyMode = "direct" | "system" | "custom";

@@ -824,6 +824,29 @@ h1 {
   font-size: 11px;
   color: var(--muted);
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* 输入模态标记：仅已确认支持的模态显示，未知与不支持不占位。 */
+.cap-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cap-badge {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.mm-off {
+  color: #a53e3a;
 }
 .mm-row.disabled {
   opacity: 0.55;

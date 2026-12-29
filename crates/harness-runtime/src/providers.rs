@@ -15,13 +15,15 @@ pub(crate) const PROXY_SETTINGS_KEY: &str = "app.proxy";
 
 /// 内置供应商目录（deepseek、bigmodel）及其只读模型清单。
 /// 目录身份在升级间保持稳定；用户只能通过个人覆盖层启用/禁用，不能改写。
-/// 内置模型目录条目：id、显示名、effort 档位、上下文窗口（tokens）、最大输出（tokens）；第 6 项为图片输入能力（Some=官方文档已核实，None=未知）。
+/// 内置模型目录条目：id、显示名、effort 档位、上下文窗口（tokens）、最大输出（tokens）、
+/// 图片输入能力、视频输入能力（Some=官方文档已核实，None=未知）。
 type BuiltinCatalogEntry<'a> = (
     &'a str,
     &'a str,
     &'a [&'a str],
     u32,
     Option<u32>,
+    Option<bool>,
     Option<bool>,
 );
 
@@ -36,6 +38,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             128_000,
             Some(393_216),
             Some(true),
+            Some(false),
         ),
         (
             "deepseek-v4-pro",
@@ -43,6 +46,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             &["disabled", "enabled"],
             128_000,
             Some(393_216),
+            Some(false),
             Some(false),
         ),
     ];
@@ -56,6 +60,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             1_000_000,
             Some(131_072),
             Some(true),
+            None,
         ),
         (
             "glm-5.3",
@@ -64,6 +69,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             1_000_000,
             Some(131_072),
             Some(false),
+            None,
         ),
         (
             "glm-5.3-flash",
@@ -72,6 +78,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             1_000_000,
             Some(131_072),
             Some(true),
+            None,
         ),
         (
             "glm-5.2",
@@ -80,6 +87,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             1_000_000,
             Some(131_072),
             Some(false),
+            None,
         ),
         (
             "glm-5-turbo",
@@ -88,6 +96,7 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
             200_000,
             Some(131_072),
             Some(false),
+            None,
         ),
     ];
     let mut providers: Vec<ProviderInfo> = [
@@ -144,13 +153,14 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
         builtin_models: models
             .iter()
             .map(
-                |(id, name, efforts, window, max_output, vision)| BuiltinModel {
+                |(id, name, efforts, window, max_output, vision, video)| BuiltinModel {
                     id: (*id).into(),
                     name: (*name).into(),
                     efforts: efforts.iter().map(|e| (*e).into()).collect(),
                     context_window: Some(*window),
                     max_output_tokens: *max_output,
                     supports_vision: *vision,
+                    supports_video: *video,
                 },
             )
             .collect(),
@@ -162,21 +172,23 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
 }
 
 /// 跨厂商模型规格目录条目：模型 ID、上下文窗口（tokens）、最大输出（tokens）、
-/// 图片输入能力、effort 档位（空=官方未列出，保持未知）。
+/// 图片输入能力、视频输入能力、effort 档位（空=官方未列出，保持未知）。
 pub struct ModelSpec {
     pub id: &'static str,
     pub context_window: u32,
     pub max_output_tokens: Option<u32>,
     pub supports_vision: Option<bool>,
+    pub supports_video: Option<bool>,
     pub efforts: &'static [&'static str],
 }
 
 /// 跨厂商规格目录条目元组：模型 ID、上下文窗口（tokens）、最大输出（tokens）、
-/// 图片输入能力、effort 档位。
+/// 图片输入能力、视频输入能力、effort 档位。
 type ModelSpecEntry = (
     &'static str,
     u32,
     Option<u32>,
+    Option<bool>,
     Option<bool>,
     &'static [&'static str],
 );
@@ -193,12 +205,15 @@ pub fn model_specs() -> Vec<ModelSpec> {
     //   OpenAI 官方模型页标注 Image 输入。
     // - qwen3.8-max：阿里云百炼模型页（上下文 1,000,000、最大输出 131,072、输入 Image/Text/Video）；
     //   档位取值官方页未列出，保持未知。
+    // 视频输入：百炼 qwen3.8-max 输入模态含 Video（true）；DeepSeek 图像理解与
+    // Foundry gpt-5.6-luna 的输入模态都只列文本+图像（false）。
     let specs: [ModelSpecEntry; 5] = [
         (
             "deepseek-v4-flash",
             1_000_000,
             Some(393_216),
             Some(true),
+            Some(false),
             &["disabled", "low", "high", "max"],
         ),
         (
@@ -206,12 +221,14 @@ pub fn model_specs() -> Vec<ModelSpec> {
             1_000_000,
             Some(393_216),
             Some(true),
+            Some(false),
             &["disabled", "low", "high", "max"],
         ),
         (
             "deepseek-v4-flash-0731",
             1_000_000,
             Some(393_216),
+            Some(false),
             Some(false),
             &["disabled", "low", "high", "max"],
         ),
@@ -220,19 +237,30 @@ pub fn model_specs() -> Vec<ModelSpec> {
             1_050_000,
             Some(128_000),
             Some(true),
+            Some(false),
             &["low", "medium", "high", "xhigh", "max"],
         ),
-        ("qwen3.8-max", 1_000_000, Some(131_072), Some(true), &[]),
+        (
+            "qwen3.8-max",
+            1_000_000,
+            Some(131_072),
+            Some(true),
+            Some(true),
+            &[],
+        ),
     ];
     specs
         .into_iter()
         .map(
-            |(id, context_window, max_output_tokens, supports_vision, efforts)| ModelSpec {
-                id,
-                context_window,
-                max_output_tokens,
-                supports_vision,
-                efforts,
+            |(id, context_window, max_output_tokens, supports_vision, supports_video, efforts)| {
+                ModelSpec {
+                    id,
+                    context_window,
+                    max_output_tokens,
+                    supports_vision,
+                    supports_video,
+                    efforts,
+                }
             },
         )
         .collect()
@@ -261,6 +289,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6.2-sol",
@@ -269,6 +298,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6.2-astra",
@@ -277,6 +307,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6.1-terra",
@@ -285,6 +316,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6.1-sol",
@@ -293,6 +325,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6-astra",
@@ -301,6 +334,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6-sol",
@@ -309,6 +343,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-6-luna",
@@ -317,6 +352,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-5.6-sol",
@@ -325,6 +361,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-5.6-terra",
@@ -333,6 +370,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
         (
             "gpt-5.6-luna",
@@ -341,6 +379,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            Some(false),
         ),
         (
             "gpt-5.5",
@@ -349,6 +388,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
+            None,
         ),
     ];
     // 默认模型跟随 codex 目录的 priority 首位（当前 gpt-6.3-astra）。
@@ -369,13 +409,14 @@ fn chatgpt_provider() -> ProviderInfo {
         builtin_models: models
             .iter()
             .map(
-                |(id, name, efforts, window, max_output, vision)| BuiltinModel {
+                |(id, name, efforts, window, max_output, vision, video)| BuiltinModel {
                     id: (*id).into(),
                     name: (*name).into(),
                     efforts: efforts.iter().map(|e| (*e).into()).collect(),
                     context_window: Some(*window),
                     max_output_tokens: *max_output,
                     supports_vision: *vision,
+                    supports_video: *video,
                 },
             )
             .collect(),
@@ -406,6 +447,7 @@ fn builtin_model_config(provider: &ProviderInfo, model: &BuiltinModel) -> Option
         max_output_tokens: model.max_output_tokens,
         context_window: model.context_window,
         supports_vision: model.supports_vision,
+        supports_video: model.supports_video,
         efforts: model.efforts.clone(),
         effort: None,
         enabled: !provider.disabled_models.contains(&model.id),
@@ -1216,20 +1258,22 @@ impl ModelService {
             // 能力补全顺序：跨厂商规格目录命中 → 内置目录唯一匹配 → 未知；
             // 名称始终优先内置目录唯一匹配，无匹配时用模型 ID。
             let spec = model_specs().into_iter().find(|s| s.id == *id);
-            let (window, max_output, vision, efforts) = match (spec, template) {
+            let (window, max_output, vision, video, efforts) = match (spec, template) {
                 (Some(spec), _) => (
                     Some(spec.context_window),
                     spec.max_output_tokens,
                     spec.supports_vision,
+                    spec.supports_video,
                     spec.efforts.iter().map(|e| (*e).into()).collect(),
                 ),
                 (None, Some(m)) => (
                     m.context_window,
                     m.max_output_tokens,
                     m.supports_vision,
+                    m.supports_video,
                     m.efforts.clone(),
                 ),
-                (None, None) => (None, None, None, Vec::new()),
+                (None, None) => (None, None, None, None, Vec::new()),
             };
             let config = ModelConfig {
                 id: new_id(),
@@ -1240,6 +1284,7 @@ impl ModelService {
                 context_window: window,
                 max_output_tokens: max_output,
                 supports_vision: vision,
+                supports_video: video,
                 efforts,
                 ..ModelConfig::default()
             };
@@ -1795,6 +1840,30 @@ mod tests {
         assert_eq!(unknown.context_window, None);
         assert!(unknown.enabled);
     }
+    /// 内置目录的视频输入能力：只对官方已核实条目赋值，未核实保持 None。
+    #[test]
+    fn builtin_catalog_declares_verified_video_flags() {
+        let providers = builtin_providers();
+        let video = |provider: &str, model: &str| -> Option<bool> {
+            providers
+                .iter()
+                .find(|p| p.id == provider)
+                .unwrap()
+                .builtin_models
+                .iter()
+                .find(|m| m.id == model)
+                .unwrap()
+                .supports_video
+        };
+        // DeepSeek 官方只有图像理解，输入模态为文本+图像。
+        assert_eq!(video("deepseek", "deepseek-flash"), Some(false));
+        assert_eq!(video("deepseek", "deepseek-v4-pro"), Some(false));
+        // 智谱目录未核实视频输入，保持未知。
+        assert_eq!(video("bigmodel", "glm-5.3"), None);
+        // OpenAI 官方模型页只列 Image 输入；其余目录条目未逐项核实。
+        assert_eq!(video("chatgpt", "gpt-5.6-luna"), Some(false));
+        assert_eq!(video("chatgpt", "gpt-6.3-astra"), None);
+    }
     /// 跨厂商规格目录逐项对照官方文档（2026-12-29 核实）。
     #[test]
     fn model_specs_catalog_declares_verified_entries() {
@@ -1803,12 +1872,18 @@ mod tests {
         assert_eq!(luna.context_window, 1_050_000);
         assert_eq!(luna.max_output_tokens, Some(128_000));
         assert_eq!(luna.supports_vision, Some(true));
+        assert_eq!(
+            luna.supports_video,
+            Some(false),
+            "Foundry 输入模态仅文本+图像"
+        );
         assert_eq!(luna.efforts, ["low", "medium", "high", "xhigh", "max"]);
 
         let flash = specs("deepseek-v4.1-flash-1017");
         assert_eq!(flash.context_window, 1_000_000);
         assert_eq!(flash.max_output_tokens, Some(393_216));
         assert_eq!(flash.supports_vision, Some(true));
+        assert_eq!(flash.supports_video, Some(false));
         assert_eq!(flash.efforts, ["disabled", "low", "high", "max"]);
 
         // 官方 Models & Pricing：旧名仍被接受并路由到 V4.1-Flash-1214。
@@ -1826,6 +1901,7 @@ mod tests {
         assert_eq!(qwen.context_window, 1_000_000);
         assert_eq!(qwen.max_output_tokens, Some(131_072));
         assert_eq!(qwen.supports_vision, Some(true));
+        assert_eq!(qwen.supports_video, Some(true), "百炼输入模态含 Video");
         assert!(qwen.efforts.is_empty(), "档位官方页未列出，保持未知");
     }
     /// 同步补全：规格目录能力优先，名称仍取内置目录唯一匹配；未收录条目保持未知。
@@ -1862,6 +1938,7 @@ mod tests {
         assert_eq!(qwen.context_window, Some(1_000_000));
         assert_eq!(qwen.max_output_tokens, Some(131_072));
         assert_eq!(qwen.supports_vision, Some(true));
+        assert_eq!(qwen.supports_video, Some(true));
         assert!(qwen.efforts.is_empty());
         let flash = find("deepseek-v4.1-flash-1017");
         assert_eq!(flash.context_window, Some(1_000_000));
@@ -1874,6 +1951,7 @@ mod tests {
         assert_eq!(image.context_window, None);
         assert_eq!(image.max_output_tokens, None);
         assert_eq!(image.supports_vision, None);
+        assert_eq!(image.supports_video, None);
         assert!(image.efforts.is_empty());
     }
     #[cfg(windows)]
