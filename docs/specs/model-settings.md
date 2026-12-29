@@ -2,7 +2,7 @@
 
 - 日期：2026-11-06（计划批准）
 - 状态：现行规范
-- 范围：模型设置两级结构（供应商→模型）、内置供应商与内置模型目录、reasoning effort 档位、按 API 自动检测模型列表、发送框级联选择、卸载"清理用户数据"勾选行为、模型图片输入能力三态元数据（内置目录官方核实、自定义模型可配置、设置与选择器展示），并作为原生图片输入的运行时开关。
+- 范围：模型设置两级结构（供应商→模型）、内置供应商与内置模型目录、跨厂商模型规格目录与同步补全、reasoning effort 档位、按 API 自动检测模型列表、发送框级联选择、卸载"清理用户数据"勾选行为、模型图片输入能力三态元数据（内置目录官方核实、自定义模型可配置、设置与选择器展示），并作为原生图片输入的运行时开关。
 
 ## 背景与目标
 
@@ -32,6 +32,26 @@
 | chatgpt（ChatGPT 账号，OAuth） | gpt-6.3-astra、gpt-6.2-sol、gpt-6.2-astra、gpt-6.1-terra、gpt-6.1-sol、gpt-6-astra、gpt-6-sol、gpt-6-luna、gpt-5.6-sol、gpt-5.6-terra、gpt-5.6-luna、gpt-5.5（照搬 codex `models-manager/models.json` 的 picker 可见条目，按其 priority 排序） | low/medium/high/xhigh/max 全系；sol/terra/astra 系含 ultra，gpt-6.3-astra 另有 persistent，luna 系至 max，gpt-5.5 至 xhigh | Responses（`https://chatgpt.com/backend-api/codex`） |
 
 档位与成员对照 zcode 内置目录 `config/provider/zcode-builtin.json` 的 modelRules/模板 `builtinModelIds`。
+
+### 跨厂商模型规格目录（同步补全）
+
+自定义供应商（典型是聚合中转，如 EdgeCloud）同步到的模型 ID 与内置目录的品牌无关，只按内置目录匹配会漏掉大部分条目。`model_specs()` 按模型 ID 记录第三方厂商官方文档已核实的规格，仅在同步新增模型时补全能力；它不参与路由，也不作为供应商目录展示。
+
+| 模型 ID | 上下文窗口 | 最大输出 | 图片输入 | effort 档位 | 依据 |
+|---|---|---|---|---|---|
+| deepseek-v4-flash | 1,000,000 | 393,216 | 支持 | disabled/low/high/max | DeepSeek 官方 Models & Pricing：旧名仍可调用并路由到 V4.1-Flash-1214，1M 上下文、384K 输出、图像理解支持；思考档位 low/high/max，none 关闭 |
+| deepseek-v4.1-flash-1017 | 1,000,000 | 393,216 | 支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4.1-Flash 1017 快照，规格同上 |
+| deepseek-v4-flash-0731 | 1,000,000 | 393,216 | 不支持 | disabled/low/high/max | DeepSeek 官方更新日志：V4-Flash-0731（2026-07-31 正式版，现已下线），1M 为 V4 系列标配，模型本身为文本模型（视觉实验版另行发布），思考档位 low/high/max |
+| gpt-5.6-luna | 1,050,000 | 128,000 | 支持 | low/medium/high/xhigh/max | Microsoft Foundry 模型目录：textContextWindow 1,050,000、maxOutputTokens 128,000；OpenAI 官方模型页标注 Image 输入 |
+| qwen3.8-max | 1,000,000 | 131,072 | 支持 | 未核实，保持为空 | 阿里云百炼 qwen3.8-max 模型页：上下文 1,000,000、最大输出 131,072、输入模态 Image/Text/Video；档位取值官方页未列出 |
+
+同步新增模型时按以下顺序逐字段取能力：
+
+1. 跨厂商模型规格目录命中模型 ID：用其中已核实的字段；
+2. 否则内置目录的唯一 ID 匹配：用该条目的字段；
+3. 两者都没有：保持未知。
+
+模型显示名仍优先取内置目录的唯一匹配（如 `gpt-5.6-luna` → `GPT-5.6-Luna`），无匹配时用模型 ID；同一 ID 在内置目录出现多次（冲突）时只用作名称来源，不复制能力。图像生成、视频生成等非对话模型（如 `doubao-seedream-4-5-251128`）不进入规格目录：它们的上下文窗口与输出上限不是 token 语义，同步时按未知处理，需要在设置页禁用或删除。
 
 ### 契约与存储
 
@@ -72,7 +92,7 @@
 
 供应商连接设置在 API 密钥之后展示 Chat Completions、Responses、Anthropic 三个地址；自定义供应商至少填写一个有效地址，无需预先填写默认模型，内置供应商地址只读。模型弹窗仅选择已保存的协议，不编辑地址；供应商有未保存更改时须先保存。被已有模型引用的协议不可删除。
 
-API Key 供应商保存地址及密钥后可在模型列表同步。系统凭据管理器确认密钥存在；按 Chat Completions、Responses、Anthropic 顺序选首个已配置端点，沿用现有模型发现请求。按供应商和模型 ID 去重，只新增、不修改或删除已有模型。新增模型按 ID 精确匹配全部内置目录的唯一条目，复制名称、上下文窗口、最大输出、视觉能力及推理档位；无匹配或冲突时使用 ID 命名，能力未知。同步失败不写入模型，成功返回新增数量；ChatGPT OAuth 保留内置目录。模型运行仍以供应商端点为准，旧模型地址字段保留以兼容接口。
+API Key 供应商保存地址及密钥后可在模型列表同步。系统凭据管理器确认密钥存在；按 Chat Completions、Responses、Anthropic 顺序选首个已配置端点，沿用现有模型发现请求。按供应商和模型 ID 去重，只新增、不修改或删除已有模型。新增模型先按 ID 查跨厂商模型规格目录取已核实能力，再按 ID 精确匹配全部内置目录的唯一条目补名称与其余字段；两者都无匹配时使用 ID 命名，能力未知。同步失败不写入模型，成功返回新增数量；ChatGPT OAuth 保留内置目录。模型运行仍以供应商端点为准，旧模型地址字段保留以兼容接口。
 
 ### 桌面与 CLI
 
