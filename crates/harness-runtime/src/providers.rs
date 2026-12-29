@@ -161,6 +161,83 @@ pub fn builtin_providers() -> Vec<ProviderInfo> {
     providers
 }
 
+/// 跨厂商模型规格目录条目：模型 ID、上下文窗口（tokens）、最大输出（tokens）、
+/// 图片输入能力、effort 档位（空=官方未列出，保持未知）。
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub context_window: u32,
+    pub max_output_tokens: Option<u32>,
+    pub supports_vision: Option<bool>,
+    pub efforts: &'static [&'static str],
+}
+
+/// 跨厂商规格目录条目元组：模型 ID、上下文窗口（tokens）、最大输出（tokens）、
+/// 图片输入能力、effort 档位。
+type ModelSpecEntry = (
+    &'static str,
+    u32,
+    Option<u32>,
+    Option<bool>,
+    &'static [&'static str],
+);
+
+/// 按模型 ID 记录第三方厂商官方文档已核实的模型规格，供自定义供应商同步新增
+/// 模型时补全能力；不参与路由与供应商目录展示。图像/视频生成等非对话模型
+/// （上下文与输出上限不是 token 语义）不收录。
+pub fn model_specs() -> Vec<ModelSpec> {
+    // 逐项对照官方文档（2026-12-29 核实，docs/specs/model-settings.md 附依据）：
+    // - deepseek-v4-flash / deepseek-v4.1-flash-1017：官方 Models & Pricing 与更新日志，
+    //   1M 上下文、384K 最大输出、图像理解支持；思考档位 low/high/max（none 关闭）。
+    // - deepseek-v4-flash-0731：官方更新日志正式版（已下线）；文本模型，无视觉。
+    // - gpt-5.6-luna：Microsoft Foundry 目录 textContextWindow=1,050,000、maxOutputTokens=128,000，
+    //   OpenAI 官方模型页标注 Image 输入。
+    // - qwen3.8-max：阿里云百炼模型页（上下文 1,000,000、最大输出 131,072、输入 Image/Text/Video）；
+    //   档位取值官方页未列出，保持未知。
+    let specs: [ModelSpecEntry; 5] = [
+        (
+            "deepseek-v4-flash",
+            1_000_000,
+            Some(393_216),
+            Some(true),
+            &["disabled", "low", "high", "max"],
+        ),
+        (
+            "deepseek-v4.1-flash-1017",
+            1_000_000,
+            Some(393_216),
+            Some(true),
+            &["disabled", "low", "high", "max"],
+        ),
+        (
+            "deepseek-v4-flash-0731",
+            1_000_000,
+            Some(393_216),
+            Some(false),
+            &["disabled", "low", "high", "max"],
+        ),
+        (
+            "gpt-5.6-luna",
+            1_050_000,
+            Some(128_000),
+            Some(true),
+            &["low", "medium", "high", "xhigh", "max"],
+        ),
+        ("qwen3.8-max", 1_000_000, Some(131_072), Some(true), &[]),
+    ];
+    specs
+        .into_iter()
+        .map(
+            |(id, context_window, max_output_tokens, supports_vision, efforts)| ModelSpec {
+                id,
+                context_window,
+                max_output_tokens,
+                supports_vision,
+                efforts,
+            },
+        )
+        .collect()
+}
+
 /// ChatGPT 账号供应商：OAuth 登录（非 API key），唯一 Responses 端点指向 ChatGPT 后端。
 /// 模型目录与 effort 档位照搬 codex `models-manager/models.json` 的 picker 可见条目。
 fn chatgpt_provider() -> ProviderInfo {
@@ -1136,16 +1213,34 @@ impl ModelService {
             } else {
                 None
             };
+            // 能力补全顺序：跨厂商规格目录命中 → 内置目录唯一匹配 → 未知；
+            // 名称始终优先内置目录唯一匹配，无匹配时用模型 ID。
+            let spec = model_specs().into_iter().find(|s| s.id == *id);
+            let (window, max_output, vision, efforts) = match (spec, template) {
+                (Some(spec), _) => (
+                    Some(spec.context_window),
+                    spec.max_output_tokens,
+                    spec.supports_vision,
+                    spec.efforts.iter().map(|e| (*e).into()).collect(),
+                ),
+                (None, Some(m)) => (
+                    m.context_window,
+                    m.max_output_tokens,
+                    m.supports_vision,
+                    m.efforts.clone(),
+                ),
+                (None, None) => (None, None, None, Vec::new()),
+            };
             let config = ModelConfig {
                 id: new_id(),
                 name: template.map_or_else(|| id.clone(), |m| m.name.clone()),
                 provider_id: provider_id.to_string(),
                 api_mode: mode,
                 model: id.clone(),
-                context_window: template.and_then(|m| m.context_window),
-                max_output_tokens: template.and_then(|m| m.max_output_tokens),
-                supports_vision: template.and_then(|m| m.supports_vision),
-                efforts: template.map_or_else(Vec::new, |m| m.efforts.clone()),
+                context_window: window,
+                max_output_tokens: max_output,
+                supports_vision: vision,
+                efforts,
                 ..ModelConfig::default()
             };
             models.push(Self::resolve(config, &suppliers)?);
@@ -1699,6 +1794,87 @@ mod tests {
             .unwrap();
         assert_eq!(unknown.context_window, None);
         assert!(unknown.enabled);
+    }
+    /// 跨厂商规格目录逐项对照官方文档（2026-12-29 核实）。
+    #[test]
+    fn model_specs_catalog_declares_verified_entries() {
+        let specs = |id: &str| model_specs().into_iter().find(|s| s.id == id).unwrap();
+        let luna = specs("gpt-5.6-luna");
+        assert_eq!(luna.context_window, 1_050_000);
+        assert_eq!(luna.max_output_tokens, Some(128_000));
+        assert_eq!(luna.supports_vision, Some(true));
+        assert_eq!(luna.efforts, ["low", "medium", "high", "xhigh", "max"]);
+
+        let flash = specs("deepseek-v4.1-flash-1017");
+        assert_eq!(flash.context_window, 1_000_000);
+        assert_eq!(flash.max_output_tokens, Some(393_216));
+        assert_eq!(flash.supports_vision, Some(true));
+        assert_eq!(flash.efforts, ["disabled", "low", "high", "max"]);
+
+        // 官方 Models & Pricing：旧名仍被接受并路由到 V4.1-Flash-1214。
+        let legacy = specs("deepseek-v4-flash");
+        assert_eq!(legacy.context_window, 1_000_000);
+        assert_eq!(legacy.max_output_tokens, Some(393_216));
+        assert_eq!(legacy.supports_vision, Some(true));
+
+        // 0731 正式版为文本模型（视觉实验版另行发布，现已下线）。
+        let retired = specs("deepseek-v4-flash-0731");
+        assert_eq!(retired.context_window, 1_000_000);
+        assert_eq!(retired.supports_vision, Some(false));
+
+        let qwen = specs("qwen3.8-max");
+        assert_eq!(qwen.context_window, 1_000_000);
+        assert_eq!(qwen.max_output_tokens, Some(131_072));
+        assert_eq!(qwen.supports_vision, Some(true));
+        assert!(qwen.efforts.is_empty(), "档位官方页未列出，保持未知");
+    }
+    /// 同步补全：规格目录能力优先，名称仍取内置目录唯一匹配；未收录条目保持未知。
+    #[tokio::test]
+    async fn sync_enriches_from_cross_vendor_specs() {
+        let (_dir, s) = service().await;
+        let supplier = s.copy_provider("deepseek").await.unwrap();
+        let ids = vec![
+            "gpt-5.6-luna".to_string(),
+            "qwen3.8-max".to_string(),
+            "deepseek-v4.1-flash-1017".to_string(),
+            "doubao-seedream-4-5-251128".to_string(),
+        ];
+        assert_eq!(
+            s.import_model_ids(&supplier.id, ApiMode::ChatCompletions, &ids, None)
+                .await
+                .unwrap(),
+            4
+        );
+        let all = s.list_models().await.unwrap();
+        let find = |model: &str| {
+            all.iter()
+                .find(|m| m.provider_id == supplier.id && m.model == model)
+                .unwrap()
+        };
+        let luna = find("gpt-5.6-luna");
+        assert_eq!(luna.name, "GPT-5.6-Luna", "名称仍取内置目录唯一匹配");
+        assert_eq!(luna.context_window, Some(1_050_000));
+        assert_eq!(luna.max_output_tokens, Some(128_000));
+        assert_eq!(luna.supports_vision, Some(true));
+        assert_eq!(luna.efforts, ["low", "medium", "high", "xhigh", "max"]);
+        let qwen = find("qwen3.8-max");
+        assert_eq!(qwen.name, "qwen3.8-max");
+        assert_eq!(qwen.context_window, Some(1_000_000));
+        assert_eq!(qwen.max_output_tokens, Some(131_072));
+        assert_eq!(qwen.supports_vision, Some(true));
+        assert!(qwen.efforts.is_empty());
+        let flash = find("deepseek-v4.1-flash-1017");
+        assert_eq!(flash.context_window, Some(1_000_000));
+        assert_eq!(flash.max_output_tokens, Some(393_216));
+        assert_eq!(flash.supports_vision, Some(true));
+        assert_eq!(flash.efforts, ["disabled", "low", "high", "max"]);
+        // 图像生成模型不收录规格，能力全部未知。
+        let image = find("doubao-seedream-4-5-251128");
+        assert_eq!(image.name, "doubao-seedream-4-5-251128");
+        assert_eq!(image.context_window, None);
+        assert_eq!(image.max_output_tokens, None);
+        assert_eq!(image.supports_vision, None);
+        assert!(image.efforts.is_empty());
     }
     #[cfg(windows)]
     #[tokio::test]
