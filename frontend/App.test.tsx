@@ -4161,6 +4161,32 @@ describe("模型选择", () => {
     // 档位滑块存在，当前档位为最高档
     expect(screen.getByLabelText("推理档位")).toHaveAttribute("aria-valuetext", "enabled");
   });
+  it("模型列表用方块标记「图片」「视频」输入，不支持或未知的模态不显示", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    const base = models[0]!;
+    const capabilityModels = [
+      { ...base, id: "vision-only", name: "只看图", supportsVision: true, supportsVideo: false },
+      { ...base, id: "vision-video", name: "图视频", supportsVision: true, supportsVideo: true },
+      { ...base, id: "text-only", name: "纯文本", supportsVision: null, supportsVideo: null },
+    ];
+    mocks.command.mockImplementation(async (name: string, args: any) => {
+      if (name === "provider_list") return structuredClone(builtinCatalog);
+      if (name === "model_list") return structuredClone(capabilityModels);
+      if (name === "default_selection_get") return null;
+      return original(name, args);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByLabelText("当前模型"));
+    const menu = screen.getByRole("listbox", { name: "选择模型" });
+    const rowOf = (name: string) => within(menu).getByText(name).closest("button")!;
+    expect(within(rowOf("只看图")).getByText("图片")).toBeInTheDocument();
+    expect(within(rowOf("只看图")).queryByText("视频")).not.toBeInTheDocument();
+    expect(within(rowOf("图视频")).getByText("图片")).toBeInTheDocument();
+    expect(within(rowOf("图视频")).getByText("视频")).toBeInTheDocument();
+    expect(within(rowOf("纯文本")).queryByText("图片")).not.toBeInTheDocument();
+    expect(within(rowOf("纯文本")).queryByText("视频")).not.toBeInTheDocument();
+  });
+
   it("搜索过滤模型；选模型保持卡片展开并持久化，档位回落最高档；会话流出现临时切换标记", async () => {
     mocks.send.mockResolvedValue(undefined);
     modelApp();

@@ -183,6 +183,23 @@ it("自定义模型视觉能力可设置并保存，旧配置默认未知", asyn
   expect(screen.getByLabelText("图片输入能力")).toHaveValue("true");
 });
 
+it("自定义模型可同时设置图片与视频输入能力，旧配置默认未知", async () => {
+  await openPanel();
+  fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+  expect(screen.getByLabelText("图片输入能力")).toHaveValue("unknown");
+  expect(screen.getByLabelText("视频输入能力")).toHaveValue("unknown");
+  fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "多模态模型" } });
+  fireEvent.change(screen.getByLabelText("模型标识"), { target: { value: "mm" } });
+  fireEvent.change(screen.getByLabelText("视频输入能力"), { target: { value: "true" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存模型" }));
+  await screen.findByText("已保存模型。");
+  expect(mocks.command).toHaveBeenCalledWith("model_save", {
+    config: expect.objectContaining({ supportsVideo: true, supportsVision: null }),
+  });
+  fireEvent.click(screen.getByRole("button", { name: "编辑 多模态模型" }));
+  expect(screen.getByLabelText("视频输入能力")).toHaveValue("true");
+});
+
 it("内置供应商展示内置徽标与启停开关，启停写入个人覆盖", async () => {
   await openPanel();
   expect(screen.getAllByRole("checkbox", { name: "启用供应商 DeepSeek" })).toHaveLength(1);

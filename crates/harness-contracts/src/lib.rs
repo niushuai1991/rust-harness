@@ -1026,6 +1026,9 @@ pub struct BuiltinModel {
     /// 模型图片输入能力，None 表示未知；不代表宿主支持原生图片输入。
     #[serde(default)]
     pub supports_vision: Option<bool>,
+    /// 模型视频输入能力，None 表示未知；与图片能力独立记录。
+    #[serde(default)]
+    pub supports_video: Option<bool>,
     pub id: String,
     pub name: String,
     pub efforts: Vec<String>,
@@ -1093,6 +1096,9 @@ pub struct ModelConfig {
     /// 模型是否支持图片输入；None 表示未知。
     #[serde(default)]
     pub supports_vision: Option<bool>,
+    /// 模型是否支持视频输入；None 表示未知。
+    #[serde(default)]
+    pub supports_video: Option<bool>,
     /// 由内置目录合成的条目；不可编辑或删除，只能启用/禁用。
     #[serde(default)]
     pub builtin: bool,
@@ -1116,6 +1122,7 @@ impl Default for ModelConfig {
             effort: None,
             enabled: true,
             supports_vision: None,
+            supports_video: None,
             builtin: false,
         }
     }
@@ -1876,6 +1883,31 @@ mod approval_policy_tests {
 #[cfg(test)]
 mod model_settings_tests {
     use super::*;
+
+    #[test]
+    fn video_metadata_defaults_and_roundtrips() {
+        // 旧配置（无 supportsVideo）读入为未知。
+        let legacy: BuiltinModel =
+            serde_json::from_str(r#"{"id":"m","name":"M","efforts":[]}"#).unwrap();
+        assert_eq!(legacy.supports_video, None);
+        let legacy_model: ModelConfig = serde_json::from_str(
+            r#"{"id":"m1","name":"测试","baseUrl":"https://api.deepseek.com","model":"m",
+                "credentialRef":"provider/x","providerId":"x","compatibility":"standard",
+                "apiMode":"chatCompletions"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_model.supports_video, None);
+        for value in [None, Some(true), Some(false)] {
+            let model = ModelConfig {
+                supports_video: value,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&model).unwrap();
+            assert!(json.contains("\"supportsVideo\""));
+            let restored: ModelConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.supports_video, value);
+        }
+    }
 
     #[test]
     fn vision_metadata_defaults_and_roundtrips() {
