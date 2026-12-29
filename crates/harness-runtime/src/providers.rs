@@ -273,6 +273,9 @@ fn chatgpt_provider() -> ProviderInfo {
     // visibility=hide 的条目不收录）。上下文窗口按该文件 context_window 预填：
     // gpt-6.2-sol、gpt-6.1-terra、gpt-6.1-sol 为 500k，其余 272k（models-manager fallback）。
     // 输出上限为 None：ChatGPT 后端不消费 max_output_tokens，发送无意义。
+    // 视频输入按 OpenAI 官方文档核实（2026-12-30）：仅 gpt-6.3-astra 支持视频理解
+    // （video_read 工具）；其余模型输入模态只列文本+图像，其中 6.2/6.1 系页面明示
+    // Unsupported modalities: audio, video。
     let models: [BuiltinCatalogEntry; 12] = [
         (
             "gpt-6.3-astra",
@@ -289,7 +292,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(true),
         ),
         (
             "gpt-6.2-sol",
@@ -298,7 +301,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6.2-astra",
@@ -307,7 +310,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6.1-terra",
@@ -316,7 +319,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6.1-sol",
@@ -325,7 +328,7 @@ fn chatgpt_provider() -> ProviderInfo {
             500_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6-astra",
@@ -334,7 +337,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6-sol",
@@ -343,7 +346,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-6-luna",
@@ -352,7 +355,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-5.6-sol",
@@ -361,7 +364,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-5.6-terra",
@@ -370,7 +373,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
         (
             "gpt-5.6-luna",
@@ -388,7 +391,7 @@ fn chatgpt_provider() -> ProviderInfo {
             272_000,
             None,
             Some(true),
-            None,
+            Some(false),
         ),
     ];
     // 默认模型跟随 codex 目录的 priority 首位（当前 gpt-6.3-astra）。
@@ -1860,9 +1863,19 @@ mod tests {
         assert_eq!(video("deepseek", "deepseek-v4-pro"), Some(false));
         // 智谱目录未核实视频输入，保持未知。
         assert_eq!(video("bigmodel", "glm-5.3"), None);
-        // OpenAI 官方模型页只列 Image 输入；其余目录条目未逐项核实。
-        assert_eq!(video("chatgpt", "gpt-5.6-luna"), Some(false));
-        assert_eq!(video("chatgpt", "gpt-6.3-astra"), None);
+        // OpenAI 官方文档（2026-12-30 核实）：视频理解指南明示仅 GPT-6.3-Astra 支持视频
+        // 理解（video_read 工具）；其余模型输入模态只列文本+图像，其中 gpt-6.2-sol、
+        // gpt-6.2-astra、gpt-6.1-terra、gpt-6.1-sol 页面明示 Unsupported modalities:
+        // audio, video；gpt-5.6-luna 另有 Foundry 目录佐证。
+        assert_eq!(video("chatgpt", "gpt-6.3-astra"), Some(true));
+        let chatgpt = providers.iter().find(|p| p.id == "chatgpt").unwrap();
+        for model in chatgpt
+            .builtin_models
+            .iter()
+            .filter(|m| m.id != "gpt-6.3-astra")
+        {
+            assert_eq!(model.supports_video, Some(false), "{}", model.id);
+        }
     }
     /// 跨厂商规格目录逐项对照官方文档（2026-12-29 核实）。
     #[test]

@@ -72,7 +72,7 @@
 
 ### 模型输入模态元数据
 
-`BuiltinModel` 与 `ModelConfig` 均带 `supports_vision: Option<bool>` 与 `supports_video: Option<bool>`，两种模态各自三态：`true`=支持、`false`=不支持、`None`/缺省=未知；serde default，旧配置原样读入，SCHEMA_VERSION 保持 2。内置目录逐项对照供应商官方文档（图片 2026-11-13、视频 2026-12-29 核实）预填：
+`BuiltinModel` 与 `ModelConfig` 均带 `supports_vision: Option<bool>` 与 `supports_video: Option<bool>`，两种模态各自三态：`true`=支持、`false`=不支持、`None`/缺省=未知；serde default，旧配置原样读入，SCHEMA_VERSION 保持 2。内置目录逐项对照供应商官方文档（图片 2026-11-13、视频 2026-12-30 核实）预填：
 
 | 供应商 | 模型 | 图片输入 | 视频输入 | 依据 |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@
 | bigmodel | glm-5.3 / glm-5.2 / glm-5-turbo | 不支持 | 未知 | 官方模型页：输入模态为文本；视频未核实 |
 | bigmodel | glm-5.3-flash | 支持 | 未知 | 官方 VLM 页：输入含图像；视频未核实 |
 | bigmodel | glm-5.4 | 支持 | 未知 | 参照 glm-5.3-flash 预填（2026-11-23 用户指定，待官方文档核实） |
-| chatgpt | 全部 12 个目录模型 | 支持 | gpt-5.6-luna 不支持，其余未知 | OpenAI 官方模型页：Image（Input）徽标；仅 Foundry 目录对 gpt-5.6-luna 明示输入模态为文本+图像 |
+| chatgpt | 全部 12 个目录模型 | 支持 | 仅 gpt-6.3-astra 支持，其余不支持 | OpenAI 官方模型页：Image（Input）徽标；视频理解指南明示仅 GPT-6.3-Astra 支持视频理解（video_read 工具），gpt-6.2-sol/6.2-astra/6.1-terra/6.1-sol 页面明示 Unsupported modalities: audio, video，其余页面输入模态只列文本+图像；Foundry 目录对 gpt-5.6-luna 明示输入模态为文本+图像 |
 
 未核实的条目必须保持未知，不按模型名称或协议推断；自动检测仅返回模型 ID，不推断能力。自定义模型在添加/编辑弹窗为图片与视频各提供「未知 / 支持 / 不支持」三态并随配置持久化，缺省未知；内置模型只读展示。
 
