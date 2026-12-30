@@ -63,7 +63,7 @@ export function SidePanelHome({
           </button>
           <button
             type="button"
-            className="home-action home-action-wide"
+            className="home-action"
             disabled={!sessionId || !onStartSideChat}
             title={canSideChat ? "" : "侧聊需要先有会话"}
             onClick={onStartSideChat}
