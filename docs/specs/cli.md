@@ -87,6 +87,7 @@ CLI 的作用域隔离无法纯客户端实现：runtime 在写入 `inbox.queued
 1. **默认模型**：优先级为 `-m/--model` > settings 键 `cli.default_model`（经 `Store::get/set` 读写）> 报错并列出可用模型。`models default <id>` 设置前经 `models.list_models()` 校验存在，不存在拒绝保存；`models default`（无参）查看当前值；`models default --clear` 清除（写 `Null` 视为未设置）。
 2. **参数解析**：`clap 4`（derive）；`rpc` 与 `call` 行为保持不变。
 3. **数据目录**：`--data-dir` > 环境变量 `RUST_HARNESS_DATA_DIR` > 默认 `~/.RustHarness`（Windows `%USERPROFILE%\.RustHarness`）；不自动迁移旧 `%LOCALAPPDATA%\RustHarness`，需用户手工搬迁。工作区记录内嵌的 `replicaPath` 绝对路径在搬迁后于加载期自愈回写为当前数据目录下的位置（记录 `id` 不匹配仍拒绝），手工搬迁后工作区无需修数据即可恢复。`host.lock` 独占与桌面端互斥的关系不变。
+4. **config 配置命令**：settings KV 表混有用户配置与内部状态（自动化、Hook 信任、供应商/模型、MCP/LSP 配置、置顶/隐藏集合、房间配对 token 等），config 命令只暴露白名单内的用户配置键，白名单外键 `get`/`set`/`unset` 一律拒绝并报错列出可用键。`set` 按键分发到既有校验入口（与桌面端保存路径一致，不新写校验）：并发上限走 `set_tool_concurrency_limit`（1–16）、工具时限走 `set_tool_timeout_secs`（5–3600）、Token 预算走 `set_token_budget_limit`、Hook 兼容模式走 `set_hook_compatibility_mode`、权限模式经 `ApprovalPolicy::parse`、默认模型/预设先校验存在性。`get`/`list --all` 对未设置键调 Runtime 读取方法显示生效缺省值。敏感值防回显：凭据（API key、OAuth token）存独立 secrets 存储，settings 表只含 `credential_ref` 引用，凭据类键不在白名单；白名单内可能携带认证信息的 `app.proxy` 与 `remote.server_url` 在显示时把 URL userinfo 段打码（存储保留真实值，运行时连接需要）。`unset` 经新增的 `Store::unset` 删除 settings 行（幂等）；不写 `Null`——强类型读取方会把 `Null` 当无效值报错，`models default --clear` 等既有写 `Null` 入口不受影响（字符串键读取容忍 `Null`）。
 
 ## 命令规格
 
@@ -114,6 +115,16 @@ harness apply <workspaceId> [--all]
   交互逐文件 y/n/a/q（a=全部剩余，q=中止）；--all 跳过确认；选择集仅含非冲突文件，契约见下节
 
 harness models [list|test <id>|default [<id>|--clear]]
+
+harness config list [--all]
+  # 列出已设置的用户配置键：键 \t 当前值(JSON) \t 说明；--all 含未设置键并显示缺省值
+harness config get <key>
+  # 打印当前生效值（JSON 文本；未设置的键显示缺省回落值）；白名单外键报错并列出可用键
+harness config set <key> <value>
+  # 保存；值先按 JSON 解析（true/false、数字、对象），失败按字符串字面量
+harness config unset <key>
+  # 删除存储行，读端恢复缺省值
+
 （保留 rpc / call）
 
 harness serve              # 服务模式，见[服务模式规范](cli-service-mode.md)
@@ -149,6 +160,7 @@ crates/harness-cli/
 ├── src/diffview.rs     # unified diff 渲染（re-export harness-platform 共享实现，见[右侧面板规范](side-panel.md)）
 ├── src/run.rs          # 一次性执行（初始化规则 → enqueue → 事件消费 → 同 messageId turn.end）
 ├── src/manage.rs       # sessions/diff/apply/models
+├── src/config.rs       # config：用户配置键白名单读写与显示脱敏
 └── tests/run.rs        # 集成测试
 ```
 

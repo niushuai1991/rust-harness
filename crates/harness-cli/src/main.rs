@@ -1,6 +1,6 @@
 //! `harness` 命令行入口：JSON-RPC 宿主与 Agent 任务驱动。
 use clap::{Parser, Subcommand};
-use harness_cli::{manage, run, serve};
+use harness_cli::{config, manage, run, serve};
 use harness_contracts::{AppError, AppResult};
 use std::path::PathBuf;
 
@@ -54,6 +54,8 @@ enum Commands {
     Apply(manage::ApplyArgs),
     /// 模型管理
     Models(manage::ModelsArgs),
+    /// 配置读取与保存（settings KV 白名单）
+    Config(config::ConfigArgs),
     /// 预设管理
     Presets(manage::PresetsArgs),
     /// 技能管理
@@ -135,6 +137,7 @@ async fn run() -> AppResult<()> {
         Commands::Diff(args) => manage::diff(runtime, args).await,
         Commands::Apply(args) => manage::apply(runtime, args).await,
         Commands::Models(args) => manage::models(runtime, args).await,
+        Commands::Config(args) => config::execute(runtime, args).await,
         Commands::Presets(args) => manage::presets(runtime, args).await,
         Commands::Skills(args) => manage::skills(runtime, args).await,
         Commands::Plugin(args) => manage::plugin(runtime, args).await,
