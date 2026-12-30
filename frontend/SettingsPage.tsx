@@ -444,6 +444,10 @@ function SettingsCategory({
   onPluginChanged?: () => void;
 }) {
   const Icon = item.icon;
+  // 存档管理的项目分组折叠状态：组件内临时状态，切换分类保留，关闭设置页或回概览即重置。
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+  const toggleArchiveGroup = (id: string) =>
+    setCollapsedGroups((old) => (old.includes(id) ? old.filter((x) => x !== id) : [...old, id]));
   return (
     <div className="settings-content settings-category-content">
       <div className="settings-eyebrow">{item.group.toUpperCase()}</div>
@@ -479,6 +483,8 @@ function SettingsCategory({
           archived={archivedSessions}
           projectName={projectName}
           onRestore={onRestore}
+          collapsedGroups={collapsedGroups}
+          onToggleGroup={toggleArchiveGroup}
         />
       )}
       {item.id === "memory" && <MemoryPanel workspaceId={workspaceId} />}
@@ -577,10 +583,14 @@ function ArchivePreview({
   archived,
   projectName,
   onRestore,
+  collapsedGroups,
+  onToggleGroup,
 }: {
   archived: SessionInfo[];
   projectName: (id: string) => string;
   onRestore: (id: string) => void;
+  collapsedGroups: string[];
+  onToggleGroup: (workspaceId: string) => void;
 }) {
   // 按项目分组：组内按最后更新倒序，组间按组内最新会话倒序。
   const byWorkspace = new Map<string, SessionInfo[]>();
@@ -599,41 +609,50 @@ function ArchivePreview({
     );
   return (
     <>
-      {[...byWorkspace.entries()].map(([workspaceId, list]) => (
-        <section
-          key={workspaceId}
-          aria-label={`已归档会话：${projectName(workspaceId) || workspaceId}`}
-        >
-          <div className="archive-group-title">
-            <Folder size={13} aria-hidden="true" />
-            <span>{projectName(workspaceId) || workspaceId}</span>
-            <small>{list.length}</small>
-          </div>
-          <div className="settings-example-list">
-            {list.map((item) => (
-              <article key={item.id} className="settings-example-item">
-                <span className="settings-example-icon">
-                  <Archive size={16} />
-                </span>
-                <span className="settings-example-copy">
-                  <strong>{item.title}</strong>
-                  <small>
-                    归档于 {relativeLabel(item.archivedAt ?? item.updatedAt, new Date())}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className="settings-manage-button"
-                  onClick={() => onRestore(item.id)}
-                >
-                  <Undo2 size={13} />
-                  恢复
-                </button>
-              </article>
-            ))}
-          </div>
-        </section>
-      ))}
+      {[...byWorkspace.entries()].map(([workspaceId, list]) => {
+        const name = projectName(workspaceId) || workspaceId;
+        const open = !collapsedGroups.includes(workspaceId);
+        return (
+          <section key={workspaceId} aria-label={`已归档会话：${name}`}>
+            <button
+              type="button"
+              className="archive-group-toggle"
+              aria-expanded={open}
+              onClick={() => onToggleGroup(workspaceId)}
+            >
+              <ChevronRight size={13} className="chev" aria-hidden="true" />
+              <Folder size={13} aria-hidden="true" />
+              <span>{name}</span>
+              <small>{list.length}</small>
+            </button>
+            {open && (
+              <div className="settings-example-list">
+                {list.map((item) => (
+                  <article key={item.id} className="settings-example-item">
+                    <span className="settings-example-icon">
+                      <Archive size={16} />
+                    </span>
+                    <span className="settings-example-copy">
+                      <strong>{item.title}</strong>
+                      <small>
+                        归档于 {relativeLabel(item.archivedAt ?? item.updatedAt, new Date())}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      className="settings-manage-button"
+                      onClick={() => onRestore(item.id)}
+                    >
+                      <Undo2 size={13} />
+                      恢复
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })}
     </>
   );
 }
