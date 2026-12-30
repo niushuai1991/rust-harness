@@ -65,6 +65,7 @@ import {
   noteLiveStateEvent,
 } from "./ConversationEvents";
 import { Modal } from "./Modal";
+import { NoticeBubble } from "./NoticeBubble";
 import { WorkspaceMemoryModal } from "./WorkspaceMemoryModal";
 import ModelSelect from "./ModelSelect";
 import { PluginThemeHost } from "./PluginContributionsPanel";
@@ -290,7 +291,13 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // 补全弹层（/ 与 $）当前选中项：方向键移动选中项时滚动跟随用。
   const selectedOptionRef = useRef<HTMLButtonElement | null>(null);
-  const [notice, setNotice] = useState("");
+  // 提示文案 + 序号：每次提示（含重复文案）序号递增，气泡重新计时并重放入场动画。
+  const [notice, setNoticeText] = useState("");
+  const [noticeSeq, setNoticeSeq] = useState(0);
+  const setNotice = (next: string) => {
+    setNoticeText(next);
+    setNoticeSeq((seq) => seq + 1);
+  };
   // 滚动到底按钮：用户上滚离开底部后显示，点击一键回底并恢复自动跟随。
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [planState, setPlanState] = useState<{
@@ -330,13 +337,6 @@ export default function App() {
   }, [sessionId, composerTodoRevision]);
   const planRevision = useRef(0),
     planPending = useRef(new Set<string>());
-  const exportNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (exportNoticeTimer.current !== null) clearTimeout(exportNoticeTimer.current);
-    },
-    [],
-  );
   // 会话列表「最近 / 项目」视图：视图模式与项目折叠状态存 localStorage，跨重启保留。
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     try {
@@ -2655,12 +2655,7 @@ export default function App() {
       });
       if (!path) return;
       await command("session_export", { sessionId: targetSessionId, path });
-      if (exportNoticeTimer.current !== null) clearTimeout(exportNoticeTimer.current);
       setNotice("会话已导出。");
-      exportNoticeTimer.current = setTimeout(() => {
-        setNotice((current) => (current === "会话已导出。" ? "" : current));
-        exportNoticeTimer.current = null;
-      }, 3000);
     });
   }
   return (
@@ -2804,15 +2799,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {notice && (
-          <div role="status" className="notice">
-            <Check size={15} />
-            {notice}
-            <button aria-label="关闭提示" onClick={() => setNotice("")}>
-              <X size={15} />
-            </button>
-          </div>
-        )}
+        <NoticeBubble message={notice} sequence={noticeSeq} onClose={() => setNoticeText("")} />
         <div
           className={`chat-body${navState.id === sessionId && navState.entries.length ? " has-turn-nav" : ""}`}
         >

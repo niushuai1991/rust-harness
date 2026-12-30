@@ -1071,8 +1071,7 @@ h1 {
   pointer-events: none;
 }
 .host-banner,
-.alert,
-.notice {
+.alert {
   padding: 10px 25px;
   font-size: 12px;
   display: flex;
@@ -1089,16 +1088,109 @@ h1 {
 .alert span {
   flex: 1;
 }
-.alert button,
-.notice button {
+.alert button {
   padding: 0;
   border: 0;
   background: transparent;
   margin-left: auto;
 }
-.notice {
-  background: #eaf2df;
+/* 气泡提示：悬浮于顶栏下方居中，默认 5 秒自动消失；悬停暂停倒计时（进度线同步），点 × 立即退场。 */
+.notice-bubble {
+  position: fixed;
+  top: 81px;
+  left: 50%;
+  transform: translate(-50%, 0);
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: min(92vw, 560px);
+  padding: 9px 14px 9px 13px;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 6px 20px rgba(32, 33, 36, 0.16);
+  animation: notice-bubble-in 0.16s ease-out;
+}
+.notice-bubble-icon {
   color: #63804b;
+  flex-shrink: 0;
+}
+.notice-bubble-text {
+  min-width: 0;
+}
+.notice-bubble button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  margin-left: auto;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.notice-bubble button:hover {
+  background: transparent;
+  opacity: 1;
+}
+.notice-bubble-progress {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.3;
+  transform-origin: left center;
+  animation: notice-bubble-countdown 5s linear forwards;
+  pointer-events: none;
+}
+.notice-bubble-paused .notice-bubble-progress {
+  animation-play-state: paused;
+}
+.notice-bubble-out {
+  animation: notice-bubble-out 0.18s ease-in forwards;
+  pointer-events: none;
+}
+@keyframes notice-bubble-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+@keyframes notice-bubble-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -6px);
+  }
+}
+@keyframes notice-bubble-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notice-bubble,
+  .notice-bubble-progress,
+  .notice-bubble-out {
+    animation: none;
+  }
 }
 .messages {
   max-width: 800px;

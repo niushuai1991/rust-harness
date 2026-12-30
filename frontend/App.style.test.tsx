@@ -222,6 +222,22 @@ it("实际样式下运行中空输入发送按钮折叠隐藏，输入后展开"
   await act(async () => release());
 });
 
+it("实际样式下提示为悬浮气泡：fixed 定位、portal 挂在 body", async () => {
+  mocks.send.mockResolvedValue(undefined);
+  render(<App />);
+  fireEvent.click((await screen.findByText("会话 A")).closest("button")!);
+  const input = screen.getByLabelText("消息");
+  fireEvent.change(input, { target: { value: "/goal" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  const text = await screen.findByText("目标模式已开启：下一条发送的消息将作为本会话目标。");
+  const bubble = text.closest(".notice-bubble")!;
+  // portal 到 body 且 fixed 定位：悬浮不占布局，不再像旧通栏那样插在顶栏与聊天区之间。
+  expect(bubble.parentElement).toBe(document.body);
+  expect(getComputedStyle(bubble).position).toBe("fixed");
+  // 底部倒计时进度线随 5 秒自动消失同步走完。
+  expect(bubble.querySelector(".notice-bubble-progress")).not.toBeNull();
+});
+
 // jsdom 的 getComputedStyle 不解析 auto 继承（user-select）与继承属性（cursor）：
 // 元素未被规则命中时返回空串，等价于 Chromium 的 auto 语义。这里沿祖先链取最近的
 // 非空声明来模拟真实判定：user-select 最近声明为 text/all 则可选，none 则不可选；
