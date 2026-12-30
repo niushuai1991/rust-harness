@@ -211,3 +211,34 @@ fn unset_restores_default_and_hides_from_list() {
         "unset 后不应再列出：{stdout}"
     );
 }
+
+/// config 是 settings KV 读写客户端：宿主持有 host.lock 时仍可用；
+/// 宿主命令（call 等）保持既有互斥。
+#[tokio::test]
+async fn config_runs_while_another_host_holds_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    // 模拟桌面端：与 bin 相同的数据目录（同一把 host.lock、同一个 harness.db）。
+    let host = harness_runtime::Runtime::open(dir.path().to_path_buf())
+        .await
+        .unwrap();
+    let (_, err, ok) = run_config(dir.path(), &["config", "list"]);
+    assert!(ok, "config list 应免锁可用：{err}");
+    let (_, err, ok) = set(dir.path(), "app.tool_timeout_secs", "300");
+    assert!(ok, "config set 应免锁可用：{err}");
+    let (stdout, _, ok) = run_config(dir.path(), &["config", "get", "app.tool_timeout_secs"]);
+    assert!(ok);
+    assert_eq!(stdout.trim(), "300");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(["call", "workspace.list"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "宿主命令应保持 host.lock 互斥");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("HOST_RUNNING"),
+        "宿主命令被拒应报 HOST_RUNNING"
+    );
+    drop(host);
+}

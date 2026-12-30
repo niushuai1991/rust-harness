@@ -110,7 +110,14 @@ async fn main() {
 
 async fn run() -> AppResult<()> {
     let cli = Cli::parse();
-    let runtime = harness_runtime::Runtime::open(data_dir(&cli)?).await?;
+    let dir = data_dir(&cli)?;
+    // config 只做 settings KV 读写，不承载会话执行：免 host.lock 打开，
+    // 桌面端或服务模式占用数据目录时仍可用；其余命令保持宿主互斥。
+    if let Commands::Config(args) = cli.command {
+        let runtime = harness_runtime::Runtime::open_without_host_lock(dir).await?;
+        return config::execute(runtime, args).await;
+    }
+    let runtime = harness_runtime::Runtime::open(dir).await?;
     let orch = harness_orchestration::install(runtime.clone())?;
     let _browser = harness_browser::install(runtime.clone())?;
     match cli.command {
@@ -137,7 +144,8 @@ async fn run() -> AppResult<()> {
         Commands::Diff(args) => manage::diff(runtime, args).await,
         Commands::Apply(args) => manage::apply(runtime, args).await,
         Commands::Models(args) => manage::models(runtime, args).await,
-        Commands::Config(args) => config::execute(runtime, args).await,
+        // config 已在宿主打开前免锁分流，不会进入本 match。
+        Commands::Config(_) => unreachable!("config 在宿主打开前分流"),
         Commands::Presets(args) => manage::presets(runtime, args).await,
         Commands::Skills(args) => manage::skills(runtime, args).await,
         Commands::Plugin(args) => manage::plugin(runtime, args).await,

@@ -87,7 +87,7 @@ CLI 的作用域隔离无法纯客户端实现：runtime 在写入 `inbox.queued
 1. **默认模型**：优先级为 `-m/--model` > settings 键 `cli.default_model`（经 `Store::get/set` 读写）> 报错并列出可用模型。`models default <id>` 设置前经 `models.list_models()` 校验存在，不存在拒绝保存；`models default`（无参）查看当前值；`models default --clear` 清除（写 `Null` 视为未设置）。
 2. **参数解析**：`clap 4`（derive）；`rpc` 与 `call` 行为保持不变。
 3. **数据目录**：`--data-dir` > 环境变量 `RUST_HARNESS_DATA_DIR` > 默认 `~/.RustHarness`（Windows `%USERPROFILE%\.RustHarness`）；不自动迁移旧 `%LOCALAPPDATA%\RustHarness`，需用户手工搬迁。工作区记录内嵌的 `replicaPath` 绝对路径在搬迁后于加载期自愈回写为当前数据目录下的位置（记录 `id` 不匹配仍拒绝），手工搬迁后工作区无需修数据即可恢复。`host.lock` 独占与桌面端互斥的关系不变。
-4. **config 配置命令**：settings KV 表混有用户配置与内部状态（自动化、Hook 信任、供应商/模型、MCP/LSP 配置、置顶/隐藏集合、房间配对 token 等），config 命令只暴露白名单内的用户配置键，白名单外键 `get`/`set`/`unset` 一律拒绝并报错列出可用键。`set` 按键分发到既有校验入口（与桌面端保存路径一致，不新写校验）：并发上限走 `set_tool_concurrency_limit`（1–16）、工具时限走 `set_tool_timeout_secs`（5–3600）、Token 预算走 `set_token_budget_limit`、Hook 兼容模式走 `set_hook_compatibility_mode`、权限模式经 `ApprovalPolicy::parse`、默认模型/预设先校验存在性。`get`/`list --all` 对未设置键调 Runtime 读取方法显示生效缺省值。敏感值防回显：凭据（API key、OAuth token）存独立 secrets 存储，settings 表只含 `credential_ref` 引用，凭据类键不在白名单；白名单内可能携带认证信息的 `app.proxy` 与 `remote.server_url` 在显示时把 URL userinfo 段打码（存储保留真实值，运行时连接需要）。`unset` 经新增的 `Store::unset` 删除 settings 行（幂等）；不写 `Null`——强类型读取方会把 `Null` 当无效值报错，`models default --clear` 等既有写 `Null` 入口不受影响（字符串键读取容忍 `Null`）。
+4. **config 配置命令**：settings KV 表混有用户配置与内部状态（自动化、Hook 信任、供应商/模型、MCP/LSP 配置、置顶/隐藏集合、房间配对 token 等），config 命令只暴露白名单内的用户配置键，白名单外键 `get`/`set`/`unset` 一律拒绝并报错列出可用键。`set` 按键分发到既有校验入口（与桌面端保存路径一致，不新写校验）：并发上限走 `set_tool_concurrency_limit`（1–16）、工具时限走 `set_tool_timeout_secs`（5–3600）、Token 预算走 `set_token_budget_limit`、Hook 兼容模式走 `set_hook_compatibility_mode`、权限模式经 `ApprovalPolicy::parse`、默认模型/预设先校验存在性。`get`/`list --all` 对未设置键调 Runtime 读取方法显示生效缺省值。敏感值防回显：凭据（API key、OAuth token）存独立 secrets 存储，settings 表只含 `credential_ref` 引用，凭据类键不在白名单；白名单内可能携带认证信息的 `app.proxy` 与 `remote.server_url` 在显示时把 URL userinfo 段打码（存储保留真实值，运行时连接需要）。`unset` 经新增的 `Store::unset` 删除 settings 行（幂等）；不写 `Null`——强类型读取方会把 `Null` 当无效值报错，`models default --clear` 等既有写 `Null` 入口不受影响（字符串键读取容忍 `Null`）。config 不持 `host.lock`：它不承载会话执行、不管理工作区状态，只是 settings KV 读写客户端，经 `Runtime::open_without_host_lock` 免锁打开（跳过 recover，避免把宿主运行中的回合误标为中断），桌面端或服务模式占用数据目录时仍可用；`run`/`call`/`serve` 等宿主命令的互斥不变。
 
 ## 命令规格
 
@@ -180,6 +180,6 @@ crates/harness-cli/
 
 - 本规范包含最小 runtime 增强（回合流程拆分、事件新增键、排队取消），触及 `harness-runtime` 核心路径，须以 `harness-runtime` 测试与桌面端回归兜底。
 - `auto` 为显式选项且默认关闭（默认 `ask`）；`auto` 下 `shell` 可读取系统与访问网络，作用域含子代理会话，副作用边界已在审批策略表列明。
-- 数据目录被桌面端占用时 CLI 无法启动（既有 `host.lock` 独占设计），本规范不改变该约束。
+- 数据目录被桌面端占用时 CLI 宿主命令无法启动（既有 `host.lock` 独占设计）；config 作为 settings KV 读写客户端是唯一免锁例外（见设计决策 4），本规范不改变其余宿主命令的互斥约束。
 - `--json` 输出格式为 CLI 内部契约（终行 schema 已定义），SDK 消费方如需稳定契约需另行登记。
 - diff 渲染依赖 `similar`，现位于 `harness-platform` 共享模块（CLI re-export，见[右侧面板规范](side-panel.md)）。
