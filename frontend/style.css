@@ -6700,11 +6700,8 @@ body,
 }
 .home-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 10px;
-}
-.home-action-wide {
-  grid-column: 1 / -1;
 }
 .home-action {
   flex-direction: column;
