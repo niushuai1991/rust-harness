@@ -93,7 +93,9 @@ interface SidePanelState extends SessionPanelTab {
   /// 切到已打开的标签（未打开则忽略）。
   activateTab: (tab: SideTabId) => void;
   setView: (view: SideView) => void;
-  updateWebUrl: (url: string | null) => void;
+  /// ownerSessionId 用于导航回显归属：命令窗口内的 agent 导航按发起会话写桶
+  /// （非当前会话只记录、不弹面板），无归属（用户手动导航）写当前会话桶。
+  updateWebUrl: (url: string | null, ownerSessionId?: string) => void;
   toggle: () => void;
   close: () => void;
   reset: () => void;
@@ -334,8 +336,15 @@ export const useSidePanel = create<SidePanelState>((set, get) => ({
     }),
   // 兼容旧入口：切换到对应标签（未打开则忽略）。
   setView: (view) => get().activateTab(view),
-  // 网页面板导航完成后同步实际地址（地址栏与「网页」标签内容），归属当前会话。
-  updateWebUrl: (url) => set((s) => patchTab(s, s.activeSessionId, { webUrl: url })),
+  // 网页面板导航完成后同步实际地址（地址栏与「网页」标签内容）：带归属会话
+  // （命令窗口内的 agent 导航）只写归属桶并补网页标签，不打扰当前面板；
+  // 无归属（用户手动导航）归属当前会话。
+  updateWebUrl: (url, ownerSessionId) =>
+    set((s) => {
+      if (ownerSessionId && ownerSessionId !== s.activeSessionId)
+        return withTab(s, ownerSessionId, "web", { webUrl: url });
+      return patchTab(s, s.activeSessionId, { webUrl: url });
+    }),
   // 顶栏开关：关闭只隐藏面板保留标签；重新打开时若标签全被关掉，回到新标签页。
   toggle: () =>
     set((s) => {

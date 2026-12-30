@@ -92,12 +92,14 @@ export function WebPanel({ url }: { url: string | null }) {
       unlisteners: Array<() => void> = [];
     const listeners = isTauri()
       ? Promise.all([
-          listen<[boolean, string | null]>("web-panel-load-status", (event) => {
+          // 载荷第三位是导航归属会话：命令窗口内的 agent 导航带发起会话，
+          // 按归属写桶；null（用户手动导航）归属当前展示会话。
+          listen<[boolean, string | null, string | null]>("web-panel-load-status", (event) => {
             if (!active) return;
-            const [ok, current] = event.payload;
+            const [ok, current, owner] = event.payload;
             setLiveUrl(current);
             applied.current = current;
-            useSidePanel.getState().updateWebUrl(current);
+            useSidePanel.getState().updateWebUrl(current, owner ?? undefined);
             setError(ok ? "" : "网页加载失败，请检查网络或在系统浏览器中打开。");
           }),
           listen("web-panel-close-request", () => {
