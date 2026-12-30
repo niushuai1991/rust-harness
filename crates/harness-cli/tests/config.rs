@@ -256,6 +256,21 @@ fn get_unset_string_key_prints_empty_line() {
     assert!(stdout.trim().is_empty(), "未设置键应输出空：{stdout:?}");
 }
 
+/// set/unset 成功即静默（exit 0、无 stdout），错误走 stderr。
+#[test]
+fn set_and_unset_are_silent_on_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, stderr, ok) = set(dir.path(), "app.tool_timeout_secs", "300");
+    assert!(ok, "{stderr}");
+    assert!(stdout.is_empty(), "set 成功不应有输出：{stdout:?}");
+    assert!(stderr.is_empty(), "set 成功不应有 stderr：{stderr:?}");
+    let (stdout, stderr, ok) =
+        run_config(dir.path(), &["config", "unset", "app.tool_timeout_secs"]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.is_empty(), "unset 成功不应有输出：{stdout:?}");
+    assert!(stderr.is_empty(), "unset 成功不应有 stderr：{stderr:?}");
+}
+
 /// config 是 settings KV 读写客户端：宿主持有 host.lock 时仍可用；
 /// 宿主命令（call 等）保持既有互斥。
 #[tokio::test]

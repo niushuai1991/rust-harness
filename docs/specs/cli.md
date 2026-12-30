@@ -123,9 +123,9 @@ harness config list [--all] [--describe]
 harness config get <key>
   # 打印当前生效值（标量裸值；未设置的键输出空行）；白名单外键报错并列出可用键
 harness config set <key> <value>
-  # 保存；值先按 JSON 解析（true/false、数字、对象），失败按字符串字面量
+  # 保存；值先按 JSON 解析（true/false、数字、对象），失败按字符串字面量；成功无输出
 harness config unset <key>
-  # 删除存储行，读端恢复缺省值
+  # 删除存储行，读端恢复缺省值；成功无输出
 
 （保留 rpc / call）
 

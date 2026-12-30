@@ -85,14 +85,14 @@ pub enum ConfigCmd {
         /// 配置键
         key: String,
     },
-    /// 保存一个配置键（值先按 JSON 解析，失败按字符串字面量）
+    /// 保存一个配置键（值先按 JSON 解析，失败按字符串字面量；成功无输出）
     Set {
         /// 配置键
         key: String,
         /// 值（true/false、数字、JSON 对象或字符串）
         value: String,
     },
-    /// 清除一个配置键（删除存储行，读端恢复缺省）
+    /// 清除一个配置键（删除存储行，读端恢复缺省；成功无输出）
     Unset {
         /// 配置键
         key: String,
@@ -103,17 +103,14 @@ pub async fn execute(runtime: Arc<Runtime>, args: ConfigArgs) -> AppResult<()> {
     match args.cmd {
         ConfigCmd::List { all, describe } => list(&runtime, all, describe).await,
         ConfigCmd::Get { key } => get(&runtime, &key).await,
+        // 成功即静默（exit 0），错误走 stderr；与 Unix 惯例一致。
         ConfigCmd::Set { key, value } => {
             let parsed = parse_value(&value);
-            set_value(&runtime, &key, &parsed).await?;
-            println!("已设置 {key}");
-            Ok(())
+            set_value(&runtime, &key, &parsed).await
         }
         ConfigCmd::Unset { key } => {
             ensure_whitelisted(&key)?;
-            runtime.store.unset(&key).await?;
-            println!("已清除 {key}");
-            Ok(())
+            runtime.store.unset(&key).await
         }
     }
 }
