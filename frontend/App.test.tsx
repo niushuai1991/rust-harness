@@ -6788,6 +6788,8 @@ describe("会话存档", () => {
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const page = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(page).getByRole("button", { name: "存档管理" }));
+    // 默认折叠：先展开项目组再查看与恢复。
+    fireEvent.click(await within(page).findByRole("button", { name: /^project/ }));
     expect(await within(page).findByText("已归档的旧会话")).toBeInTheDocument();
     expect(within(page).getByText(/归档于/)).toBeInTheDocument();
     fireEvent.click(within(page).getByRole("button", { name: "恢复" }));
@@ -6827,14 +6829,16 @@ describe("会话存档", () => {
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const page = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(page).getByRole("button", { name: "存档管理" }));
-    expect(await within(page).findByText("归档一")).toBeInTheDocument();
-    const head = within(page).getByRole("button", { name: /^project/ });
-    expect(head).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(head);
+    // 默认折叠：组头可见但条目隐藏，展开后才显示归档会话。
+    const head = await within(page).findByRole("button", { name: /^project/ });
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(within(page).queryByText("归档一")).not.toBeInTheDocument();
     fireEvent.click(head);
-    expect(within(page).getByText("归档一")).toBeInTheDocument();
+    expect(head).toHaveAttribute("aria-expanded", "true");
+    expect(await within(page).findByText("归档一")).toBeInTheDocument();
+    fireEvent.click(head);
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(within(page).queryByText("归档一")).not.toBeInTheDocument();
   });
 });
 describe("项目移除（隐藏语义）", () => {
@@ -6993,7 +6997,9 @@ describe("项目移除（隐藏语义）", () => {
     const page = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(page).getByRole("button", { name: "存档管理" }));
     expect(await screen.findByText("隐藏项目")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "恢复" })).toBeEnabled();
+    // 默认折叠：展开隐藏项目组后才能看到恢复按钮。
+    fireEvent.click(screen.getByRole("button", { name: /^隐藏项目/ }));
+    expect(await screen.findByRole("button", { name: "恢复" })).toBeEnabled();
   });
 });
 describe("项目右键打开目录", () => {
