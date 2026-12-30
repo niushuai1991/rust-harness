@@ -1094,7 +1094,7 @@ h1 {
   background: transparent;
   margin-left: auto;
 }
-/* 气泡提示：悬浮于顶栏下方居中，默认 5 秒自动消失；悬停暂停倒计时（进度线同步），点 × 立即退场。 */
+/* 气泡提示：悬浮于顶栏下方居中，默认 3 秒自动消失；悬停暂停倒计时（进度线同步），点 × 立即退场。 */
 .notice-bubble {
   position: fixed;
   top: 81px;
@@ -1147,7 +1147,7 @@ h1 {
   background: currentColor;
   opacity: 0.3;
   transform-origin: left center;
-  animation: notice-bubble-countdown 5s linear forwards;
+  animation: notice-bubble-countdown 3s linear forwards;
   pointer-events: none;
 }
 .notice-bubble-paused .notice-bubble-progress {

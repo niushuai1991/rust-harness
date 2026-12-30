@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, X } from "lucide-react";
 
-// 气泡提示：悬浮于顶栏下方居中，默认 5 秒自动消失。
+// 气泡提示：悬浮于顶栏下方居中，默认 3 秒自动消失。
 // - 悬停暂停倒计时（JS 计时与底部进度线同步），移出后重新计满；
 // - 点 × 立即进入 200ms 退场动画，动画结束后回调 onClose；
 // - sequence 由调用方在每次提示时递增（含重复文案）：气泡重新计时并重放入场动画。
@@ -12,7 +12,7 @@ export function NoticeBubble({
   message,
   sequence,
   onClose,
-  duration = 5000,
+  duration = 3000,
 }: {
   message: string;
   sequence: number;

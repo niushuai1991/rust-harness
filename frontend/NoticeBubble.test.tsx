@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { NoticeBubble } from "./NoticeBubble";
 
-// 提示气泡行为：5 秒自动消失（含 200ms 退场动画）、序号变化重新计时、
+// 提示气泡行为：3 秒自动消失（含 200ms 退场动画）、序号变化重新计时、
 // 悬停暂停倒计时（移出后重新计满）、点 × 立即关闭、空消息不渲染。
 beforeEach(() => {
   vi.useFakeTimers();
@@ -17,14 +17,14 @@ it("空消息不渲染气泡", () => {
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
-it("显示 5 秒后进入退场，退场结束后回调 onClose", () => {
+it("显示 3 秒后进入退场，退场结束后回调 onClose", () => {
   const onClose = vi.fn();
   render(<NoticeBubble message="已存档会话「会话 A」。" sequence={1} onClose={onClose} />);
   const bubble = screen.getByRole("status");
   expect(bubble).toHaveTextContent("已存档会话「会话 A」。");
   expect(bubble).not.toHaveClass("notice-bubble-out");
   act(() => {
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(3000);
   });
   expect(bubble).toHaveClass("notice-bubble-out");
   expect(onClose).not.toHaveBeenCalled();
@@ -34,17 +34,17 @@ it("显示 5 秒后进入退场，退场结束后回调 onClose", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("序号变化重新计时：重复提示重新计满 5 秒", () => {
+it("序号变化重新计时：重复提示重新计满 3 秒", () => {
   const onClose = vi.fn();
   const { rerender } = render(
     <NoticeBubble message="会话已导出。" sequence={1} onClose={onClose} />,
   );
   act(() => {
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(2000);
   });
   rerender(<NoticeBubble message="会话已导出。" sequence={2} onClose={onClose} />);
   act(() => {
-    vi.advanceTimersByTime(4000);
+    vi.advanceTimersByTime(2000);
   });
   expect(onClose).not.toHaveBeenCalled();
   act(() => {
@@ -56,7 +56,7 @@ it("序号变化重新计时：重复提示重新计满 5 秒", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("悬停暂停倒计时并标记暂停态，移出后重新计满 5 秒", () => {
+it("悬停暂停倒计时并标记暂停态，移出后重新计满 3 秒", () => {
   const onClose = vi.fn();
   render(<NoticeBubble message="提示" sequence={1} onClose={onClose} />);
   const bubble = screen.getByRole("status");
@@ -72,7 +72,7 @@ it("悬停暂停倒计时并标记暂停态，移出后重新计满 5 秒", () =
   fireEvent.mouseLeave(bubble);
   expect(bubble).not.toHaveClass("notice-bubble-paused");
   act(() => {
-    vi.advanceTimersByTime(4999);
+    vi.advanceTimersByTime(2999);
   });
   expect(onClose).not.toHaveBeenCalled();
   act(() => {

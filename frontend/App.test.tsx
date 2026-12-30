@@ -980,13 +980,13 @@ describe("聊天交互", () => {
       path: "D:/export.json",
     });
     expect(screen.getByText("会话已导出。")).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(3000));
+    act(() => vi.advanceTimersByTime(2000));
     fireEvent.contextMenu(screen.getByRole("button", { name: /会话 A/ }));
     await act(async () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "导出会话" }));
     });
-    // 重复导出重新计满 5 秒：重置后再过 4 秒仍在。
-    act(() => vi.advanceTimersByTime(4000));
+    // 重复导出重新计满 3 秒：重置后再过 2 秒仍在。
+    act(() => vi.advanceTimersByTime(2000));
     expect(screen.getByText("会话已导出。")).toBeInTheDocument();
     // 计满进入退场动画（仍在 DOM），退场结束后移除。
     act(() => vi.advanceTimersByTime(1000));
