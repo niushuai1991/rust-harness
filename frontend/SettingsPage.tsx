@@ -444,10 +444,10 @@ function SettingsCategory({
   onPluginChanged?: () => void;
 }) {
   const Icon = item.icon;
-  // 存档管理的项目分组折叠状态：组件内临时状态，切换分类保留，关闭设置页或回概览即重置。
-  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+  // 存档管理的项目分组展开状态：默认全部折叠，组件内临时状态，切换分类保留，关闭设置页或回概览即重置。
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const toggleArchiveGroup = (id: string) =>
-    setCollapsedGroups((old) => (old.includes(id) ? old.filter((x) => x !== id) : [...old, id]));
+    setExpandedGroups((old) => (old.includes(id) ? old.filter((x) => x !== id) : [...old, id]));
   return (
     <div className="settings-content settings-category-content">
       <div className="settings-eyebrow">{item.group.toUpperCase()}</div>
@@ -483,7 +483,7 @@ function SettingsCategory({
           archived={archivedSessions}
           projectName={projectName}
           onRestore={onRestore}
-          collapsedGroups={collapsedGroups}
+          expandedGroups={expandedGroups}
           onToggleGroup={toggleArchiveGroup}
         />
       )}
@@ -583,13 +583,13 @@ function ArchivePreview({
   archived,
   projectName,
   onRestore,
-  collapsedGroups,
+  expandedGroups,
   onToggleGroup,
 }: {
   archived: SessionInfo[];
   projectName: (id: string) => string;
   onRestore: (id: string) => void;
-  collapsedGroups: string[];
+  expandedGroups: string[];
   onToggleGroup: (workspaceId: string) => void;
 }) {
   // 按项目分组：组内按最后更新倒序，组间按组内最新会话倒序。
@@ -611,7 +611,7 @@ function ArchivePreview({
     <>
       {[...byWorkspace.entries()].map(([workspaceId, list]) => {
         const name = projectName(workspaceId) || workspaceId;
-        const open = !collapsedGroups.includes(workspaceId);
+        const open = expandedGroups.includes(workspaceId);
         return (
           <section key={workspaceId} aria-label={`已归档会话：${name}`}>
             <button
