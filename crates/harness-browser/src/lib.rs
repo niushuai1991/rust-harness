@@ -78,13 +78,26 @@ impl ManagerState {
             *slot = Some(self.factory.create().await?);
         }
         let backend = slot.as_ref().expect("backend ensured");
-        // 命令串行执行：先把发起会话告知后端（可视后端的面板联动事件归属用）。
+        // 命令串行执行：先把发起会话告知后端（可视后端的面板联动事件归属用），
+        // 命令结束（含失败与取消）后清空——会话归属只在命令执行窗口内有效，
+        // 窗口外的导航（用户手动操作）由前端归属当前展示会话。
         backend.set_active_session(Some(session_id.to_string()));
+        let outcome = self.execute_on(backend, command, cancel).await;
+        backend.set_active_session(None);
+        outcome
+    }
+
+    async fn execute_on(
+        &self,
+        backend: &Arc<dyn BrowserBackend>,
+        command: BrowserCommand,
+        cancel: CancellationToken,
+    ) -> AppResult<CommandOutcome> {
         *self.idle_at.lock().unwrap() = Some(Instant::now());
         let work = backend.execute(command);
         tokio::pin!(work);
         let outcome = tokio::select! {
-            _ = cancel.cancelled() => return Err(AppError::new("CANCELLED", "浏览器操作已取消")),
+            _ = cancel.cancelled() => Err(AppError::new("CANCELLED", "浏览器操作已取消")),
             result = &mut work => result,
         };
         *self.idle_at.lock().unwrap() = Some(Instant::now());

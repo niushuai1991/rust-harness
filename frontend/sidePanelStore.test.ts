@@ -390,6 +390,25 @@ describe("会话隔离", () => {
     expect(panel()).toMatchObject({ webUrl: "https://a.example.com", planTabId: "p1" });
     expect(panel().planTabs).toEqual([{ sessionId: "p1", title: "计划" }]);
   });
+  it("updateWebUrl 带归属会话时只写归属桶并补网页标签，不打扰当前面板", () => {
+    reset();
+    panel().setActiveSession("s1");
+    panel().openWeb("https://a.example.com/one");
+    panel().setActiveSession("s2");
+    panel().close();
+    // 会话 A 的 agent 导航完成（面板已存在场景）：归属 A，只写 A 桶、不弹面板。
+    panel().updateWebUrl("https://a.example.com/two", "s1");
+    expect(panel()).toMatchObject({ open: false, view: "home", webUrl: null });
+    expect(panel().sessionTabs.s1).toMatchObject({
+      webUrl: "https://a.example.com/two",
+      tabs: ["web"],
+      activeTab: "web",
+    });
+    // 归属当前展示会话时维持原语义：写当前桶。
+    panel().setActiveSession("s1");
+    panel().updateWebUrl("https://a.example.com/three", "s1");
+    expect(panel().webUrl).toBe("https://a.example.com/three");
+  });
   it("close 只关面板，会话桶保留；reset 全部还原", () => {
     reset();
     panel().setActiveSession("s1");

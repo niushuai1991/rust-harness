@@ -51,8 +51,10 @@ pub struct BrowserBridge {
     ignore_certificate_errors: AtomicBool,
     /// 最近一次 `NavigationCompleted` 的结果（导航命令等待后判定成败）。
     last_nav: Mutex<Option<NavOutcome>>,
-    /// 当前执行浏览器命令的会话（工具执行前由管理器注入）：面板刚被命令创建时
-    /// 的 `web-panel-agent-open` 事件按它归属到对应会话。
+    /// 浏览器命令执行窗口内的发起会话（工具执行前由管理器注入，命令结束清空）：
+    /// 面板创建与 agent 导航的 `web-panel-agent-open` 事件、导航完成回显的
+    /// `web-panel-load-status` 事件按它归属到对应会话；窗口外（用户手动导航）
+    /// 事件不带会话，由前端归属当前展示会话。
     active_session: Mutex<Option<String>>,
 }
 
@@ -263,6 +265,16 @@ impl BrowserBridge {
     ) -> AppResult<(tauri::Webview, NavDemand)> {
         if let Some(view) = self.webview() {
             let on_target = initial.is_some() && self.current.lock().unwrap().as_deref() == initial;
+            if !on_target && let Some(url) = initial {
+                // 面板已存在时的 agent 导航同样联动前端：面板是全局单实例，此时
+                // 发起会话可能不是当前展示会话。事件带发起会话，前端按会话归属
+                // 网页 tab（归属当前会话弹出，其他会话只记录不弹）。预置当前 URL
+                // 防止 agent-open 弹出回环 web_panel_open 对同一目标重复导航。
+                *self.current.lock().unwrap() = Some(url.to_string());
+                let payload =
+                    agent_open_payload(url, self.active_session.lock().unwrap().as_deref());
+                let _ = tauri::Emitter::emit_to(&self.app, "main", "web-panel-agent-open", payload);
+            }
             return Ok((
                 view,
                 if on_target {
@@ -472,11 +484,14 @@ pub(crate) fn register_panel_listeners(view: &tauri::Webview, bridge: Arc<Browse
                                 success: ok,
                                 error_status: status.0,
                             });
+                            // 载荷带导航归属：命令执行窗口内的导航按发起会话写桶；
+                            // 窗口外（用户手动导航）为 null，前端归属当前展示会话。
+                            let owner = nav_bridge.active_session.lock().unwrap().clone();
                             let _ = tauri::Emitter::emit_to(
                                 &nav_bridge.app,
                                 "main",
                                 "web-panel-load-status",
-                                (ok, url),
+                                (ok, url, owner),
                             );
                         }
                     }

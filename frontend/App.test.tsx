@@ -8246,6 +8246,39 @@ describe("侧面板 tab 会话隔离", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("面板已存在时其他会话 agent 导航完成不污染当前会话桶", async () => {
+    vi.stubGlobal("isTauri", true);
+    try {
+      render(<App />);
+      await openSessionA();
+      fireEvent.click(screen.getByRole("button", { name: "打开右侧面板" }));
+      await waitFor(() => expect(mocks.listeners.has("web-panel-agent-open")).toBe(true));
+      // 面板首次创建归属会话 A（弹出）；再给会话 B 记录一个网页标签并切到 B 展示。
+      await emitTauriEvent("web-panel-agent-open", {
+        url: "https://a.example.com/one",
+        sessionId: "a",
+      });
+      useSidePanel.getState().openWeb("https://b.example.com/", "b");
+      await openSidebarSession(/会话 B/);
+      await waitFor(() => expect(mocks.listeners.has("web-panel-load-status")).toBe(true));
+      // 会话 A 的 agent 导航完成（面板已存在，回显路径）：事件带归属 A。
+      await emitTauriEvent("web-panel-load-status", [true, "https://a.example.com/two", "a"]);
+      // B 的桶不被污染；A 的桶更新为实际地址。
+      expect(useSidePanel.getState()).toMatchObject({
+        activeSessionId: "b",
+        view: "web",
+        webUrl: "https://b.example.com/",
+      });
+      expect(useSidePanel.getState().sessionTabs.a).toMatchObject({
+        webUrl: "https://a.example.com/two",
+      });
+      // 用户手动导航（无归属）：写当前展示桶。
+      await emitTauriEvent("web-panel-load-status", [true, "https://b.example.com/manual", null]);
+      expect(useSidePanel.getState()).toMatchObject({ webUrl: "https://b.example.com/manual" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("隐藏窗口暂停轮询", () => {

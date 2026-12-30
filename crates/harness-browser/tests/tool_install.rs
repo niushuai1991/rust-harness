@@ -322,9 +322,11 @@ async fn browser_commands_carry_active_session_for_panel_events() {
     .unwrap();
     runtime.approvals.resolve(&pending.id, true).unwrap();
     task.await.unwrap().unwrap();
-    // 每次命令执行前把发起会话告知后端，供可视后端的面板联动事件按会话归属。
+    // 每次命令执行前把发起会话告知后端，命令结束后清空（命令窗口语义）：
+    // 面板联动事件只在命令窗口内按发起会话归属，窗口外的导航（用户手动操作）
+    // 归属当前展示会话。
     assert_eq!(
         sessions.lock().unwrap().as_slice(),
-        [Some(session.id.clone())]
+        [Some(session.id.clone()), None]
     );
 }

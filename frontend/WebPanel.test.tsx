@@ -89,13 +89,17 @@ it("加载状态驱动地址栏与错误展示；回显地址不重复打开，�
   await waitFor(() => expect(openCalls()).toHaveLength(1));
   await waitFor(() => expect(mocks.handlers.has("web-panel-load-status")).toBe(true));
   act(() =>
-    mocks.handlers.get("web-panel-load-status")!({ payload: [false, "https://example.com/x"] }),
+    mocks.handlers
+      .get("web-panel-load-status")!
+      ({ payload: [false, "https://example.com/x", null] }),
   );
   expect(screen.getByRole("alert")).toHaveTextContent("网页加载失败");
   expect(screen.getByText("https://example.com/x")).toBeInTheDocument();
   expect(useSidePanel.getState().webUrl).toBe("https://example.com/x");
   act(() =>
-    mocks.handlers.get("web-panel-load-status")!({ payload: [true, "https://example.com/x"] }),
+    mocks.handlers
+      .get("web-panel-load-status")!
+      ({ payload: [true, "https://example.com/x", null] }),
   );
   expect(screen.queryByRole("alert")).toBeNull();
   rerender(<WebPanel url="https://example.com/x" />);
