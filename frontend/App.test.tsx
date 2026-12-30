@@ -6811,6 +6811,31 @@ describe("会话存档", () => {
     fireEvent.click(within(page).getByRole("button", { name: "存档管理" }));
     expect(await within(page).findByText(/还没有归档的会话/)).toBeInTheDocument();
   });
+  it("存档管理组头可按项目折叠与展开", async () => {
+    const original = mocks.command.getMockImplementation()!;
+    mocks.command.mockImplementation(async (name, args) => {
+      if (name === "session_list")
+        return args.archived
+          ? [
+              session("a1", "归档一", { archivedAt: "2026-11-09T00:00:00Z" }),
+              session("a2", "归档二", { archivedAt: "2026-11-10T00:00:00Z" }),
+            ]
+          : [session("a", "会话 A"), session("b", "会话 B")];
+      return original(name, args);
+    });
+    await renderOpenA();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const page = await screen.findByRole("dialog", { name: "设置" });
+    fireEvent.click(within(page).getByRole("button", { name: "存档管理" }));
+    expect(await within(page).findByText("归档一")).toBeInTheDocument();
+    const head = within(page).getByRole("button", { name: /^project/ });
+    expect(head).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(head);
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    expect(within(page).queryByText("归档一")).not.toBeInTheDocument();
+    fireEvent.click(head);
+    expect(within(page).getByText("归档一")).toBeInTheDocument();
+  });
 });
 describe("项目移除（隐藏语义）", () => {
   it("组头右键打开项目菜单，确认后隐藏项目并提示重新显示", async () => {

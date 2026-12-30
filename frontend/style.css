@@ -3819,21 +3819,41 @@ button.run-session:hover {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-/* 设置页「存档管理」：项目分组标题与条目恢复按钮 */
-.archive-group-title {
+/* 设置页「存档管理」：可折叠项目分组标题（交互同侧栏项目组头）与条目恢复按钮 */
+.archive-group-toggle {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   margin: 20px 0 2px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   font-size: 11px;
   font-weight: 600;
   color: var(--text);
+  justify-content: flex-start;
+  min-width: 0;
 }
-.archive-group-title svg {
+.archive-group-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.archive-group-toggle .chev {
+  color: var(--muted);
+  transition: transform 0.15s;
+  flex-shrink: 0;
+}
+.archive-group-toggle[aria-expanded="true"] .chev {
+  transform: rotate(90deg);
+}
+.archive-group-toggle svg {
   color: var(--muted);
   flex-shrink: 0;
 }
-.archive-group-title small {
+.archive-group-toggle small {
   margin-left: auto;
   font-size: 10px;
   font-weight: 400;
