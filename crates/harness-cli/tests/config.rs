@@ -95,7 +95,7 @@ fn set_roundtrip_numbers_bools_strings_and_enums() {
     assert!(ok, "set 权限模式应成功：{err}");
     let (stdout, _, ok) = run_config(dir.path(), &["config", "get", "app.default_approval_mode"]);
     assert!(ok);
-    assert_eq!(stdout.trim(), r#""guarded""#);
+    assert_eq!(stdout.trim(), "guarded", "字符串值应输出裸值");
 
     let (_, err, ok) = set(dir.path(), "hooks.compatibility_mode.v1", "both");
     assert!(ok, "set Hook 兼容模式应成功：{err}");
@@ -104,7 +104,7 @@ fn set_roundtrip_numbers_bools_strings_and_enums() {
         &["config", "get", "hooks.compatibility_mode.v1"],
     );
     assert!(ok);
-    assert_eq!(stdout.trim(), r#""both""#);
+    assert_eq!(stdout.trim(), "both");
 
     // 已设置键出现在默认 list，未设置键不出现
     let (stdout, _, ok) = run_config(dir.path(), &["config", "list"]);
@@ -210,6 +210,50 @@ fn unset_restores_default_and_hides_from_list() {
         !stdout.contains("app.tool_concurrency_limit"),
         "unset 后不应再列出：{stdout}"
     );
+}
+
+/// list --describe：行尾追加说明注释，--all 下未设置键标注「未设置」。
+#[test]
+fn list_describe_appends_comments_and_marks_unset_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, err, ok) = set(dir.path(), "app.tool_timeout_secs", "300");
+    assert!(ok, "{err}");
+    let (stdout, _, ok) = run_config(dir.path(), &["config", "list", "--describe"]);
+    assert!(ok, "{err}");
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("app.tool_timeout_secs="))
+        .expect("已设置键应出现在 describe 输出");
+    assert!(line.contains("300"), "{line}");
+    assert!(
+        line.contains("# 工具执行时限秒数 5–3600（缺省 120）"),
+        "已设置键应带说明注释：{line}"
+    );
+    // 默认模式不含未设置键。
+    assert!(!stdout.contains("app.token_budget_limit"));
+
+    let (stdout, _, ok) = run_config(dir.path(), &["config", "list", "--all", "--describe"]);
+    assert!(ok, "{err}");
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("app.token_budget_limit="))
+        .expect("--all 应含未设置键");
+    assert!(line.contains("1000000"), "未设置键应显示缺省值：{line}");
+    assert!(line.contains("未设置"), "未设置键应标注：{line}");
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("cli.default_model="))
+        .expect("--all 应含无缺省的未设置键");
+    assert!(line.contains("未设置"), "{line}");
+}
+
+/// get 未设置的字符串键输出空行（空串即未配置），方便脚本判断。
+#[test]
+fn get_unset_string_key_prints_empty_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, _, ok) = run_config(dir.path(), &["config", "get", "cli.default_model"]);
+    assert!(ok);
+    assert!(stdout.trim().is_empty(), "未设置键应输出空：{stdout:?}");
 }
 
 /// config 是 settings KV 读写客户端：宿主持有 host.lock 时仍可用；

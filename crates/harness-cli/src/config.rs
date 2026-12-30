@@ -9,19 +9,20 @@ use harness_runtime::Runtime;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// 白名单键与说明（顺序即 list 输出顺序）；新增键须确认不含凭据。
+/// 白名单键与说明（顺序即 list 输出顺序，`--describe` 用作行尾注释）；
+/// 新增键须确认不含凭据。
 const KEYS: &[(&str, &str)] = &[
     (
         "cli.default_model",
-        "run/ACP 未指定模型时的默认模型 ID（缺省未设置；models default 同键）",
+        "run/ACP 未指定模型时的默认模型 ID（models default 同键）",
     ),
     (
         "cli.default_effort",
-        "默认推理档位，无效值按所选模型档位回落（缺省未设置）",
+        "默认推理档位，无效值按所选模型档位回落",
     ),
     (
         "cli.default_preset",
-        "run/ACP 未指定预设时的默认预设 ID（缺省未设置；presets default 同键）",
+        "run/ACP 未指定预设时的默认预设 ID（presets default 同键）",
     ),
     (
         "app.default_approval_mode",
@@ -53,7 +54,7 @@ const KEYS: &[(&str, &str)] = &[
     ),
     (
         "remote.server_url",
-        "服务模式中转地址（缺省未设置；serve --relay 同键）",
+        "服务模式中转地址（serve --relay 同键）",
     ),
 ];
 
@@ -70,13 +71,16 @@ pub struct ConfigArgs {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ConfigCmd {
-    /// 列出已设置的配置键（--all 含未设置键并显示缺省值）
+    /// 列出已设置的配置键（--all 含未设置键，--describe 追加说明注释）
     List {
-        /// 包含未设置的键并显示缺省值
+        /// 包含未设置的键（显示生效缺省值）
         #[arg(long)]
         all: bool,
+        /// 行尾追加 # 说明注释（含未设置标记）
+        #[arg(long)]
+        describe: bool,
     },
-    /// 读取一个配置键的当前值
+    /// 读取一个配置键的当前值（标量为裸值，未设置的键输出空行）
     Get {
         /// 配置键
         key: String,
@@ -97,7 +101,7 @@ pub enum ConfigCmd {
 
 pub async fn execute(runtime: Arc<Runtime>, args: ConfigArgs) -> AppResult<()> {
     match args.cmd {
-        ConfigCmd::List { all } => list(&runtime, all).await,
+        ConfigCmd::List { all, describe } => list(&runtime, all, describe).await,
         ConfigCmd::Get { key } => get(&runtime, &key).await,
         ConfigCmd::Set { key, value } => {
             let parsed = parse_value(&value);
@@ -114,17 +118,28 @@ pub async fn execute(runtime: Arc<Runtime>, args: ConfigArgs) -> AppResult<()> {
     }
 }
 
-async fn list(runtime: &Arc<Runtime>, all: bool) -> AppResult<()> {
+async fn list(runtime: &Arc<Runtime>, all: bool, describe: bool) -> AppResult<()> {
     for (key, description) in KEYS {
         let stored = stored_value(runtime, key).await?;
         if !all && stored.is_none() {
             continue;
         }
+        let is_unset = stored.is_none();
         let value = match stored {
             Some(value) => value,
             None => effective_value(runtime, key).await?,
         };
-        println!("{key}\t{}\t{description}", display_value(key, &value));
+        let line = if describe {
+            let note = if is_unset {
+                format!("未设置；{description}")
+            } else {
+                (*description).to_owned()
+            };
+            format!("{key}={}  # {note}", display_value(key, &value))
+        } else {
+            format!("{key}={}", display_value(key, &value))
+        };
+        println!("{line}");
     }
     Ok(())
 }
@@ -336,21 +351,27 @@ fn optional_string(value: Option<String>) -> Value {
     }
 }
 
-/// 显示前脱敏：只处理可能携带认证信息的两个键，存储值不受影响。
+/// 值的显示形式：先按键脱敏（存储不受影响），再标量裸值化——字符串去引号、
+/// null 为空串，数字/布尔原样；对象与数组显示紧凑 JSON。list 与 get 共用。
 fn display_value(key: &str, value: &Value) -> String {
-    match key {
+    let masked = match key {
         "app.proxy" => {
             let mut display = value.clone();
             if let Some(url) = display.get("url").and_then(Value::as_str) {
                 display["url"] = json!(mask_url_userinfo(url));
             }
-            display.to_string()
+            display
         }
-        "remote.server_url" => value
-            .as_str()
-            .map(mask_url_userinfo)
-            .unwrap_or_else(|| value.to_string()),
-        _ => value.to_string(),
+        "remote.server_url" => match value.as_str() {
+            Some(url) => json!(mask_url_userinfo(url)),
+            None => value.clone(),
+        },
+        _ => value.clone(),
+    };
+    match &masked {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        _ => masked.to_string(),
     }
 }
 
