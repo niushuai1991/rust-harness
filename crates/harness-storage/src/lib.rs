@@ -815,6 +815,16 @@ impl Store {
         sqlx::query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(key).bind(value.to_string()).execute(&self.pool).await.map_err(db_error)?;
         Ok(())
     }
+    /// 删除一个 settings KV 行（清除配置的语义）；键不存在视为幂等成功，
+    /// 读端自然回落缺省值。避免写 Null——强类型读取方会把 Null 当无效值报错。
+    pub async fn unset(&self, key: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM settings WHERE key=?")
+            .bind(key)
+            .execute(&self.pool)
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
     /// 会话列表「项目」视图的置顶工作区集合（settings KV，跨重启保留）。
     pub async fn pinned_workspaces(&self) -> AppResult<Vec<String>> {
         Ok(self

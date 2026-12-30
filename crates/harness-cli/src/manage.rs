@@ -400,7 +400,7 @@ pub async fn resolve_model_id(
     ))
 }
 
-async fn current_default_model(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
+pub(crate) async fn current_default_model(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
     Ok(runtime
         .store
         .get(DEFAULT_MODEL_KEY)
@@ -440,7 +440,7 @@ pub fn normalize_effort(model: &ModelConfig, effort: Option<String>) -> Option<S
     }
 }
 
-pub async fn current_default_effort(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
+pub(crate) async fn current_default_effort(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
     Ok(runtime
         .store
         .get(DEFAULT_EFFORT_KEY)
@@ -678,7 +678,7 @@ pub(crate) fn preset_effort(
     preset.as_ref().and_then(|resolved| resolved.effort.clone())
 }
 
-async fn current_default_preset(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
+pub(crate) async fn current_default_preset(runtime: &Arc<Runtime>) -> AppResult<Option<String>> {
     Ok(runtime
         .store
         .get(DEFAULT_PRESET_KEY)

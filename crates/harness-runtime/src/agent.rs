@@ -230,7 +230,7 @@ pub struct Runtime {
     session_operations: Mutex<HashMap<String, HashMap<String, CancellationToken>>>,
     parents: Mutex<HashMap<String, String>>,
     custom: crate::registry::Tools,
-    _host_lock: std::fs::File,
+    _host_lock: Option<std::fs::File>,
 }
 
 #[derive(Default)]
@@ -452,52 +452,74 @@ struct CallCtx<'a> {
 }
 impl Runtime {
     pub async fn open(data_dir: PathBuf) -> AppResult<Arc<Self>> {
+        Self::open_with(data_dir, true).await
+    }
+    /// 免 host.lock 打开：只用于不承载会话执行的 settings KV 读写客户端
+    /// （CLI config）。跳过宿主互斥与 recover（后者会把宿主运行中的回合
+    /// 误标为中断）；不产生事件、不管理工作区状态，不得用于承载会话执行。
+    pub async fn open_without_host_lock(data_dir: PathBuf) -> AppResult<Arc<Self>> {
+        Self::open_with(data_dir, false).await
+    }
+    async fn open_with(data_dir: PathBuf, with_host_lock: bool) -> AppResult<Arc<Self>> {
         harness_extensions::mcp::init_tls();
         std::fs::create_dir_all(&data_dir).map_err(internal)?;
-        let host_lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(data_dir.join("host.lock"))
-            .map_err(internal)?;
-        host_lock.try_lock().map_err(|_| {
-            AppError::new(
-                "HOST_RUNNING",
-                "此数据目录已由另一个宿主使用；请关闭现有实例或指定独立数据目录",
-            )
-        })?;
+        let host_lock = if with_host_lock {
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(data_dir.join("host.lock"))
+                .map_err(internal)?;
+            lock.try_lock().map_err(|_| {
+                AppError::new(
+                    "HOST_RUNNING",
+                    "此数据目录已由另一个宿主使用；请关闭现有实例或指定独立数据目录",
+                )
+            })?;
+            Some(lock)
+        } else {
+            None
+        };
         let store = Store::open(&data_dir.join("harness.db")).await?;
-        store.recover().await?;
+        if with_host_lock {
+            store.recover().await?;
+        }
         let workspaces = WorkspaceManager::new(data_dir.clone())?;
         let plugins = Arc::new(PluginManager::new(data_dir.join("plugins"))?);
         plugins.set_host_policy(Arc::new(ReplicaHost));
-        // 启动时清扫一次插件缓存孤儿（无存活占用且超 30 天）。
-        {
-            let plugins_dir = data_dir.join("plugins");
-            std::thread::spawn(move || {
-                let _ = crate::file_plugins::sweep::sweep_cache_root(&plugins_dir);
-            });
+        if with_host_lock {
+            // 启动时清扫一次插件缓存孤儿（无存活占用且超 30 天）。
+            {
+                let plugins_dir = data_dir.join("plugins");
+                std::thread::spawn(move || {
+                    let _ = crate::file_plugins::sweep::sweep_cache_root(&plugins_dir);
+                });
+            }
         }
         let (events, _) = broadcast::channel(4096);
         let mut children: HashMap<String, Vec<String>> = HashMap::new();
         let mut parents: HashMap<String, String> = HashMap::new();
-        for session in store.sessions(None).await? {
-            for event in store.events(&session.id, 0).await? {
-                if event.kind == "subagent.created"
-                    && event.data["historyOnly"] != true
-                    && let Some(child) = event.data["sessionId"].as_str()
-                    && let Ok(child_info) = store.session(child).await
-                    && child_info.workspace_id == session.workspace_id
-                    && !children
-                        .values()
-                        .any(|ids| ids.iter().any(|id| id == child))
-                {
-                    children
-                        .entry(session.id.clone())
-                        .or_default()
-                        .push(child.into());
-                    parents.insert(child.into(), session.id.clone());
+        if with_host_lock {
+            // 会话树推导读取全部会话的全部事件，代价随数据量线性增长；
+            // 免锁 settings 客户端不承载会话执行，不需要父子关系，跳过。
+            for session in store.sessions(None).await? {
+                for event in store.events(&session.id, 0).await? {
+                    if event.kind == "subagent.created"
+                        && event.data["historyOnly"] != true
+                        && let Some(child) = event.data["sessionId"].as_str()
+                        && let Ok(child_info) = store.session(child).await
+                        && child_info.workspace_id == session.workspace_id
+                        && !children
+                            .values()
+                            .any(|ids| ids.iter().any(|id| id == child))
+                    {
+                        children
+                            .entry(session.id.clone())
+                            .or_default()
+                            .push(child.into());
+                        parents.insert(child.into(), session.id.clone());
+                    }
                 }
             }
         }
