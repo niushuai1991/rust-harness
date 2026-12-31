@@ -93,6 +93,8 @@ function SessionLink({ href, children }: { href?: string; children?: ReactNode }
   const context = (event: MouseEvent) => {
     event.preventDefault();
     if (!valid) return;
+    // 只弹链接菜单：阻止冒泡到消息容器的右键处理，避免「引用/复制」菜单叠加弹出。
+    event.stopPropagation();
     // 触屏长按已弹出菜单时（Android 会同时派发 contextmenu）保留现有位置。
     setMenu((prev) => prev ?? menuAt(event.clientX, event.clientY));
   };
