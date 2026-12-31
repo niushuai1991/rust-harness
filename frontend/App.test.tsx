@@ -6521,6 +6521,20 @@ it("链接右键菜单复制完整地址并可在默认浏览器中打开", asyn
     }),
   );
 });
+it("链接上右键只弹链接菜单，不叠加消息引用菜单", async () => {
+  const original = mocks.command.getMockImplementation()!;
+  mocks.command.mockImplementation(async (name, args) =>
+    name === "session_timeline"
+      ? timeline("a", [event("e", "a", "1", "详情见 [站点](https://example.com/path)。")])
+      : original(name, args),
+  );
+  render(<App />);
+  await openSidebarSession(/会话 A/);
+  fireEvent.contextMenu(await screen.findByRole("link", { name: "站点" }));
+  expect(screen.getByRole("menu", { name: "链接操作" })).toBeInTheDocument();
+  // 右键事件冒泡到 .messages 容器会叠加弹出「引用/复制」消息菜单，链接场景不应出现。
+  expect(screen.queryByRole("menu", { name: "消息操作" })).not.toBeInTheDocument();
+});
 it("用户消息中的网址不包含句末标点", async () => {
   const original = mocks.command.getMockImplementation()!;
   mocks.command.mockImplementation(async (name, args) =>
